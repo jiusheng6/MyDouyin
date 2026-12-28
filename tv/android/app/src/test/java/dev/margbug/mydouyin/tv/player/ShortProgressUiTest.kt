@@ -417,6 +417,42 @@ class ShortProgressUiTest {
         assertTrue(player.seeks.isEmpty())
     }
 
+    /** #1489: with 单击暂停 a tap on a short video pauses it, and on a live room shows or hides its options. */
+    @Test
+    @Config(qualifiers = "sw412dp-w412dp-h915dp-port-xhdpi")
+    fun singleTapPauseStopsAShortVideoButOnlyTogglesALiveRoomsControls() {
+        val vm = createReadyVm()
+        vm.pinSettings { it.copy(tapToPause = TapToPause.SINGLE, doubleTapLike = false) }
+        val player = FakePlayerState(45_000L, 180_000L, playing = true)
+        composeRule.setContent { CompositionLocalProvider(LocalIsTv provides false) { AppRoot(vm) } }
+        fun open(session: PlaySession, intent: UiIntent) = composeRule.runOnIdle {
+            attachPlayer(vm.playback, player.asExoPlayer())
+            vm.intent(intent)
+            vm.playback.applyOpenedState(session, PlayRequest(session.source, session.id))
+        }
+        open(douyinSession(), UiIntent.PlayShort)
+        composeRule.onRoot().performTouchInput { click(center) }
+        composeRule.mainClock.advanceTimeBy(500L)
+        composeRule.runOnIdle { assertFalse("a tap pauses the short video", player.playing) }
+
+        composeRule.runOnIdle { player.playing = true }
+        for (source in listOf(Mode.DOUYIN, Mode.LIVE, Mode.BILI)) {
+            open(douyinSession(id = "live-${source.id}", live = true).copy(source = source, isVertical = false), UiIntent.PlayLong(live = true))
+            composeRule.onNodeWithContentDescription("更多").assertExists()
+            val stage = composeRule.onNodeWithTag(LONG_STAGE_TAG)
+            stage.performTouchInput { click(center) }
+            composeRule.mainClock.advanceTimeBy(1_000L)
+            composeRule.onNodeWithContentDescription("更多").assertDoesNotExist()
+            stage.performTouchInput { click(center) }
+            composeRule.mainClock.advanceTimeBy(1_000L)
+            composeRule.onNodeWithContentDescription("更多").assertExists()
+            composeRule.runOnIdle { assertTrue("taps on ${source.id} live keep it playing", player.playing) }
+        }
+        composeRule.onNodeWithTag(LONG_STAGE_TAG).performTouchInput { doubleClick(center) }
+        composeRule.mainClock.advanceTimeBy(1_000L)
+        composeRule.runOnIdle { assertFalse("a double tap pauses it", player.playing) }
+    }
+
     /** #985: holding for 2× in the phone 红果 feed showed 「2.0x 倍速播放中」 over 「▶▶ 2× 倍速中」. */
     @Test
     @Config(qualifiers = "sw412dp-w412dp-h915dp-port-xhdpi")
@@ -832,6 +868,35 @@ class ShortProgressUiTest {
         composeRule.onNodeWithContentDescription("播放进度").assertDoesNotExist()
         composeRule.onNode(hasText("快进 10s") and hasClickAction()).assertDoesNotExist()
         composeRule.onNode(hasText("快退 10s") and hasClickAction()).assertDoesNotExist()
+    }
+
+    /** #1673: 设置 › 外观 › 隐藏短视频作者与标题 leaves the info panel its key hints. */
+    @Test
+    fun tvInfoPanelLeavesOutTheAuthorAndTitleWhenHidden() {
+        val vm = createReadyVm()
+        val dy = douyinSession(id = "dy-1673").copy(aiNotice = "作者声明：内容由 AI 生成")
+        composeRule.setContent {
+            CompositionLocalProvider(LocalIsTv provides true) {
+                Box(Modifier.size(960.dp, 540.dp)) { AppRoot(vm) }
+            }
+        }
+        composeRule.runOnIdle {
+            attachPlayer(vm.playback, FakePlayerState(positionMs = 0L, durationMs = 180_000L).asExoPlayer())
+            vm.intent(UiIntent.PlayShort)
+            vm.playback.applyOpenedState(dy, PlayRequest(Mode.DOUYIN, dy.id), startAtSec = 0)
+        }
+        composeRule.onNodeWithText("@${dy.author}").assertExists()
+        composeRule.onNodeWithText(dy.title).assertExists()
+        composeRule.onNodeWithText(dy.aiNotice).assertDoesNotExist()
+        composeRule.runOnIdle { vm.pinSettings { it.copy(showAINotice = true) } }
+        composeRule.onNodeWithText(dy.aiNotice).assertExists()
+
+        composeRule.runOnIdle { vm.toggleTvShortCaptionHidden() }
+        composeRule.onNodeWithText("@${dy.author}").assertDoesNotExist()
+        composeRule.onNodeWithText(dy.aiNotice).assertDoesNotExist()
+        composeRule.onNodeWithText(dy.title).assertDoesNotExist()
+        composeRule.onNodeWithText("上下条", substring = true).assertExists()
+        composeRule.runOnIdle { vm.toggleTvShortCaptionHidden() }
     }
 
     /** #1157: 清屏 on the TV short feed hides the bottom progress line with the rest; 显示信息 brings it back. */

@@ -71,6 +71,18 @@ class DanmakuEngineFixTest {
         assertEquals(null, track.displayAt(3_500, showBoth = true))
     }
 
+    /** #1669: an auto-generated caption starts before the one on screen ends. */
+    @Test
+    fun overlappingBilingualCuesKeepEachLanguageOnItsOwnLine() {
+        val vtt = "WEBVTT\n\n00:01.000 --> 00:05.000\n这是方博。\nThis is Fang Bo.\n\n00:03.000 --> 00:07.000\n方博遭遇挫折\nA setback for Fang Bo\n"
+        val track = CueTrack(SubtitleParser.parse(vtt), bilingual = true)
+        assertEquals(
+            SubtitleDisplayCue("这是方博。 方博遭遇挫折", "This is Fang Bo. A setback for Fang Bo"),
+            track.displayAt(4_000, showBoth = true),
+        )
+        assertEquals(SubtitleDisplayCue("方博遭遇挫折", "A setback for Fang Bo"), track.displayAt(6_000, showBoth = true))
+    }
+
     @Test
     fun aPausedClockFreezesTheScreen() {
         val s = DanmakuScheduler(laneCount = 8)

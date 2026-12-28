@@ -52,7 +52,7 @@ Windows 客户端和网页共用服务器上授权的 PandaLive 账号。**能�
 
 ## 用 GHCR 更新现有站点
 
-在仓库的 [Japan Server 工作流](https://github.com/jiusheng6/MyDouyin/actions/workflows/japan-docker.yml) 确认构建已成功。工作流在 `main` 上的服务端代码或构建配置变化时运行，也可手动选 `main` 运行。它编译 Linux AMD64 和 ARM64，检查 AMD64 容器内的 Chromium 沙箱、健康接口和未登录拦截，再用 GitHub 的工作流令牌推送 `ghcr.io/jiusheng6/mydouyin-jp:latest` 和 `sha-<完整提交号>`。构建不需要服务器密码、平台令牌或 SSH 密钥，也不会访问或重启服务器。
+在仓库的 [Japan Server 工作流](https://github.com/jiusheng6/MyDouyin/actions/workflows/japan-docker.yml) 确认构建已成功。工作流只能手动选 `main` 运行，代码合入不会自动构建。它编译 Linux AMD64 和 ARM64，检查 AMD64 容器内的 Chromium 沙箱、健康接口和未登录拦截，再用 GitHub 的工作流令牌推送 `ghcr.io/jiusheng6/mydouyin-jp:latest` 和 `sha-<完整提交号>`。构建不需要服务器密码、平台令牌或 SSH 密钥，也不会访问或重启服务器。
 
 首次从本地构建切换时，只需把本仓库的 `deploy/japan/deploy.sh` 上传到日本服务器现有的 `/root/mydouyin-jp/JapanServer/` 目录。保留原来的 `check.sh` 和 `seccomp.json`。可以在仓库根目录用 PowerShell 上传。
 

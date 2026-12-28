@@ -54,18 +54,26 @@ final class SettingsViewController: UIViewController {
 
     private enum AppearanceRow: Int, CaseIterable {
         case theme
+        case appIcon
         case defaultMode
         case launchPage
         case ambientGlow
         case shortVideoScale
+        case shortCaption
+        case hongguoProgress
     }
+
+    /// A Mac has no alternate icons.
+    private let appearanceRows = AppearanceRow.allCases.filter { $0 != .appIcon || UIApplication.shared.supportsAlternateIcons }
 
     private enum PlaybackRow: Int, CaseIterable {
         case defaultSpeed
+        case defaultQuality
         case autoplayNext
         case skipIntroOutro
         case loudnessNorm
         case sleepTimer
+        case incognito
         case danmakuAndSubtitles
     }
 
@@ -324,6 +332,12 @@ final class SettingsViewController: UIViewController {
         }
     }
 
+    private func incognitoText() -> String {
+        let s = store.settings
+        let state = s.incognito ? "已开启" : "关闭"
+        return s.incognitoSources.isEmpty ? state : "\(state) · \(s.incognitoSources.count) 个单独设置"
+    }
+
     private func visibleModesCountText() -> String {
         let all = ModeRegistry.shared.allModes
         let total = all.count
@@ -452,6 +466,23 @@ final class SettingsViewController: UIViewController {
             let isSelected = abs(store.settings.defaultSpeed - speed) < 0.01
             sheet.addAction(UIAlertAction(title: isSelected ? "\(label) ✓" : label, style: .default) { [weak self] _ in
                 self?.store.settings.defaultSpeed = speed
+            })
+        }
+        sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
+        anchorPopover(sheet, to: indexPath)
+        present(sheet, animated: true)
+    }
+
+    private func presentDefaultQualityPicker(from indexPath: IndexPath) {
+        let sheet = UIAlertController(
+            title: "默认清晰度",
+            message: "应用于点播与直播，没有对应档位时取更低的一档。播放中手动切换的清晰度，在重开软件前一直沿用。抖音和 TikTok 视频另设了「短视频偏好清晰度」时，以那里为准",
+            preferredStyle: .actionSheet
+        )
+        for quality in DefaultQuality.allCases {
+            let isSelected = store.settings.defaultQuality == quality
+            sheet.addAction(UIAlertAction(title: isSelected ? "\(quality.title) ✓" : quality.title, style: .default) { [weak self] _ in
+                self?.store.settings.defaultQuality = quality
             })
         }
         sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
@@ -594,8 +625,8 @@ extension SettingsViewController: UITableViewDataSource, UITableViewDelegate {
     func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
         guard let sec = Section(rawValue: section) else { return 0 }
         switch sec {
-        case .companion: return 1 + BackupFile.allCases.count
-        case .appearance: return AppearanceRow.allCases.count
+        case .companion: return 2 + BackupFile.allCases.count
+        case .appearance: return appearanceRows.count
         case .playback: return PlaybackRow.allCases.count
         case .platforms: return PlatformRow.allCases.count + configurablePluginModes.count
         case .about: return AboutRow.allCases.count
@@ -606,14 +637,29 @@ extension SettingsViewController: UITableViewDataSource, UITableViewDelegate {
         guard let section = Section(rawValue: indexPath.section) else { return UITableViewCell() }
 
         switch section {
-        case .companion where indexPath.row > 0:
-            let file = BackupFile.allCases[indexPath.row - 1]
+        case .companion where indexPath.row == 1:
             let cell = tableView.dequeueReusableCell(
                 withIdentifier: SettingsValueCell.reuseId,
                 for: indexPath
             ) as! SettingsValueCell
             cell.configure(
-                symbol: file == .liveFollows ? "dot.radiowaves.left.and.right" : "play.square.stack",
+                symbol: "arrow.triangle.2.circlepath.circle",
+                badgeColor: SettingsPalette.cobalt,
+                title: "坚果云 / WebDAV 自动同步",
+                subtitle: store.webdav.autoSync ? store.webdav.status() : "登录账号、观看记录、收藏和设置，不在家也能同步",
+                value: store.webdav.autoSync ? "已开启" : "未开启",
+                showsDisclosure: true
+            )
+            return cell
+
+        case .companion where indexPath.row > 1:
+            let file = BackupFile.allCases[indexPath.row - 2]
+            let cell = tableView.dequeueReusableCell(
+                withIdentifier: SettingsValueCell.reuseId,
+                for: indexPath
+            ) as! SettingsValueCell
+            cell.configure(
+                symbol: file == .liveFollows ? "dot.radiowaves.left.and.right" : compatSymbol("play.square.stack", fallback: "rectangle.stack.badge.play"),
                 badgeColor: Theme.accent(for: file == .liveFollows ? .live : .hongguo),
                 title: "\(file.title)导入导出",
                 value: "与桌面端互通",
@@ -631,8 +677,7 @@ extension SettingsViewController: UITableViewDataSource, UITableViewDelegate {
             return cell
 
         case .appearance:
-            guard let row = AppearanceRow(rawValue: indexPath.row) else { return UITableViewCell() }
-            switch row {
+            switch appearanceRows[indexPath.row] {
             case .theme:
                 let cell = tableView.dequeueReusableCell(
                     withIdentifier: SettingsAppearanceCell.reuseId,
@@ -643,6 +688,20 @@ extension SettingsViewController: UITableViewDataSource, UITableViewDelegate {
                         self?.store.settings.appearance = mode
                     }
                 }
+                return cell
+
+            case .appIcon:
+                let cell = tableView.dequeueReusableCell(
+                    withIdentifier: SettingsValueCell.reuseId,
+                    for: indexPath
+                ) as! SettingsValueCell
+                cell.configure(
+                    symbol: "app",
+                    badgeColor: SettingsPalette.cobalt,
+                    title: "应用图标",
+                    value: AppIconViewController.current.label,
+                    showsDisclosure: true
+                )
                 return cell
 
             case .defaultMode:
@@ -691,6 +750,42 @@ extension SettingsViewController: UITableViewDataSource, UITableViewDelegate {
                 }
                 return cell
 
+            case .shortCaption:
+                let cell = tableView.dequeueReusableCell(
+                    withIdentifier: SettingsSwitchCell.reuseId,
+                    for: indexPath
+                ) as! SettingsSwitchCell
+                cell.configure(
+                    symbol: "text.badge.minus",
+                    badgeColor: SettingsPalette.slate,
+                    title: "隐藏短视频作者与标题",
+                    subtitle: "不挡画面和字幕，右侧点赞评论栏保留",
+                    isOn: store.settings.hidesShortCaption
+                ) { [weak self] isOn in
+                    self?.mutateSettingsWithoutReload {
+                        self?.store.settings.hidesShortCaption = isOn
+                    }
+                }
+                return cell
+
+            case .hongguoProgress:
+                let cell = tableView.dequeueReusableCell(
+                    withIdentifier: SettingsSwitchCell.reuseId,
+                    for: indexPath
+                ) as! SettingsSwitchCell
+                cell.configure(
+                    symbol: "eye.slash",
+                    badgeColor: SettingsPalette.slate,
+                    title: "红果隐藏进度条",
+                    subtitle: "播放时不显示底部进度条，暂停时显示",
+                    isOn: store.settings.hidesHongguoProgress
+                ) { [weak self] isOn in
+                    self?.mutateSettingsWithoutReload {
+                        self?.store.settings.hidesHongguoProgress = isOn
+                    }
+                }
+                return cell
+
             case .shortVideoScale:
                 let cell = tableView.dequeueReusableCell(
                     withIdentifier: SettingsValueCell.reuseId,
@@ -715,12 +810,26 @@ extension SettingsViewController: UITableViewDataSource, UITableViewDelegate {
                     for: indexPath
                 ) as! SettingsValueCell
                 cell.configure(
-                    symbol: "gauge.with.needle",
+                    symbol: compatSymbol("gauge.with.needle", fallback: "speedometer"),
                     badgeColor: SettingsPalette.cobalt,
                     title: "默认播放倍速",
                     value: formattedSpeed(store.settings.defaultSpeed),
                     showsDisclosure: true,
                     tabularValue: true
+                )
+                return cell
+
+            case .defaultQuality:
+                let cell = tableView.dequeueReusableCell(
+                    withIdentifier: SettingsValueCell.reuseId,
+                    for: indexPath
+                ) as! SettingsValueCell
+                cell.configure(
+                    symbol: "sparkles.tv",
+                    badgeColor: SettingsPalette.indigo,
+                    title: "默认清晰度",
+                    value: store.settings.defaultQuality.title,
+                    showsDisclosure: true
                 )
                 return cell
 
@@ -790,6 +899,20 @@ extension SettingsViewController: UITableViewDataSource, UITableViewDelegate {
                     value: formattedSleepTimer(store.settings.sleepTimerMinutes),
                     showsDisclosure: true,
                     tabularValue: true
+                )
+                return cell
+
+            case .incognito:
+                let cell = tableView.dequeueReusableCell(
+                    withIdentifier: SettingsValueCell.reuseId,
+                    for: indexPath
+                ) as! SettingsValueCell
+                cell.configure(
+                    symbol: "eye.slash",
+                    badgeColor: SettingsPalette.graphite,
+                    title: "无痕模式",
+                    value: incognitoText(),
+                    showsDisclosure: true
                 )
                 return cell
 
@@ -932,25 +1055,29 @@ extension SettingsViewController: UITableViewDataSource, UITableViewDelegate {
         guard let section = Section(rawValue: indexPath.section) else { return }
 
         switch section {
-        case .companion where indexPath.row > 0:
+        case .companion where indexPath.row == 1:
+            navigationController?.pushViewController(WebDAVSyncViewController(store: store), animated: true)
+
+        case .companion where indexPath.row > 1:
             let anchor = tableView.cellForRow(at: indexPath) ?? view!
-            BackupTransfer.present(BackupFile.allCases[indexPath.row - 1], store: store, from: self, sourceView: anchor)
+            BackupTransfer.present(BackupFile.allCases[indexPath.row - 2], store: store, from: self, sourceView: anchor)
 
         case .companion:
             router.openCompanion(from: self)
 
         case .appearance:
-            guard let row = AppearanceRow(rawValue: indexPath.row) else { return }
-            switch row {
+            switch appearanceRows[indexPath.row] {
             case .theme:
                 presentAppearancePicker(from: indexPath)
+            case .appIcon:
+                navigationController?.pushViewController(AppIconViewController(), animated: true)
             case .defaultMode:
                 presentDefaultModePicker(from: indexPath)
             case .launchPage:
                 presentLaunchPageModePicker(from: indexPath)
             case .shortVideoScale:
                 presentVideoScalePicker(from: indexPath)
-            case .ambientGlow:
+            case .ambientGlow, .shortCaption, .hongguoProgress:
                 break
             }
 
@@ -959,8 +1086,12 @@ extension SettingsViewController: UITableViewDataSource, UITableViewDelegate {
             switch row {
             case .defaultSpeed:
                 presentSpeedPicker(from: indexPath)
+            case .defaultQuality:
+                presentDefaultQualityPicker(from: indexPath)
             case .sleepTimer:
                 presentSleepTimerPicker(from: indexPath)
+            case .incognito:
+                navigationController?.pushViewController(IncognitoSettingsViewController(store: store), animated: true)
             case .danmakuAndSubtitles:
                 let vc = DanmakuSubtitleSettingsViewController(store: store)
                 navigationController?.pushViewController(vc, animated: true)

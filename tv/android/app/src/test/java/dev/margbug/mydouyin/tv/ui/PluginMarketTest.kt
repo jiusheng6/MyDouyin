@@ -1,7 +1,12 @@
 package dev.margbug.mydouyin.tv.ui
 
 import android.content.Context
+import android.net.Uri
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.LocalActivityResultRegistryOwner
+import androidx.activity.result.ActivityResultRegistry
+import androidx.activity.result.ActivityResultRegistryOwner
+import androidx.activity.result.contract.ActivityResultContract
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.semantics.SemanticsActions
@@ -22,11 +27,13 @@ import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.core.app.ActivityOptionsCompat
 import dev.margbug.mydouyin.tv.core.CoreClient
 import dev.margbug.mydouyin.tv.core.CoreEndpoint
 import dev.margbug.mydouyin.tv.core.CoreJson
 import dev.margbug.mydouyin.tv.core.PluginMarketItem
 import dev.margbug.mydouyin.tv.core.PluginMarketResponse
+import dev.margbug.mydouyin.tv.ui.phone.PhonePluginMarketScreen
 import dev.margbug.mydouyin.tv.ui.phone.PluginAction
 import dev.margbug.mydouyin.tv.ui.phone.PluginFilter
 import dev.margbug.mydouyin.tv.ui.phone.PluginState
@@ -50,6 +57,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowLooper
@@ -88,9 +96,14 @@ class PluginMarketTest {
                         requests.add("modes")
                         "{}"
                     }
+                    request.method == "POST" && path == "/api/v1/plugins" -> {
+                        requests.add("file ${request.body.readUtf8()}")
+                        plugins["mine"] = PluginMarketItem("mine", "我的插件", version = "1.0.0", installedVersion = "1.0.0", state = "installed")
+                        """{"ok":true,"plugin":{"id":"mine","label":"我的插件","version":"1.0.0"}}"""
+                    }
                     path == "/api/v1/plugins/market" -> CoreJson.encodeToString(
                         PluginMarketResponse.serializer(),
-                        PluginMarketResponse(listOf("dongpian", "radio", "calendar").mapNotNull { plugins[it] }),
+                        PluginMarketResponse(listOf("dongpian", "radio", "calendar", "mine").mapNotNull { plugins[it] }),
                     )
                     request.method == "POST" && segments.size == 4 && segments[3] == "install" -> {
                         requests.add("install ${segments[2]}")
@@ -180,6 +193,28 @@ class PluginMarketTest {
         compose.onNode(hasSetTextAction()).performTextInput("电台")
         awaitCondition { compose.onAllNodesWithText("追剧日历").fetchSemanticsNodes().isEmpty() }
         compose.onNodeWithText("网络电台").assertExists()
+    }
+
+    @Test
+    fun installsAPluginFromALocalFile() {
+        val vm = createReadyVm()
+        val uri = Uri.parse("content://files/mine.zip")
+        shadowOf(compose.activity.contentResolver).registerInputStream(uri, "PK-package".byteInputStream())
+        val picker = object : ActivityResultRegistryOwner {
+            override val activityResultRegistry = object : ActivityResultRegistry() {
+                override fun <I, O> onLaunch(requestCode: Int, contract: ActivityResultContract<I, O>, input: I, options: ActivityOptionsCompat?) {
+                    dispatchResult(requestCode, uri)
+                }
+            }
+        }
+        compose.setContent {
+            CompositionLocalProvider(LocalIsTv provides false, LocalActivityResultRegistryOwner provides picker) { PhonePluginMarketScreen(vm, onBack = {}) }
+        }
+        compose.onNodeWithText("从本地文件安装（.zip）").performClick()
+        awaitCondition { vm.toast?.message == "已安装「我的插件」" && "modes" in requests }
+        assertTrue("file PK-package" in requests)
+        compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("我的插件"))
+        compose.onNodeWithText("我的插件").assertExists()
     }
 
     @OptIn(ExperimentalTestApi::class)

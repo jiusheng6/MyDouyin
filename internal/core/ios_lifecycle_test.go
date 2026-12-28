@@ -3,6 +3,7 @@ package core
 import (
 	"bytes"
 	"context"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,8 @@ import (
 	"time"
 
 	"douyin/internal/dy"
+	"douyin/internal/netproxy"
+	"douyin/internal/plugin"
 )
 
 func TestCoreSuspendAndResumeRecoversClosedAPIListener(t *testing.T) {
@@ -61,6 +64,7 @@ func TestCoreSuspendAndResumeRecoversClosedAPIListener(t *testing.T) {
 }
 
 func TestDouyinVODPlayRefreshesOn403AndStaleCache(t *testing.T) {
+	t.Parallel()
 	freshMP4 := append([]byte{0x00, 0x00, 0x00, 0x18, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm', 0, 0, 2, 0, 'i', 's', 'o', 'm', 'i', 's', 'o', '2'}, bytes.Repeat([]byte{'v'}, 4096)...)
 	cdn := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -171,6 +175,7 @@ func TestDouyinVODPlayRefreshesOn403AndStaleCache(t *testing.T) {
 }
 
 func TestParseDouyinEmojiSegmentsSplitsKnownBracketsOnly(t *testing.T) {
+	t.Parallel()
 	emojiMap := map[string]string{
 		"[捂脸]": "https://p3-pc-sign.douyinpic.com/face/wulian.png",
 		"[赞]":  "https://p3-pc-sign.douyinpic.com/face/zan.png",
@@ -194,4 +199,51 @@ func TestParseDouyinEmojiSegmentsSplitsKnownBracketsOnly(t *testing.T) {
 	if segs[4].Kind != "text" || segs[4].Text != "!" {
 		t.Fatalf("segs[4] = %+v", segs[4])
 	}
+}
+
+// A pooled plugin connection is dead once iOS thaws the app or the VPN is
+// switched: a request sent on it waits 20 seconds for nothing.
+func TestCoreDropsPluginConnectionsOnSuspendAndNetworkChange(t *testing.T) {
+	for _, k := range []string{"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "NO_PROXY", "no_proxy"} {
+		t.Setenv(k, "")
+	}
+	t.Cleanup(func() { _ = netproxy.SetRuntimeSystemProxy("") })
+	var conns atomic.Int32
+	proxy := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"id":"av_mengxiang","title":"梦响年代"}`)
+	}))
+	proxy.Config.ConnState = func(_ net.Conn, s http.ConnState) {
+		if s == http.StateNew {
+			conns.Add(1)
+		}
+	}
+	proxy.Start()
+	t.Cleanup(proxy.Close)
+
+	c := startCore(t, Config{SystemProxy: proxy.URL})
+	inst, err := c.plugins.Open("dongpian")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := inst.Reconfigure(plugin.RuntimeConfig{BaseURL: "http://dongpian.invalid", ProfileDir: t.TempDir()}); err != nil {
+		t.Fatal(err)
+	}
+	dialed := func(when string, want int32) {
+		t.Helper()
+		if _, err := inst.Detail(context.Background(), "av_mengxiang"); err != nil {
+			t.Fatalf("%s: %v", when, err)
+		}
+		if got := conns.Load(); got != want {
+			t.Fatalf("%s: %d connections so far, want %d", when, got, want)
+		}
+	}
+	dialed("first request", 1)
+	dialed("kept alive", 1)
+	c.Suspend()
+	dialed("after Suspend", 2)
+	if st := call(t, c, http.MethodPost, "/api/v1/native/proxy", map[string]string{"proxyUrl": proxy.URL}, nil); st != http.StatusOK {
+		t.Fatalf("native/proxy status = %d", st)
+	}
+	dialed("after a network change", 3)
 }

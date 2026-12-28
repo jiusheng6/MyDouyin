@@ -63,6 +63,8 @@ type browserSavedTab struct {
 	Pinned      bool    `json:"pinned,omitempty"`
 	Muted       bool    `json:"muted,omitempty"`
 	VolumeScale float64 `json:"volumeScale,omitempty"`
+	Volume      float64 `json:"volume,omitempty"` // its own, with VolumeSet (#1574)
+	VolumeSet   bool    `json:"volumeSet,omitempty"`
 	GroupID     uint64  `json:"groupId,omitempty"`
 	CustomTitle string  `json:"customTitle,omitempty"`
 	NoAutoSleep bool    `json:"noAutoSleep,omitempty"`
@@ -174,6 +176,8 @@ type browserTab struct {
 	pinned       bool
 	muted        bool
 	volumeScale  float64
+	volume       float64 // its own once volumeSet, under 标签页独立音量 (#1574)
+	volumeSet    bool
 	savedMuted   bool // legacy/classic restore tracking
 	sleeping     bool
 	noAutoSleep  bool // 禁止自动休眠此标签页 (#1211): only a manual 休眠此标签页 sleeps it
@@ -212,6 +216,8 @@ type browserWorkspace struct {
 	wheelAcc        float32 // a touchpad's moves toward a tab switch
 	restoreSession  bool
 	autoPip         bool
+	ownVolume       bool    // 标签页独立音量 (#1574)
+	mainVolume      float64 // with ownVolume, what a new tab starts at
 	sleepMinutes    int
 	sleepCustom     bool   // 设置 shows the 自定义 minutes field (#1211)
 	sleepDraft      string // the minutes typed there
@@ -255,6 +261,7 @@ type browserWorkspace struct {
 	dragActive   bool
 	dragVertical bool
 	dragBounds   map[uint64]ui.Rect
+	dropMark     int // 1 + where in this strip a tab dragged from another window goes, 0 for none
 
 	// Hover preview card transient state.
 	hoverPreviewID    uint64
@@ -274,16 +281,19 @@ type browserWorkspace struct {
 	channelUses map[string]int
 
 	// Pending restored session applied once window/services are ready.
-	pendingRestoreTabs   []browserSavedTab
-	pendingRestoreGroups []browserSavedGroup
-	pendingRestoreActive int
-	pendingRestoreReady  bool
+	pendingRestoreTabs    []browserSavedTab
+	pendingRestoreGroups  []browserSavedGroup
+	pendingRestoreActive  int
+	pendingRestoreWindows []browserSavedWindow
+	pendingRestoreReady   bool
 
 	// Auto-PiP origin tab tracking.
 	autoPipTabID uint64
 
-	// Background tab ticker throttle.
+	// Background tab ticker throttle, and whether the next tick without a
+	// frame is on its way.
 	lastBgTick time.Time
+	bgTickNext bool
 
 	// Shared canonical mode instances whose backend Service, Store, and cover
 	// cache are reused across sibling tabs of the same platform.
@@ -347,6 +357,13 @@ func browserTabVolumeScale(t *browserTab) float64 {
 func (a *app) setBrowserTabVolumeScale(id uint64, scale float64) {
 	t := a.browserTabByID(id)
 	if t == nil {
+		return
+	}
+	if a.tabsOwnVolume() && !t.mixesCells() {
+		t.volume, t.volumeSet, t.muted = scale, true, false
+		a.browserApplyTabVolume(t)
+		a.saveSettings()
+		a.redraw()
 		return
 	}
 	if scale <= 0 || scale >= 0.999 {

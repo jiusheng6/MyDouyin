@@ -45,6 +45,7 @@ func hg1078TrackIDs(h *hgApp) []string {
 }
 
 func TestHGFollow1078NewSeasonIsNotLitByAnEarlierOne(t *testing.T) {
+	t.Parallel()
 	_, h, _ := hg1078Env(t)
 	hgMergedFavorites(h) // 我的追剧 drawn
 	if hgIsFavorited(h, "wy8") {
@@ -58,6 +59,7 @@ func TestHGFollow1078NewSeasonIsNotLitByAnEarlierOne(t *testing.T) {
 }
 
 func TestHGFollow1078FollowingALaterSeasonKeepsTheEarlierOnes(t *testing.T) {
+	t.Parallel()
 	a, h, seasons := hg1078Env(t)
 	want7 := []string{"wy1", "wy2", "wy3", "wy4", "wy5", "wy6", "wy7"}
 	if got := hg1078TrackIDs(h); !slices.Equal(got, want7) {
@@ -91,13 +93,14 @@ func TestHGFollow1078FollowingALaterSeasonKeepsTheEarlierOnes(t *testing.T) {
 }
 
 func TestHGFollow1078DramaStillResumesTheSeasonUnderWay(t *testing.T) {
+	t.Parallel()
 	_, h, _ := hg1078Env(t)
 	groups := hgGroupTrackEntries(hgMergedFavorites(h))
 	if len(groups) != 1 || len(groups[0].Members) != 7 {
 		t.Fatalf("groups = %+v", groups)
 	}
 	g := groups[0]
-	if st := hgTrackGroupStatus(g, nil); st != hgTrackWatching {
+	if st := hgTrackGroupStatus(g); st != hgTrackWatching {
 		t.Fatalf("drama status = %s, want 继续观看", st.label())
 	}
 	if r := hgTrackResume(g); r.SeriesID != "wy8" || r.EpisodeIndex != 1 {

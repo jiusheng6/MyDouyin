@@ -22,7 +22,7 @@ func (a *app) quickChannels() []appMode {
 
 // countChannelUse counts m opened, not in 无痕模式.
 func (a *app) countChannelUse(m appMode) {
-	if a.incognito {
+	if a.incognitoFor(a.modeHubSource(m)) {
 		return
 	}
 	if a.browser.channelUses == nil {

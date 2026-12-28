@@ -17,7 +17,9 @@ import (
 	"time"
 
 	"douyin/internal/bili"
+	"douyin/internal/comic"
 	"douyin/internal/companion"
+	"douyin/internal/dy"
 	"douyin/internal/hub"
 	"douyin/internal/netproxy"
 	"douyin/internal/plugin"
@@ -64,6 +66,7 @@ var exportFilesByPart = map[string][]string{
 		"Douyin/huya-cookies.json",
 		"Douyin/douyu-cookies.json",
 		"Douyin/cookies.json",
+		"Douyin/" + dy.LoginsFile,
 		"Douyin/fanqie/fanqie-session.json",
 		"TikTok/cookies.json",
 	},
@@ -134,6 +137,8 @@ type Server struct {
 	tvbox       *tvboxManager
 	accounts    *accountManager
 	comp        *companion.Server
+
+	importMu sync.Mutex // one backup or push is merged at a time
 
 	television *iptv
 	adminLn    net.Listener
@@ -309,6 +314,7 @@ func (s *Server) Start() error {
 func (s *Server) startCompanionServer() (*companion.Server, error) {
 	handlers := companion.Handlers{
 		Export:      s.exportCompanionFiles,
+		Import:      s.importCompanionFiles,
 		History:     s.hubLog,
 		EngineURL:   s.tvbox.EngineURL,
 		EngineReply: s.tvbox.client.ExplainEngineReply,
@@ -513,6 +519,7 @@ func (s *Server) capabilities() []string {
 	return []string{
 		companion.CapHandoff,
 		companion.CapExport,
+		companion.CapImport,
 		companion.CapHistory,
 		companion.CapTVEngine,
 	}
@@ -559,6 +566,8 @@ func (s *Server) exportCompanionFiles(_ context.Context, parts []string) (compan
 			addRelFile(part, rel)
 		}
 		switch part {
+		case companion.PartComic:
+			out.Files = append(out.Files, comic.SyncFiles(s.douyinDir())...)
 		case companion.PartSessions:
 			if s.accounts != nil {
 				for _, spec := range s.accounts.allPlatformSpecs() {
@@ -579,28 +588,9 @@ func (s *Server) exportCompanionFiles(_ context.Context, parts []string) (compan
 			if s.plugins == nil {
 				continue
 			}
-			if bundles, err := s.plugins.ExportExternal(); err == nil {
-				for _, b := range bundles {
-					id := strings.TrimSpace(b.ID)
-					if id == "" || len(b.ManifestJSON) == 0 {
-						continue
-					}
-					mrel := "Douyin/plugins/" + id + "/manifest.json"
-					if _, dup := seen[mrel]; !dup {
-						seen[mrel] = struct{}{}
-						out.Files = append(out.Files, companion.File{Path: mrel, Data: b.ManifestJSON})
-					}
-					for name, content := range b.Files {
-						clean := filepath.ToSlash(filepath.Clean(name))
-						if strings.HasPrefix(clean, "..") || strings.HasPrefix(clean, "/") || len(content) == 0 {
-							continue
-						}
-						frel := "Douyin/plugins/" + id + "/" + clean
-						if _, dup := seen[frel]; !dup {
-							seen[frel] = struct{}{}
-							out.Files = append(out.Files, companion.File{Path: frel, Data: content})
-						}
-					}
+			if packages, err := s.plugins.SyncFiles(); err == nil {
+				for rel, raw := range packages {
+					out.Files = append(out.Files, companion.File{Path: rel, Data: raw})
 				}
 			}
 		}

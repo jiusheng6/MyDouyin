@@ -154,6 +154,79 @@ final class DouyinChannel1418Tests: XCTestCase {
         XCTAssertEqual(MockURLProtocol.captured(path: feedPath).count, reads + 1)
     }
 
+    private static let liveRoom = #"{"source":"douyin","id":"live:80017709309","title":"田园好物","author":"刚子","authorId":"sec-g","aspect":"9:16","isVertical":true,"isLive":true,"badge":"直播中","extra":{"viewCount":"1019"}}"#
+    private static let work = #"{"source":"douyin","id":"7","title":"关注的作品","author":"作者","authorId":"sec-u1","aspect":"9:16","isVertical":true,"durationSec":15}"#
+
+    private func open(_ channel: String, _ harness: DouyinHarness, items: [String]) -> BrowseViewController {
+        MockURLProtocol.route(feedPath, 200, Data(#"{"items":[\#(items.joined(separator: ","))]}"#.utf8))
+        MockURLProtocol.route("/api/v1/play", 200, Data("{}".utf8))
+        harness.store.selectMode(.douyin)
+        harness.store.selectChannel(channel, for: .douyin)
+        let browse = BrowseViewController(store: harness.store, router: harness.router)
+        window = harness.show(UINavigationController(rootViewController: browse))
+        return browse
+    }
+
+    private func tapCell(of browse: BrowseViewController, _ isWanted: (UICollectionViewCell) -> Bool) throws {
+        let cell = try XCTUnwrap(browse.view.shown(UICollectionViewCell.self).first(where: isWanted))
+        let list = try XCTUnwrap(browse.view.shown(UICollectionView.self).first { $0.indexPath(for: cell) != nil })
+        list.delegate?.collectionView?(list, didSelectItemAt: try XCTUnwrap(list.indexPath(for: cell)))
+    }
+
+    private func room(over browse: BrowseViewController) -> ShortFeedViewController? {
+        browse.presentedViewController as? ShortFeedViewController
+    }
+
+    /// #1692: 关注 opens on who is live, not on the video last watched, even as the first tab that lists cards.
+    func testFollowOpensOnTheRoomsOnAir() async throws {
+        let harness = try DouyinHarness()
+        harness.stubChannels()
+        harness.store.settings.hidesDouyinInbox = true
+        harness.store.recordHistory(harness.card("last"))
+        let browse = open("follow", harness, items: [Self.liveRoom, Self.work])
+        await waitFor("the works", in: window) { browse.view.shows("关注的作品") }
+        XCTAssertFalse(browse.view.shows("作品 last"), "the video last watched")
+        XCTAssertTrue(browse.view.shows("正在直播"))
+        XCTAssertEqual(browse.view.shown(LiveRoomCardCell.self).count, 1)
+        XCTAssertFalse(browse.view.shown(ShortVideoCardCell.self).contains { $0.shows("田园好物") }, "a room is not among the works too")
+
+        try tapCell(of: browse) { $0 is LiveRoomCardCell }
+        await waitFor("the room", in: window) { self.room(over: browse)?.currentPageCard?.id == "live:80017709309" }
+    }
+
+    /// #1693: 我的 → 关注的人 lists accounts, each opening its page.
+    func testTheAccountsFollowedAreAList() async throws {
+        let harness = try DouyinHarness()
+        MockURLProtocol.route("/api/v1/modes/douyin/channels", 200, Data(#"{"channels":[{"id":"mine","title":"我的","kind":"mine"}]}"#.utf8))
+        harness.store.recordHistory(harness.card("last"))
+        let browse = open("mine", harness, items: (1...2).map {
+            #"{"source":"douyin","id":"user:sec-\#($0)","title":"创作者\#($0)","author":"创作者\#($0)","authorId":"sec-\#($0)","subtitle":"\#($0)万粉丝 · 30作品","aspect":"3:4","extra":{"likes":99}}"#
+        })
+        await waitFor("the accounts", in: window) { browse.view.shows("创作者2") }
+        XCTAssertEqual(browse.view.shown(SearchUserRowCell.self).count, 2)
+        XCTAssertTrue(browse.view.shows("1万粉丝 · 30作品"))
+        XCTAssertFalse(browse.view.shows("作品 last"), "the video last watched")
+
+        try tapCell(of: browse) { $0.shows("创作者2") }
+        await waitFor("the creator's page", in: window) { browse.navigationController?.topViewController is CreatorProfileViewController }
+    }
+
+    /// #1694: a tap on a room met while swiping 推荐 enters it; a tap on a video still pauses.
+    func testTappingARoomIn推荐EntersIt() async throws {
+        let harness = try DouyinHarness()
+        harness.stubChannels()
+        let browse = open("recommend", harness, items: [Self.liveRoom, Self.work])
+        func feed() -> ShortFeedViewController? { browse.children.compactMap { $0 as? ShortFeedViewController }.first }
+        func stage() -> UICollectionViewCell? { feed()?.view.shown(UICollectionView.self).first?.visibleCells.first }
+        await waitFor("the room in 推荐", in: window) { stage()?.shows("刚子") == true }
+        stage()?.perform(Selector(("handleStageTap:")), with: UITapGestureRecognizer())
+        await waitFor("the room", in: window) { self.room(over: browse)?.currentPageCard?.id == "live:80017709309" }
+        await waitFor("its way out", in: window) {
+            self.room(over: browse)?.view.shown(UIButton.self).contains { $0.accessibilityLabel == "退出直播间" } == true
+        }
+        await waitFor("its stream asked for", in: window) { MockURLProtocol.captured(path: "/api/v1/play").count == 2 }
+    }
+
     func testVideoResumesAfterSwitchingThroughGridAndAnotherVideoChannel() async throws {
         let harness = try DouyinHarness()
         harness.stubChannels()
@@ -207,20 +280,26 @@ final class DouyinMix1389Tests: XCTestCase {
     }
 
     /// The feed a, ep60, b with ep60 on screen and playing, and its comment panel open.
-    private func openComments(_ harness: DouyinHarness) async throws -> (feed: ShortFeedViewController, sheet: CommentsSheetController) {
-        MockURLProtocol.route("/api/v1/modes/douyin/comments", 200, Data(#"{"items":[],"total":0}"#.utf8))
+    private func openComments(_ harness: DouyinHarness, items: String = "") async throws -> (feed: ShortFeedViewController, sheet: CommentsSheetController) {
+        MockURLProtocol.route("/api/v1/modes/douyin/comments", 200, Data(#"{"items":[\#(items)],"total":0,"searchWord":"小米SU7"}"#.utf8))
         let feed = ShortFeedViewController(
             items: ["a", "ep60", "b"].map { harness.card($0) }, startIndex: 1, store: harness.store, router: harness.router
         )
         window = harness.show(feed)
+        // Outside a scene nothing is drawn, nor does a sheet move.
+        window?.windowScene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
         await waitFor("the video to play", in: window) { self.player(in: feed)?.currentItem != nil }
+        try tapComments(in: feed)
+        let sheet = try XCTUnwrap(feed.presentedViewController as? CommentsSheetController)
+        sheet.view.layoutIfNeeded()
+        return (feed, sheet)
+    }
+
+    private func tapComments(in feed: ShortFeedViewController) throws {
         let comment = try XCTUnwrap(onScreen(feed.view.shown(UIButton.self), of: feed).first { button in
             button.allTargets.contains { button.actions(forTarget: $0, forControlEvent: .touchUpInside)?.contains("didTapComment") == true }
         })
         comment.sendActions(for: .touchUpInside)
-        let sheet = try XCTUnwrap(feed.presentedViewController as? CommentsSheetController)
-        sheet.view.layoutIfNeeded()
-        return (feed, sheet)
     }
 
     /// Those of `views` on the page shown, not a neighbour warmed beside it.
@@ -232,12 +311,99 @@ final class DouyinMix1389Tests: XCTestCase {
         onScreen(feed.view.shown(UIView.self), of: feed).compactMap { ($0.layer as? AVPlayerLayer)?.player }.first
     }
 
+    /// Closed and opened again on the same video, the comments are where they were left (#1684).
+    func testReopenedCommentsKeepTheirPlaceUntilTheVideoChanges() async throws {
+        let harness = try DouyinHarness()
+        MockURLProtocol.route("/api/v1/play", 200, try await session(routes: "[]"))
+        let items = (1...40).map { #"{"id":"c\#($0)","author":"网友","text":"评论\#($0)"}"# }.joined(separator: ",")
+        let (feed, sheet) = try await openComments(harness, items: items)
+        let list = try XCTUnwrap(sheet.view.shown(UITableView.self).first)
+        await waitFor("the comments", in: window) { list.numberOfRows(inSection: 0) == 40 }
+        XCTAssertTrue(sheet.view.shows("大家都在搜：小米SU7"), "the word comes with the first page (#1683)")
+        list.scrollToRow(at: IndexPath(row: 20, section: 0), at: .top, animated: false)
+        list.layoutIfNeeded()
+        let left = list.contentOffset.y
+        XCTAssertGreaterThan(left, 500)
+
+        feed.dismiss(animated: false)
+        await waitFor("the sheet to close", in: window) { sheet.presentingViewController == nil }
+        try tapComments(in: feed)
+        XCTAssertTrue(feed.presentedViewController === sheet)
+        sheet.view.layoutIfNeeded()
+        XCTAssertEqual(list.contentOffset.y, left, accuracy: 1)
+
+        feed.dismiss(animated: false)
+        await waitFor("the sheet to close", in: window) { sheet.presentingViewController == nil }
+        feed.scrollToPage(2, animated: false)
+        window?.layoutIfNeeded()
+        try tapComments(in: feed)
+        XCTAssertFalse(feed.presentedViewController === sheet)
+    }
+
+    /// The video moves up clear of the comments, undimmed, a tap on it closes them, and it comes back (#1686).
+    func testTheVideoStaysInViewAboveTheComments() async throws {
+        let harness = try DouyinHarness()
+        MockURLProtocol.route("/api/v1/play", 200, try await session(routes: "[]"))
+        let (feed, sheet) = try await openComments(harness)
+        let window = try XCTUnwrap(window)
+        let picture = try XCTUnwrap(onScreen(feed.view.shown(PlayerVideoView.self), of: feed).first)
+        func shown() -> CGRect { picture.convert(picture.playerLayer.videoRect, to: window) }
+        await waitFor("the picture", in: window) { picture.playerLayer.videoRect.height > 0 }
+        let whole = picture.playerLayer.videoRect.height
+        await waitFor("the sheet to open", in: window) { sheet.transitionCoordinator == nil && shown().height < window.bounds.height * 0.5 }
+        try await Task.sleep(nanoseconds: 300_000_000)
+        let sheetTop = sheet.view.convert(sheet.view.bounds, to: window).minY
+        XCTAssertLessThanOrEqual(shown().maxY, sheetTop + 1)
+        XCTAssertGreaterThan(shown().height, sheetTop * 0.6)
+
+        let above = window.hitTest(CGPoint(x: window.bounds.midX, y: sheetTop / 2), with: nil)
+        try XCTUnwrap(above as? UIControl).sendActions(for: .touchUpInside)
+        await waitFor("the video to come back", in: window) {
+            sheet.presentingViewController == nil && abs(shown().height - whole) < 1
+        }
+    }
+
+    /// With 左滑进入作者主页 off a sideways drag scrubs the video, and a tap on the avatar is the way to its author (#1689).
+    func testSidewaysDragsScrubWithTheAuthorSwipeOff() async throws {
+        let harness = try DouyinHarness()
+        MockURLProtocol.route("/api/v1/play", 200, try await session(routes: "[]"))
+        harness.store.settings.leftSwipeOpensAuthor = false
+        let feed = ShortFeedViewController(items: [harness.card("ep60")], store: harness.store, router: harness.router)
+        window = harness.show(feed)
+        await waitFor("the clip's minute", in: window) { feed.view.shows("/ 01:00") || feed.view.shows("/ 1:00") }
+        let width = feed.view.bounds.width
+        XCTAssertEqual(feed.performHorizontalSwipe(startX: 100, translationX: width / 2, velocityX: 900), .scrub)
+        await waitFor("the middle of the clip", in: window) { (29...32).contains(feed.currentVideoPosition?.seconds ?? 0) }
+        XCTAssertEqual(feed.performHorizontalSwipe(startX: 380, translationX: -width / 3, velocityX: -900), .scrub)
+        await waitFor("twenty seconds back", in: window) { (9...13).contains(feed.currentVideoPosition?.seconds ?? 0) }
+        XCTAssertNil(feed.presentedViewController)
+        XCTAssertNil(feed.performHorizontalSwipe(startX: 20, translationX: 90, velocityX: 900), "the edge goes back")
+
+        harness.store.settings.leftSwipeOpensAuthor = true
+        XCTAssertEqual(feed.performHorizontalSwipe(startX: 200, translationX: -20, velocityX: -100), .creatorProfile)
+    }
+
     func testVideoOutsideAMixHasNoMixTab() async throws {
         let harness = try DouyinHarness()
         MockURLProtocol.route("/api/v1/play", 200, try await session(routes: "[]"))
         let (_, sheet) = try await openComments(harness)
         XCTAssertNotNil(sheet.view.button(titled: "评论"))
         XCTAssertNil(sheet.view.button(titled: "合集"))
+    }
+
+    /// The bar under the caption names the 合集 and the episode, and opens its episodes at once (#1687).
+    func testTheBarUnderTheCaptionOpensTheEpisodes() async throws {
+        let harness = try DouyinHarness()
+        MockURLProtocol.route("/api/v1/play", 200, try await session(routes: #"[{"id":"mix:9","name":"长篇","episode":60}]"#))
+        MockURLProtocol.route("/api/v1/modes/douyin/comments", 200, Data(#"{"items":[],"total":0}"#.utf8))
+        MockURLProtocol.route("/api/v1/modes/douyin/feed", 200, Data(#"{"items":[{"source":"douyin","id":"ep60","title":"故事","extra":{"mixEpisode":60}}]}"#.utf8))
+        let feed = ShortFeedViewController(items: [harness.card("ep60")], store: harness.store, router: harness.router)
+        window = harness.show(feed)
+        func bar() -> UIButton? { feed.view.shown(UIButton.self).first { $0.accessibilityLabel == "合集 · 长篇 · 第60集" } }
+        await waitFor("the bar", in: window) { bar() != nil }
+        try XCTUnwrap(bar()).sendActions(for: .touchUpInside)
+        let sheet = try XCTUnwrap(feed.presentedViewController as? CommentsSheetController)
+        await waitFor("the episodes", in: window) { sheet.view.shows("第60集 · 正在播放") }
     }
 
     func testMixTabListsEpisodesAtTheOnePlayingAndPlaysOnFromThePick() async throws {

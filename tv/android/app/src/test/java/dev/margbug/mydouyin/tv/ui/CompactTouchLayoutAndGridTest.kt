@@ -1,5 +1,10 @@
 package dev.margbug.mydouyin.tv.ui
 
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.swipeDown
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.SemanticsMatcher
 import android.graphics.Bitmap
 import android.util.Base64
 import androidx.activity.ComponentActivity
@@ -215,16 +220,16 @@ class CompactTouchLayoutAndGridTest {
 
     @Test fun modeDeckBottomSheetDismissesOnBackdropAndSwitchesChannelsAndModes() {
         openBrowse()
-        compose.onNodeWithText("哔哩哔哩").performClick()
+        compose.onNodeWithText("发现").performClick()
         compose.onNodeWithText("切换平台").assertIsDisplayed()
         compose.onNodeWithContentDescription("关闭").performClick()
         compose.onNodeWithText("切换平台").assertDoesNotExist()
         compose.onNodeWithText("热门").performClick()
         awaitResponse { vm.feeds["bili/hot"]?.load is Load.Ready }
         compose.onNodeWithText("热门第1次").assertIsDisplayed()
-        compose.onNodeWithText("哔哩哔哩").performClick()
+        compose.onNodeWithText("发现").performClick()
         compose.onNodeWithText("切换平台").assertIsDisplayed()
-        compose.onNodeWithText("红果短剧").performClick()
+        compose.onNodeWithText("红果").performClick()
         compose.onNodeWithText("切换平台").assertDoesNotExist()
         assertEquals(Mode.HONGGUO, vm.mode)
     }
@@ -247,7 +252,7 @@ class CompactTouchLayoutAndGridTest {
         assertTrue(dramaBounds(3).top > dramaBounds(0).top)
         // The poster's meta line reads 「都市 · 全30集」.
         assertTrue(compose.onAllNodes(hasText("全30集", substring = true))[8].getUnclippedBoundsInRoot().bottom <= 844.dp)
-        compose.onNodeWithText("列表").performClick()
+        compose.onNodeWithText("列表视图").performClick()
         assertTrue(dramaBounds(1).top > dramaBounds(0).top)
         val reopened = AppViewModel(compose.activity.application, startRuntime = { _, _ -> dev.margbug.mydouyin.tv.core.CoreStart.LibraryMissing("test") })
         try {
@@ -258,13 +263,13 @@ class CompactTouchLayoutAndGridTest {
         compose.onNodeWithText("追剧").performClick()
         awaitResponse { vm.feeds["hongguo/track"]?.load is Load.Ready }
         assertTrue(dramaBounds(1).top > dramaBounds(0).top)
-        compose.onNodeWithText("网格").performClick()
+        compose.onNodeWithText("海报视图").performClick()
         assertFirstRowThrough(2)
     }
 
     @Test fun hongguoSearchCanSwitchBetweenPostersAndRows() {
         openBrowse(Mode.HONGGUO)
-        compose.onNodeWithContentDescription("搜索").performClick()
+        compose.runMain { vm.openModeSearch() }
         val field = compose.onNode(hasSetTextAction())
         field.performTextInput("夏日")
         field.performImeAction()
@@ -326,7 +331,7 @@ class CompactTouchLayoutAndGridTest {
         compose.onNodeWithText("热门").performClick()
         awaitResponse { vm.feeds["bili/hot"]?.load is Load.Ready }
         compose.onNodeWithText("热门第1次").assertIsDisplayed()
-        compose.onNodeWithContentDescription("刷新").performClick()
+        compose.onNode(hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange)).performTouchInput { swipeDown() }
         awaitResponse { popularRequests.get() == 2 && vm.feeds["bili/hot"]?.load is Load.Ready }
         compose.onNodeWithText("热门第2次").assertIsDisplayed()
         compose.onNodeWithText("设置").performClick()
@@ -334,13 +339,13 @@ class CompactTouchLayoutAndGridTest {
         compose.onNodeWithText("发现").performClick()
         assertEquals(Page.FEED, vm.page)
         compose.onNodeWithText("热门第2次").assertIsDisplayed()
-        compose.onNodeWithText("哔哩哔哩").performClick()
+        compose.onNodeWithText("发现").performClick()
         compose.onNodeWithText("切换平台").assertIsDisplayed()
     }
 
     @Test fun phoneSearchAlignsPosterWithLandscapeVideosAndBackDismissesDrawerFirst() {
         openBrowse()
-        compose.onNodeWithContentDescription("搜索").performClick()
+        compose.runMain { vm.openModeSearch() }
         compose.idleMain()
         assertEquals(Mode.BILI, vm.search.lockedMode)
         val field = compose.onNode(hasSetTextAction())
@@ -359,7 +364,7 @@ class CompactTouchLayoutAndGridTest {
         assertEquals(2, layouts.single().layoutInput.maxLines)
         compose.onNodeWithText("发现").performClick()
         assertEquals(Page.FEED, vm.page)
-        compose.onNodeWithText("哔哩哔哩").performClick()
+        compose.onNodeWithText("发现").performClick()
         compose.onNodeWithText("切换平台").assertIsDisplayed()
         compose.runMain { compose.activity.onBackPressedDispatcher.onBackPressed() }
         compose.onNodeWithText("切换平台").assertDoesNotExist()
@@ -371,7 +376,7 @@ class CompactTouchLayoutAndGridTest {
         openBrowse()
         compose.onNodeWithText("发现").assertIsDisplayed()
         compose.onNodeWithContentDescription("MyBili · 切换模式").assertDoesNotExist()
-        compose.onNodeWithText("哔哩哔哩").performClick()
+        compose.onNodeWithText("发现").performClick()
         compose.onNodeWithText("切换平台").assertIsDisplayed()
         compose.onNodeWithText("切换模式").assertDoesNotExist()
         compose.runMain { compose.activity.onBackPressedDispatcher.onBackPressed() }

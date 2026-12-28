@@ -1,5 +1,7 @@
 package dev.margbug.mydouyin.tv.ui
 
+import dev.margbug.mydouyin.tv.ui.phone.SHORT_TITLE_TAG
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
@@ -128,7 +130,7 @@ class HongguoDetailPlayer1009Test {
         tap()
         core.await { vm.remote is RemoteState.ShortFeed && vm.playback.session?.currentEpisodeIndex == episode }
         compose.onNodeWithText("第 ${episode + 1} / 3 集").assertIsDisplayed()
-        compose.onNodeWithText("详情 ›").assertIsDisplayed()
+        compose.onNodeWithTag(SHORT_TITLE_TAG).assertIsDisplayed()
         val asked = plays()[before]
         assertEquals(episode, asked.episodeIndex)
         assertEquals("ep$episode", asked.episodeId)
@@ -165,7 +167,7 @@ class HongguoDetailPlayer1009Test {
         openDramaDetail(vm)
         repeat(2) {
             resume(vm)
-            compose.onNodeWithText("详情 ›").performClick()
+            compose.onNodeWithTag(SHORT_TITLE_TAG).performClick()
             core.await { vm.remote == RemoteState.DetailSheet && vm.playback.session == null }
             assertEquals(1, vm.phoneNav.depth)
             core.await { vm.detail?.load is Load.Ready }
@@ -186,12 +188,12 @@ class HongguoDetailPlayer1009Test {
         compose.onNodeWithContentDescription("画中画").assertIsDisplayed().performClick()
         assertEquals(1, pip.entered)
         compose.idleMain()
-        compose.onNodeWithText("详情 ›").assertDoesNotExist()
+        compose.onNodeWithTag(SHORT_TITLE_TAG).assertDoesNotExist()
         compose.onNodeWithContentDescription("画中画").assertDoesNotExist()
         assertTrue(vm.remote is RemoteState.ShortFeed)
 
         compose.runMain { pip.inPip = false }
-        compose.onNodeWithText("详情 ›").assertIsDisplayed()
+        compose.onNodeWithTag(SHORT_TITLE_TAG).assertIsDisplayed()
         compose.onNodeWithContentDescription("画中画").assertIsDisplayed()
     }
 

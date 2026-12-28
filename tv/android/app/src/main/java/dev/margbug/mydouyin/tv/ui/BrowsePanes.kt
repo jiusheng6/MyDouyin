@@ -183,6 +183,14 @@ internal fun ModeSearchBar(vm: AppViewModel, info: ModeInfo, tab: ChannelTab, ch
                 onFocus = { if (it) vm.onNonCardContentFocused() },
             )
         }
+        if (vm.mode == Mode.FANQIE && tab.id == "shelf") {
+            PillButton(
+                text = if (vm.importingBooks) "导入中…" else "导入本地书",
+                onClick = rememberLocalBookPicker(vm),
+                modifier = Modifier.padding(end = 8.dp),
+                onFocus = { if (it) vm.onNonCardContentFocused() },
+            )
+        }
         if (vm.supportsComicSources(vm.mode)) {
             PillButton(
                 text = "漫源管理",
@@ -352,9 +360,13 @@ private fun ShelvesFeed(
                 compact = modeSupportsSearch(vm.mode, vm.modeInfo()),
             )
         }
+        val listState = rememberLazyListState()
+        // Keyed by the rows shown, not the cursor: a page that only lengthens a row must not load the next at once.
+        if (page.hasMore && page.items.isEmpty()) LoadMoreNearEnd(listState, key, "${page.shelves.size}") { vm.loadMore(vm.mode, channel) }
         CompositionLocalProvider(LocalBringIntoViewSpec provides ColumnPivot) {
             LazyColumn(
                 Modifier.fillMaxSize().focusRestorer(),
+                state = listState,
                 contentPadding = PaddingValues(
                     top = 12.dp,
                     bottom = if (isTv) 120.dp else if (compact) PhoneDockBottomClearance else 20.dp,
@@ -710,6 +722,14 @@ internal fun gridEmptyState(
             )
             else -> GridEmptyState(message = "这里还没有内容")
         }
+    }
+    if (mode == Mode.HONGGUO && tabId == "track" && filter["track"] == "producers") {
+        return GridEmptyState("还没有关注的出品方\n在剧集详情页点出品方旁的「关注」")
+    }
+    if (mode == Mode.LIVE) {
+        return GridEmptyState(
+            if (tabId.startsWith("rec_")) "暂时没有热门直播" else "还没有开播的关注主播\n可以去「虎牙热门」「Twitch热门」「Kick热门」「SOOP热门」等频道逛逛，或搜索主播名、直播间链接来关注",
+        )
     }
     if (mode == Mode.BILI && tabId == "mine" && filter["tab"] == "collections") {
         return GridEmptyState("还没有收藏的合集或订阅夹")

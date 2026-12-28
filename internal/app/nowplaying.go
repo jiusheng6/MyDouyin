@@ -1,8 +1,11 @@
 package app
 
 import (
+	"runtime"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/egoist/mygo"
 )
@@ -24,6 +27,7 @@ type mediaSession struct {
 	step                 func(d int)         // nil without another episode, track or video
 	canPrev, canNext     bool                // where step goes
 	seek                 func(time.Duration) // nil for a live stream
+	swiped               bool                // one of a feed, told once it stays (nowPlayingSettle)
 }
 
 // nowPlayingHost is the subset of *mygo.NowPlayingModule the app uses, which
@@ -47,6 +51,9 @@ type nowPlayingShown struct {
 	state mygo.PlaybackState
 	at    time.Duration // the position as told, at since
 	since time.Time
+
+	next   nowPlayingMeta // a swiped feed's video not told yet, showing from nextAt
+	nextAt time.Time
 }
 
 type nowPlayingMeta struct {
@@ -60,6 +67,36 @@ type nowPlayingMeta struct {
 // counts it to be before it is told again: a seek, a stall or a reload.
 const nowPlayingDrift = 2 * time.Second
 
+// nowPlayingSettle is how long a video swiped to has to stay before the
+// system is told of it. Windows passes each on to a Bluetooth speaker, and one
+// (天猫精灵 X5) dropped its connection after a few videos (#1613).
+const nowPlayingSettle = time.Second
+
+// What the system is told of a track, in bytes of UTF-8. A caption runs to
+// thousands, and Windows keeps all of it. Together these fit the 512 bytes of
+// one AVRCP packet, so that a speaker need not put the answer together from
+// several (#1613).
+const (
+	nowPlayingTitleMax  = 240
+	nowPlayingArtistMax = 90
+	nowPlayingAlbumMax  = 60
+)
+
+// nowPlayingText is s on one line, without control characters, in limit bytes.
+func nowPlayingText(s string, limit int) string {
+	s = strings.Join(strings.FieldsFunc(strings.ToValidUTF8(s, ""), func(r rune) bool {
+		return unicode.IsSpace(r) || unicode.IsControl(r)
+	}), " ")
+	if len(s) <= limit {
+		return s
+	}
+	cut := limit - len("…")
+	for !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return strings.TrimRight(s[:cut], " \u200d\ufe0f") + "…"
+}
+
 func (n *nowPlayingShown) hostOrDefault() nowPlayingHost {
 	if n.host != nil {
 		return n.host
@@ -71,6 +108,10 @@ func (n *nowPlayingShown) hostOrDefault() nowPlayingHost {
 // view runs it each frame; what changes playback while no frame comes, as
 // Ximalaya in the tray, runs it too.
 func (a *app) syncNowPlaying() {
+	if len(a.hostApp().windows) > 0 && a.mediaWindow() != a {
+		a.dropNowPlaying()
+		return
+	}
 	n := &a.nowPlaying
 	host := n.hostOrDefault()
 	if a.systemMediaControlsOff {
@@ -91,18 +132,32 @@ func (a *app) syncNowPlaying() {
 		return
 	}
 	state := onOff(s.playing, mygo.PlaybackPlaying, mygo.PlaybackPaused)
-	meta := nowPlayingMeta{title: s.title, artist: s.artist, album: s.album, dur: s.dur, rate: s.rate, commands: s.commands()}
+	meta := nowPlayingMeta{
+		title: nowPlayingText(s.title, nowPlayingTitleMax), artist: nowPlayingText(s.artist, nowPlayingArtistMax),
+		album: nowPlayingText(s.album, nowPlayingAlbumMax), dur: s.dur, rate: s.rate, commands: s.commands(),
+	}
 	now := a.clockNow()
+	if n.off == nil || meta == n.meta {
+		n.next = nowPlayingMeta{}
+	} else if s.swiped {
+		if meta != n.next {
+			n.next, n.nextAt = meta, now
+			time.AfterFunc(nowPlayingSettle, func() { a.postQuiet(a.syncNowPlaying) })
+		}
+		if now.Sub(n.nextAt) < nowPlayingSettle {
+			return
+		}
+	}
 	switch {
 	case n.off == nil || meta != n.meta:
 		if n.off == nil {
 			n.off = host.OnCommand(a.mediaCommand)
 		}
 		host.Set(mygo.NowPlayingInfo{
-			Title: rawStr(s.title), Artist: s.artist, Album: s.album,
+			Title: rawStr(meta.title), Artist: meta.artist, Album: meta.album,
 			Duration: s.dur, Position: s.at, Rate: s.rate, State: state, Commands: meta.commands,
 		})
-	case state != n.state || s.dur > 0 && absDuration(s.at-n.counted(now)) > nowPlayingDrift:
+	case state != n.state || n.jumped(s.at, now, runtime.GOOS == "windows"):
 		host.SetPlayback(state, s.at)
 	default:
 		return
@@ -116,6 +171,23 @@ func (n *nowPlayingShown) counted(now time.Time) time.Duration {
 		return n.at
 	}
 	return n.at + time.Duration(float64(now.Sub(n.since))*max(n.meta.rate, 0))
+}
+
+// jumped is whether playback is at a place the system does not count it to be.
+// With loops, a video starting over is none: mygo's SetPlayback writes the
+// title again too, which Windows reports as another track even when it is the
+// same (5 of 5, Windows 11, 2026-12-26), so a short video told a Bluetooth
+// speaker of a new track each time round (#1613).
+func (n *nowPlayingShown) jumped(at time.Duration, now time.Time, loops bool) bool {
+	if n.meta.dur <= 0 {
+		return false
+	}
+	d := absDuration(at - n.counted(now))
+	if loops {
+		d %= n.meta.dur
+		d = min(d, n.meta.dur-d)
+	}
+	return d > nowPlayingDrift
 }
 
 func absDuration(d time.Duration) time.Duration { return max(d, -d) }
@@ -180,9 +252,8 @@ func (a *app) mediaCommand(cmd mygo.MediaCommand, pos time.Duration) {
 }
 
 // mediaSession is the player the media keys go to, false while none is.
-// A video playing in the main pane comes first, then 番茄听书 read in
-// MyFanqie, then Ximalaya, which plays on from other modes, then a paused
-// video. 老板键 and 隐身 hide the app, from the system's controls too.
+// A video playing in the main pane comes first, then the audiobook, which
+// plays on from other modes, then a paused video. 老板键 and 隐身 hide the app, from the system's controls too.
 func (a *app) mediaSession() (mediaSession, bool) {
 	if a.quitting || a.bossHidden || a.stealth.hidMain {
 		return mediaSession{}, false
@@ -191,10 +262,7 @@ func (a *app) mediaSession() (mediaSession, bool) {
 	if ok && video.playing {
 		return video, true
 	}
-	if s, ok := a.fqTTSMediaSession(); ok {
-		return s, true
-	}
-	if s, ok := a.xmMediaSession(); ok {
+	if _, s, ok := a.bookSession(); ok {
 		return s, true
 	}
 	return video, ok
@@ -233,6 +301,9 @@ func (a *app) setSystemMediaControls(on bool) {
 // shortVideoSession is the Douyin or TikTok video showing: the feed's, or
 // a search result playing in the single-column list (#744).
 func (a *app) shortVideoSession() (mediaSession, bool) {
+	if ms, ok := a.dyMusicSession(); ok {
+		return ms, true
+	}
 	s, inline := a.searchInline, a.searchInline != nil
 	if !inline {
 		s = a.shownVideo()
@@ -255,7 +326,7 @@ func (a *app) shortVideoSession() (mediaSession, bool) {
 		ms.seek = func(t time.Duration) { a.seek(s, t) }
 	}
 	if !inline { // the feed goes on both ways as ↑ and ↓ do, which load more at its ends
-		ms.step, ms.canPrev, ms.canNext = a.step, true, true
+		ms.step, ms.canPrev, ms.canNext, ms.swiped = a.step, true, true, true
 	}
 	return ms, true
 }

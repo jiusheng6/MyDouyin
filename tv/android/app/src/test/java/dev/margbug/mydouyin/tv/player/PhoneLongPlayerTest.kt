@@ -57,6 +57,7 @@ import dev.margbug.mydouyin.tv.ui.phone.StageSwipe
 import dev.margbug.mydouyin.tv.ui.phone.phoneLongFullscreenRotates
 import dev.margbug.mydouyin.tv.ui.phone.phoneLongStageHeight
 import dev.margbug.mydouyin.tv.ui.phone.phoneLongTabs
+import dev.margbug.mydouyin.tv.ui.phone.PhoneCastSheet
 import dev.margbug.mydouyin.tv.ui.phone.stageSwipeFor
 import dev.margbug.mydouyin.tv.ui.theme.MyDouyinTvTheme
 import androidx.compose.ui.unit.dp
@@ -92,6 +93,7 @@ class PhoneLongPlayerTest {
     private val server = MockWebServer()
     private lateinit var vm: AppViewModel
     private val fills: MutableState<Boolean> = mutableStateOf(false)
+    private val castBodies = java.util.concurrent.CopyOnWriteArrayList<String>()
     private val liveCommentBodies = java.util.concurrent.CopyOnWriteArrayList<String>()
 
     private val firstSave = CountDownLatch(1)
@@ -106,6 +108,11 @@ class PhoneLongPlayerTest {
                 val url = request.requestUrl!!
                 val path = url.encodedPath
                 return when {
+                    path == "/api/v1/cast/devices" -> MockResponse().addHeader("Connection", "close").setBody("""{"devices":[{"id":"uuid:tv","name":"客厅电视"}],"casting":null}""")
+                    path == "/api/v1/cast" && request.method == "POST" -> {
+                        castBodies += request.body.readUtf8()
+                        MockResponse().addHeader("Connection", "close").setBody("""{"device":{"id":"uuid:tv","name":"客厅电视"},"title":"标题-dp · 第2集"}""")
+                    }
                     request.method == "DELETE" -> MockResponse().addHeader("Connection", "close").setBody("{}")
                     path == "/api/v1/settings" -> {
                         val body = request.body.readUtf8()
@@ -325,6 +332,29 @@ class PhoneLongPlayerTest {
         compose.onNodeWithText("弹幕").performClick()
         compose.onNodeWithText("主播好").assertExists()
         compose.onNodeWithText("粉丝团").assertExists()
+    }
+
+    @Test fun castSendsTheEpisodePlayingToTheTelevisionAndStops() {
+        open(session(Mode.DONGPIAN, "dp", Episode(0, title = "第1集"), Episode(1, title = "第2集")).copy(currentEpisodeIndex = 1))
+        compose.setContent {
+            CompositionLocalProvider(LocalIsTv provides false, LocalFillsScreen provides fills) {
+                MyDouyinTvTheme(Color(0xFFFB7299)) {
+                    when (val remote = vm.remote) {
+                        is RemoteState.LongPlayer -> LongPlayerScreen(vm, remote)
+                        is RemoteState.Modal -> PhoneCastSheet(vm)
+                        else -> Unit
+                    }
+                }
+            }
+        }
+        compose.onNodeWithContentDescription("投屏").performClick()
+        waitFor { vm.cast.devices.isNotEmpty() }
+        compose.onNodeWithText("客厅电视").performClick()
+        waitFor { vm.cast.casting != null }
+        assertEquals("""{"sessionId":"s-dp","deviceId":"uuid:tv","title":"标题-dp · 第2集"}""", castBodies.single())
+        compose.onNodeWithText("正在投屏到「客厅电视」").assertExists()
+        compose.onNodeWithText("停止投屏").performClick()
+        waitFor { vm.cast.casting == null }
     }
 
     private fun signInDouyin(on: Boolean) {

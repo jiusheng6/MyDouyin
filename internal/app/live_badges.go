@@ -8,54 +8,23 @@ import (
 	"unicode/utf8"
 
 	"douyin/internal/dy"
+	livepkg "douyin/internal/live"
 	"github.com/egoist/mygo/ui"
 )
 
-// Keep the complete badge label for accessibility. Compact the on-screen
-// version so that badges don't push the author onto a separate line.
+// liveBadgeSpan is a badge without a picture, or one still loading, in words.
 func liveBadgeSpan(b dy.LiveBadge) ui.Span {
-	s := ui.Span{Text: b.Label, Size: 11, Weight: 700, Color: ui.Hex("#ffffff"),
+	s := ui.Span{Text: b.Label, Size: 11, Weight: boldWeight(700), Color: ui.Hex("#ffffff"),
 		Background: ui.Hex("#535b70"), Radius: 4, PaddingX: 4, PaddingY: 1}
-	if b.Kind != 1 && b.Kind != 7 {
-		switch b.Label {
-		case "房管", "管理员":
-			s.Background = ui.Hex("#007569")
-		case "主播":
-			s.Background = ui.Hex("#bf2555")
-		}
-		return s
-	}
-	i := strings.LastIndexByte(b.Label, ' ')
-	if i < 1 {
-		return s
-	}
-	name, number := b.Label[:i], b.Label[i+1:]
-	level, err := strconv.Atoi(number)
-	if err != nil || level < 1 || level > 999 {
-		return s
-	}
-	if b.Kind == 7 {
-		s.Text = "♥" + number
-		if name != "粉丝团" {
-			s.Text += " " + name
-		}
-		if name != "粉丝团" || level >= 5 {
-			s.Background, s.Color = ui.Hex("#ffda83"), ui.Hex("#622f10")
-		}
-		return s
-	}
-	s.Text = "◆" + number
 	switch {
-	case level <= 15:
-		s.Background = ui.Hex("#2466b1")
-	case level <= 20:
-		s.Background, s.Color = ui.Hex("#304bbc"), ui.Hex("#b7f5ff")
-	case level < 30:
-		s.Background = ui.Hex("#7739b7")
-	case level < 40:
-		s.Background, s.Color = ui.Hex("#602493"), ui.Hex("#ffe591")
-	default:
-		s.Background, s.Color = ui.Hex("#9f2350"), ui.Hex("#fff0b6")
+	case b.Kind == 1: // Douyin's 荣誉 and 粉丝团, in upstream's colors
+		s.Color, s.Background = ui.Hex("#bcd5ff"), ui.Hex("#293d60")
+	case b.Kind == 7:
+		s.Color, s.Background = ui.Hex("#ffcfdf"), ui.Hex("#582f47")
+	case b.Label == "房管", b.Label == "管理员":
+		s.Background = ui.Hex("#007569")
+	case b.Label == "主播":
+		s.Background = ui.Hex("#bf2555")
 	}
 	return s
 }
@@ -68,7 +37,8 @@ func liveMessageColors(dark bool) (author, gift ui.Color) {
 }
 
 const (
-	chatAvatarKey   = "@live-avatar:"
+	chatAvatarKey   = "@live-avatar:" // drops black pictures
+	chatPictureKey  = "@live-chat:"   // as the platform sent it
 	chatAvatarSize  = 24
 	chatBadgeHeight = 16
 	chatBadgeGap    = 4
@@ -105,11 +75,19 @@ func chatAvatarVisible(img *image.RGBA) bool {
 	return false
 }
 
-func liveChatPortrait(c *ui.Context, im *images, avatar, name string, ink ui.Color) {
-	if bmp := chatBitmap(im, chatAvatarKey, avatar); bmp != nil {
+// liveChatPortrait is the author's picture. Douyin's is shown as sent, over a
+// plain circle until it loads; elsewhere the name's first character stands in
+// for a missing or black one.
+func liveChatPortrait(c *ui.Context, im *images, platform livepkg.Platform, avatar, name string, ink ui.Color) {
+	douyin := platform == livepkg.PlatformDouyin
+	if bmp := chatBitmap(im, onOff(douyin, chatPictureKey, chatAvatarKey), avatar); bmp != nil {
 		ui.Box(c).Size(chatAvatarSize, chatAvatarSize).Shrink(0).Radius(chatAvatarSize / 2).Clip().Children(func() {
 			ui.Image(c, bmp).Fill().Fit(ui.Cover)
 		})
+		return
+	}
+	if douyin {
+		ui.Box(c).Size(chatAvatarSize, chatAvatarSize).Shrink(0).Radius(chatAvatarSize / 2).Background(pal.press)
 		return
 	}
 	liveChatInitial(c, name, ink)
@@ -154,7 +132,7 @@ type chatIcon struct {
 func chatBadgePrefix(c *ui.Context, im *images, badges []dy.LiveBadge, label *strings.Builder) (spans []ui.Span, icons []chatIcon, offset int) {
 	for _, b := range badges {
 		span := liveBadgeSpan(b)
-		if bmp := chatBitmap(im, "@live-chat:", b.Icon); bmp != nil {
+		if bmp := chatBitmap(im, chatPictureKey, b.Icon); bmp != nil {
 			w, h := bmp.Size()
 			// An implausibly wide asset would push the author out of the panel.
 			// Use its text fallback instead of distorting the bitmap.
@@ -168,7 +146,7 @@ func chatBadgePrefix(c *ui.Context, im *images, badges []dy.LiveBadge, label *st
 				}
 				total := ic.visible
 				if name := chatBadgeName(b); name != "" {
-					ic.caption = ui.Span{Text: name, Size: 10.5, Weight: 600, Color: white}
+					ic.caption = ui.Span{Text: name, Size: 10.5, Weight: boldWeight(600), Color: white}
 					ic.textW, ic.textH = c.MeasureText(0, ic.caption)
 					total += ic.textW + 8
 				}

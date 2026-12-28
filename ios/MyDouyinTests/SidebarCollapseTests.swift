@@ -78,21 +78,23 @@ final class SidebarCollapseTests: XCTestCase {
 
     // MARK: - Discover's mode pill and search (#1342)
 
-    /// The bottom tab bar has 发现 (tapped again, the mode deck) and 搜索, so Discover's top row
-    /// leaves both to it, on a swipe feed (抖音) and on browse pages (B站, 直播) alike.
-    func testDiscoverLeavesModeAndSearchToTheBottomTabBar() throws {
+    /// The bottom tab bar has 搜索, so Discover's top row leaves that to it and shows the platform switch (#1699)
+    /// with its tabs beside it, on a swipe feed (抖音) and on browse pages (B站, 直播) alike.
+    func testDiscoverShowsTheModePillAndLeavesSearchToTheBottomTabBar() throws {
         for mode in [ModeID.douyin, .bili, .live] {
             let shell = makeShell(sizeClass: .compact, defaults: makeDefaults(), mode: mode)
             let discover = try XCTUnwrap(shell.activeNavigationController.topViewController as? BrowseViewController)
             XCTAssertNil(visibleControl(labeled: "搜索", in: discover.view), mode.rawValue)
-            XCTAssertNil(visibleControl(labeled: "当前平台 \(mode.label)，点击切换", in: discover.view), mode.rawValue)
+            let pill = try XCTUnwrap(visibleControl(labeled: "当前平台 \(mode.label)，点击切换", in: discover.view), mode.rawValue)
             let tabs: UICollectionView = discover.isImmersiveChromeVisible ? discover.immersiveChannelBar : discover.browseChannelBar
             let frame = tabs.convert(tabs.bounds, to: shell.view)
-            XCTAssertLessThan(frame.minX, 40, "\(mode.rawValue): the tabs take the pill's place")
+            let pillFrame = pill.convert(pill.bounds, to: shell.view)
+            XCTAssertGreaterThanOrEqual(frame.minX, pillFrame.maxX, "\(mode.rawValue): the tabs start after the pill")
+            XCTAssertGreaterThan(frame.width, 200, "\(mode.rawValue): and keep most of the row")
 
-            shell.selectTab(.discover)
+            (pill as? UIControl)?.sendActions(for: .touchUpInside)
             settle(shell)
-            XCTAssertNotNil(shell.presentedViewController, "\(mode.rawValue): 发现 tapped again opens the mode deck")
+            XCTAssertTrue(shell.presentedViewController is ModeDeckSheetController, mode.rawValue)
         }
     }
 

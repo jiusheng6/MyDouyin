@@ -6,27 +6,23 @@ import (
 	"image/color"
 	"image/draw"
 	"image/png"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"douyin/internal/dy"
+	livepkg "douyin/internal/live"
 	"github.com/egoist/mygo/ui"
 )
 
-func TestLiveBadgeTiersAndCaptions(t *testing.T) {
-	var previous ui.Color
-	for _, level := range []string{"15", "16", "21", "30", "40"} {
-		s := liveBadgeSpan(dy.LiveBadge{Kind: 1, Label: "荣誉 " + level})
-		if s.Text != "◆"+level || s.Background == previous || s.Color == s.Background {
-			t.Errorf("honor %s → %+v", level, s)
-		}
-		previous = s.Background
-	}
+func TestLiveBadgeWords(t *testing.T) {
+	honor := liveBadgeSpan(dy.LiveBadge{Kind: 1, Label: "荣誉 22"})
 	fan := liveBadgeSpan(dy.LiveBadge{Kind: 7, Label: "Des 8"})
-	compact := liveBadgeSpan(dy.LiveBadge{Kind: 7, Label: "粉丝团 1"})
 	admin := liveBadgeSpan(dy.LiveBadge{Kind: 27, Label: "房管"})
-	if fan.Text != "♥8 Des" || compact.Text != "♥1" || admin.Text != "房管" || fan.Background == compact.Background || fan.Background == admin.Background {
-		t.Fatalf("badges = %+v, %+v, %+v", fan, compact, admin)
+	if honor.Text != "荣誉 22" || fan.Text != "Des 8" || admin.Text != "房管" || honor.Background == fan.Background || fan.Background == admin.Background {
+		t.Fatalf("badges = %+v, %+v, %+v", honor, fan, admin)
 	}
 	for _, dark := range []bool{false, true} {
 		author, gift := liveMessageColors(dark)
@@ -36,11 +32,78 @@ func TestLiveBadgeTiersAndCaptions(t *testing.T) {
 	}
 }
 
+// Both of Douyin's live entries, 抖音 itself and the 直播 hub, show the pictures
+// Douyin sends, and no initials or drawn medals of ours before those load.
+func TestDouyinLiveChatNativePictures(t *testing.T) {
+	old := pal
+	defer func() { pal = old }()
+	pal = paletteFor(true, modeDouyin)
+	disc := func(side int, c color.RGBA) *ui.Bitmap {
+		img := image.NewRGBA(image.Rect(0, 0, side, 48))
+		draw.Draw(img, img.Bounds(), image.NewUniform(c), image.Point{}, draw.Src)
+		return ui.NewBitmap(img)
+	}
+	const cdn = "https://p3.douyinpic.com/"
+	var messages []dy.LiveMessage
+	var items []liveChatItem
+	for i, name := range []string{"观众甲", "momo", "路人丙"} {
+		m := dy.LiveMessage{ID: uint64(i + 1), User: name, Text: "这条评论的第二行要和第一行左边对齐，不能跑到头像下面", Avatar: cdn + "avatar" + strconv.Itoa(i), Badges: []dy.LiveBadge{
+			{Kind: 1, Label: "荣誉 13", Icon: cdn + "honor"}, {Kind: 7, Label: "粉丝团 9", Icon: cdn + "fan"}}}
+		messages = append(messages, m)
+		items = append(items, liveChatItem{Key: m.ID, User: name, Text: m.Text, Author: livepkg.NewChatAuthor(livepkg.PlatformDouyin, m.Avatar, m.Badges...)})
+	}
+	for _, loaded := range []bool{false, true} {
+		im := &images{m: map[string]*picture{}}
+		defer im.clear()
+		pic := func(url string, side int, c color.RGBA) {
+			p := &picture{failed: true}
+			if loaded {
+				p = &picture{bmp: disc(side, c)}
+			}
+			im.m[chatPictureKey+url] = p
+		}
+		for _, m := range messages {
+			pic(m.Avatar, 48, color.RGBA{R: 200, G: 150, B: 120, A: 255})
+		}
+		pic(cdn+"honor", 144, color.RGBA{R: 90, G: 120, B: 230, A: 255})
+		pic(cdn+"fan", 90, color.RGBA{R: 200, G: 140, B: 40, A: 255})
+		a := &app{img: im}
+		chat := &liveRoomView{room: &dy.Live{WebRID: "1"}, started: time.Now(), signedIn: true, messages: messages}
+		var list ui.ListState
+		var spec liveChatDrawerSpec
+		draw := map[string]func(c *ui.Context){
+			"douyin": func(c *ui.Context) { a.liveMessagePanel(c, chat) },
+			"hub":    func(c *ui.Context) { a.liveChatDrawer(c, spec) },
+		}
+		for _, view := range []struct {
+			name, entry string
+			below       bool // the panel under the video of a narrow window
+		}{{"douyin-sidebar", "douyin", false}, {"douyin-below", "douyin", true}, {"hub-sidebar", "hub", false}, {"hub-below", "hub", true}} {
+			a.commentsBelow = view.below
+			spec = liveChatDrawerSpec{Images: im, Platform: livepkg.PlatformDouyin, Connected: true, List: &list, Items: items}
+			tt := ui.NewTester(func(c *ui.Context) {
+				ui.Row(c).Fill().AlignItems(ui.Stretch).Children(func() { draw[view.entry](c) })
+			}, 420, 300)
+			tt.SetDark(true)
+			tt.Frame()
+			shotTo(t, tt, view.name+onOff(loaded, "-loaded", "-pending"))
+			for _, m := range messages {
+				if !tt.HasText(m.User) {
+					t.Errorf("%s: %s is missing: %q", view.name, m.User, tt.Texts())
+				}
+				if first := strings.ToUpper(string([]rune(m.User)[0])); slices.Contains(tt.Texts(), first) {
+					t.Errorf("%s: the initial %s stands in for a picture", view.name, first)
+				}
+			}
+		}
+	}
+}
+
 func TestLiveBadgeNativeImagesAndFallback(t *testing.T) {
 	badges := []dy.LiveBadge{{Kind: 1, Label: "荣誉 22", Icon: "https://p.douyinpic.com/level"}, {Kind: 7, Label: "粉丝团 9", Icon: "https://p.douyinpic.com/fan"}}
 	var label strings.Builder
 	spans, icons, offset := chatBadgePrefix(nil, nil, badges, &label)
-	if len(icons) != 0 || spans[0].Text != "◆22" || spans[2].Text != "♥9" || offset != 7 {
+	if len(icons) != 0 || spans[0].Text != "荣誉 22" || spans[2].Text != "粉丝团 9" || offset != 12 {
 		t.Fatalf("fallback spans=%+v offset=%d", spans, offset)
 	}
 	im := &images{m: map[string]*picture{}}
@@ -94,6 +157,7 @@ func TestChatBadgeNamesAndAspect(t *testing.T) {
 	tt.Frame()
 }
 
+// Platforms other than Douyin stand the name's initial in for a black picture.
 func TestLiveChatAvatarFallback(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -117,14 +181,16 @@ func TestLiveChatAvatarFallback(t *testing.T) {
 			im := newImages(func(string) ([]byte, error) { return data.Bytes(), nil }, func(fn func()) { fn() })
 			defer im.clear()
 			key := chatAvatarKey + tc.name
-			pic := &picture{loading: true}
+			pic := &picture{url: tc.name, loading: true}
 			im.m[key] = pic
 			im.soft <- struct{}{}
 			im.load(key, tc.name, pic, 96, false, false, imageLaneSoft)
 			if (pic.bmp != nil) != tc.visible || pic.failed == tc.visible {
 				t.Fatalf("unexpected image state %+v", pic)
 			}
-			tt := ui.NewTester(func(c *ui.Context) { liveChatPortrait(c, im, tc.name, "小熊软糖", liveChatNameInk("小熊软糖")) }, 60, 60)
+			tt := ui.NewTester(func(c *ui.Context) {
+				liveChatPortrait(c, im, livepkg.PlatformPandaLive, tc.name, "小熊软糖", liveChatNameInk("小熊软糖"))
+			}, 60, 60)
 			tt.Frame()
 			if tt.HasText("小") == tc.visible || pic.loading {
 				t.Fatalf("initial or retry state: %v", tt.Texts())

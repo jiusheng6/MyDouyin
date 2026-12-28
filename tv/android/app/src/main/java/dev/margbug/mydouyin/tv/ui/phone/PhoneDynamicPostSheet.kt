@@ -120,7 +120,7 @@ internal fun dynamicPlainText(post: DynamicPostContent): String = buildList {
     }
 }.joinToString("\n")
 
-/** Phone page for a Bilibili dynamic: author, text, forwarded post, article body and pictures. */
+/** Phone page for a post: a Bilibili dynamic's author, text, forwarded post, article body and pictures, or a photo note. */
 @Composable
 internal fun PhoneDynamicPostSheet(vm: AppViewModel) {
     val ui = vm.dynamicPost ?: return
@@ -128,14 +128,10 @@ internal fun PhoneDynamicPostSheet(vm: AppViewModel) {
     val body = ui.body
     val note = ui.card.isPhotoNote
     val core = vm.client
-    val commentsTarget = remember(ui.card.source, ui.card.id, ui.card.extra) {
-        dynamicCommentTarget(ui.card) ?: if (note) {
-            CommentTarget(ui.card.source, ui.card.id, seedCount = ui.card.extraCount("commentCount"))
-        } else {
-            null
-        }
-    }
+    val commentsTarget = remember(ui.card.source, ui.card.id, ui.card.extra) { dynamicCommentTarget(ui.card) }
     var commentsOpen by remember(ui.card.source, ui.card.id) { mutableStateOf(false) }
+    val canComment = core != null && commentsTarget != null
+    val hasSocial = canComment || ui.card.socialCounts().isNotEmpty()
     val cardImages = remember(post, vm.client) {
         post.allImages.map { vm.imageUrl(it, ui.card.source) }.filter { it.isNotBlank() }
     }
@@ -203,7 +199,7 @@ internal fun PhoneDynamicPostSheet(vm: AppViewModel) {
                 }
             }
 
-            LazyColumn(
+            if (note) PhotoNoteContent(vm, ui, post, images, openImage, Modifier.weight(1f)) else LazyColumn(
                 state = list,
                 modifier = Modifier.weight(1f).fillMaxWidth(),
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
@@ -243,12 +239,6 @@ internal fun PhoneDynamicPostSheet(vm: AppViewModel) {
                 } else if (images.isNotEmpty()) {
                     item("grid") { ImageGrid(images, openImage) }
                 }
-                if (commentsTarget != null) item("post-social") {
-                    NoteSocialRow(
-                        ui.card,
-                        canComment = core != null && "comments" in vm.modeInfo(ui.card.source).capabilities,
-                    ) { commentsOpen = true }
-                }
                 item("actions") {
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(top = 4.dp)) {
                         if (post.origBvid.isNotEmpty()) {
@@ -278,8 +268,9 @@ internal fun PhoneDynamicPostSheet(vm: AppViewModel) {
                         }
                     }
                 }
-                item("bottom") { Spacer(Modifier.navigationBarsPadding()) }
+                if (!hasSocial) item("bottom") { Spacer(Modifier.navigationBarsPadding()) }
             }
+            if (hasSocial && !note) PostSocialBar(ui.card, canComment) { commentsOpen = true }
         }
 
         if (ui.fullscreenImage && images.isNotEmpty()) {
@@ -303,27 +294,42 @@ internal fun PhoneDynamicPostSheet(vm: AppViewModel) {
 
 private fun MediaCard.extraCount(key: String): Long = extra[key]?.jsonPrimitive?.longOrNull ?: 0L
 
-/** A dynamic post's likes, collects and comments under its text; the comment count opens its thread. */
-@Composable
-private fun NoteSocialRow(card: MediaCard, canComment: Boolean, onComments: () -> Unit) {
-    val tokens = MyDouyinColors.current
-    val counts = listOf("赞" to card.extraCount("likeCount"), "收藏" to card.extraCount("collectCount"))
+private fun MediaCard.socialCounts(): String =
+    listOf("赞" to extraCount("likeCount"), "收藏" to extraCount("collectCount"))
         .filter { it.second > 0 }
         .joinToString(" · ") { "${it.first} ${compactCount(it.second)}" }
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        if (counts.isNotEmpty()) {
-            Text(counts, style = MaterialTheme.typography.labelMedium.copy(fontSize = 13.sp), color = tokens.textSecondary)
-        }
-        Spacer(Modifier.weight(1f))
-        if (canComment) {
-            val n = card.extraCount("commentCount")
-            PhoneSecondaryButton(if (n > 0) "评论 ${compactCount(n)}" else "评论", onComments, height = 34.dp)
+
+/** A post's likes, collects and comments, pinned under the page so a long post never hides its thread. */
+@Composable
+private fun PostSocialBar(card: MediaCard, canComment: Boolean, onComments: () -> Unit) {
+    val tokens = MyDouyinColors.current
+    val counts = card.socialCounts()
+    Column(Modifier.fillMaxWidth().background(tokens.headerFrosted)) {
+        Box(Modifier.fillMaxWidth().height(1.dp).background(tokens.hairline))
+        Row(
+            Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            if (counts.isNotEmpty()) {
+                Text(counts, style = MaterialTheme.typography.labelMedium.copy(fontSize = 13.sp), color = tokens.textSecondary)
+            }
+            if (canComment) {
+                val n = card.extraCount("commentCount")
+                PhoneSecondaryButton(
+                    if (n > 0) "评论 ${compactCount(n)}" else "查看评论",
+                    onComments,
+                    Modifier.weight(1f),
+                    leadingIcon = PhoneIcons.Comment,
+                    height = 40.dp,
+                )
+            }
         }
     }
 }
 
 @Composable
-private fun AuthorRow(vm: AppViewModel, post: DynamicPostContent) {
+internal fun AuthorRow(vm: AppViewModel, post: DynamicPostContent) {
     val tokens = MyDouyinColors.current
     val ui = vm.dynamicPost ?: return
     val avatar = remember(post.authorAvatar, vm.client) { vm.imageUrl(post.authorAvatar, ui.card.source) }
@@ -516,7 +522,7 @@ private fun shareText(context: Context, text: String) {
     runCatching { context.startActivity(Intent.createChooser(send, "分享动态").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
 }
 
-private fun copyText(context: Context, text: String) {
+internal fun copyText(context: Context, text: String) {
     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
     clipboard.setPrimaryClip(ClipData.newPlainText("动态", text))
 }

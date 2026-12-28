@@ -105,7 +105,7 @@ func (a *app) setDramaSkip(s *dramaSkip, rule tvbox.SkipRule) {
 
 func dramaSkipWidth() float32 { return onOff(uiEnglish.Load(), float32(108), 74) }
 
-func (a *app) dramaSkipMenu(c *ui.Context, inline bool, key string, s *dramaSkip, at, dur, opening time.Duration) {
+func (a *app) dramaSkipMenu(c *ui.Context, inline bool, key string, s *dramaSkip, at, dur time.Duration, hint skipHint) {
 	btn := chip(c.Key(key), "片头片尾", s.IntroSec > 0 || s.OutroSec > 0)
 	if !inline {
 		btn.Absolute().Right(12).Bottom(66).Background(ui.RGBA(0, 0, 0, onOff(btn.Hovered(), float32(0.8), 0.55)))
@@ -122,7 +122,7 @@ func (a *app) dramaSkipMenu(c *ui.Context, inline bool, key string, s *dramaSkip
 			{"片头", &rule.IntroSec}, {"片尾", &rule.OutroSec},
 		} {
 			ui.Row(c.Key(key + "-row:" + row.name)).Height(30).PaddingX(6).Gap(2).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, tl(row.name+onOff(*row.sec > 0, " "+tvClock(tvSec(*row.sec)), ""))).FontSize(12.5).FontWeight(600).TextColor(vid.text).Width(80).SingleLine()
+				ui.Text(c, tl(row.name+onOff(*row.sec > 0, " "+tvClock(tvSec(*row.sec)), ""))).FontSize(12.5).FontWeight(boldWeight(600)).TextColor(vid.text).Width(80).SingleLine()
 				for _, sec := range []int{0, 30, 60, 90, 120} {
 					label := onOff(sec == 0, "关", strconv.Itoa(sec)+"s")
 					b := ui.ButtonBase(c.Key(key + ":" + row.name + ":" + label)).Height(24).PaddingX(6).Radius(6).Center().
@@ -131,7 +131,7 @@ func (a *app) dramaSkipMenu(c *ui.Context, inline bool, key string, s *dramaSkip
 						b.Background(vid.press)
 					}
 					b.Children(func() {
-						ui.Text(c, tl(label)).FontSize(12).FontWeight(onOff(sec == *row.sec, 700, 500)).TextColor(onOff(sec == *row.sec, vid.accent, vid.text)).SingleLine()
+						ui.Text(c, tl(label)).FontSize(12).FontWeight(boldWeight(onOff(sec == *row.sec, 700, 500))).TextColor(onOff(sec == *row.sec, vid.accent, vid.text)).SingleLine()
 					})
 					if b.Clicked() {
 						*row.sec = sec
@@ -150,8 +150,11 @@ func (a *app) dramaSkipMenu(c *ui.Context, inline bool, key string, s *dramaSkip
 				a.setDramaSkip(s, rule)
 			}
 		}
-		if opening >= time.Second {
-			setAt("使用平台片头时长", opening, &rule.IntroSec, true)
+		if hint.intro >= time.Second {
+			setAt(hint.introLabel, hint.intro, &rule.IntroSec, true)
+		}
+		if hint.outro >= time.Second {
+			setAt("使用识别到的片尾", hint.outro, &rule.OutroSec, true)
 		}
 		known := dur > 0 && at >= 0 && at <= dur
 		setAt("以当前进度设为片头", at, &rule.IntroSec, known)

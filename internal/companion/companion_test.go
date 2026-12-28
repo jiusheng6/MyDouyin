@@ -118,12 +118,12 @@ func TestHistorySyncIsLastWriteWins(t *testing.T) {
 		{Source: hub.TVBox, ID: "v1", Episode: 3, Progress: 30 * time.Second, WatchedAt: t0.Add(2 * time.Hour)}, // newer: wins
 	}
 	for range 2 { // idempotent
-		merged, err := c.SyncHistory(context.Background(), tv)
+		merged, err := c.SyncHistory(context.Background(), HistorySync{Items: tv})
 		if err != nil {
 			t.Fatal(err)
 		}
 		got := map[string]hub.Item{}
-		for _, it := range merged {
+		for _, it := range merged.Items {
 			got[it.Key()] = it
 		}
 		if b := got["bili:BV1"]; b.Episode != 2 || b.Progress != 300*time.Second {
@@ -132,8 +132,8 @@ func TestHistorySyncIsLastWriteWins(t *testing.T) {
 		if v := got["tvbox:v1"]; v.Episode != 3 || v.Progress != 30*time.Second {
 			t.Fatalf("tvbox = %+v, want the TV's later play", v)
 		}
-		if len(merged) != 2 {
-			t.Fatalf("merged %d items", len(merged))
+		if len(merged.Items) != 2 {
+			t.Fatalf("merged %d items", len(merged.Items))
 		}
 	}
 }
@@ -145,7 +145,7 @@ func TestHistorySyncedAndChangedReachTheOtherSide(t *testing.T) {
 	synced := make(chan struct{}, 1)
 	s, c := startPair(t, Handlers{History: desk, HistorySynced: func() { synced <- struct{}{} }})
 	tv := []hub.Item{{Source: hub.Hongguo, ID: "s1", Episode: 40, WatchedAt: time.Now()}}
-	if _, err := c.SyncHistory(context.Background(), tv); err != nil {
+	if _, err := c.SyncHistory(context.Background(), HistorySync{Items: tv}); err != nil {
 		t.Fatal(err)
 	}
 	select {

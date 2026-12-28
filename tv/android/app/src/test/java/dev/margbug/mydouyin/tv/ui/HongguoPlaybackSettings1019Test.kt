@@ -129,9 +129,9 @@ class HongguoPlaybackSettings1019Test {
 
     @Test fun playbackSettingsCarriesQualitySpeedTimerAndTheDanmakuSwitch() {
         val vm = openFeed()
-        text("播放设置").assertIsDisplayed()
+        shown(hasContentDescription("播放设置")).assertIsDisplayed()
         compose.onNodeWithText("画质倍速").assertDoesNotExist()
-        text("播放设置").performClick()
+        shown(hasContentDescription("播放设置")).performClick()
         for (label in listOf("1080p", "720p", "1.5×", "定时关闭")) text(label).assertExists()
 
         danmakuSwitch("已开启").performScrollTo().performClick()
@@ -153,7 +153,7 @@ class HongguoPlaybackSettings1019Test {
         await { !vm.settings.danmakuEnabled }
         compose.onNodeWithTag(DANMAKU_LAYER_TAG).assertDoesNotExist()
 
-        text("播放设置").performClick()
+        shown(hasContentDescription("播放设置")).performClick()
         danmakuSwitch().performScrollTo().performClick()
         await { vm.settings.danmakuEnabled }
         shown(hasTestTag(DANMAKU_LAYER_TAG))

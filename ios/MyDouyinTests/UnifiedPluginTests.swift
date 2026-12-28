@@ -194,10 +194,22 @@ final class UnifiedPluginTests: XCTestCase {
         XCTAssertEqual(frames[1].height, 100 + text, accuracy: 0.01)
         XCTAssertEqual(frames[2].minY, frames[1].maxY + 12, accuracy: 0.01)
 
+        let larger = BrowseViewController.waterfallFrames(ratios: [1], columns: 1, width: 100, gutter: 8, scale: 1.5)
+        XCTAssertEqual(larger[0].height, 100 + text * 1.5, accuracy: 0.01, "the text under the cover grows, the cover follows its column")
+
         var note = card(xhs, aspect: .portrait)
         XCTAssertEqual(note.coverRatio, 0.75, accuracy: 0.001, "no measured shape: the card's 3:4")
         note.extra["posterAspect"] = .double(0.6)
         XCTAssertEqual(note.coverRatio, 0.6, accuracy: 0.001)
+    }
+
+    /// 首页缩放 (#1450): the columns are those of a page as wide as this one divided by the scale.
+    func testWaterfallColumnsFollowTheWidthDividedByTheScale() {
+        func columns(_ width: CGFloat, _ scale: CGFloat) -> Int { BrowseViewController.waterfallColumns(width: width, scale: scale) }
+        XCTAssertEqual([402, 834, 1194, 1366, 1800].map { columns($0, 1) }, [2, 3, 4, 4, 4], "the usual size is as it was")
+        XCTAssertEqual([1.3, 1.4, 2].map { columns(834, $0) }, [3, 2, 2], "an iPad upright goes from three to two")
+        XCTAssertEqual(columns(834, 0.5), 5)
+        XCTAssertEqual([0.5, 1.6, 2].map { columns(402, $0) }, [3, 2, 1])
     }
 
     func testPhotoNoteReadsAsPicturesThenTextAndAuthorPagesCarryTheToken() throws {
@@ -317,6 +329,48 @@ final class UnifiedPluginTests: XCTestCase {
             endpoint: CoreEndpoint(apiBaseUrl: "http://127.0.0.1:43210", token: "test-token"),
             configuration: configuration
         )
+    }
+
+    /// 懂片帝's 推荐 pages by whole shelves: the next page's go below the ones shown.
+    func testShelfFeedShowsTheNextPagesShelves() async throws {
+        let harness = try DouyinHarness()
+        func shelf(_ title: String, _ ids: [String]) -> String {
+            let items = ids.map { #"{"source":"dongpian","id":"\#($0)","title":"影片\#($0)","aspect":"2:3"}"# }
+            return #"{"id":"\#(title)","title":"\#(title)","aspect":"2:3","items":[\#(items.joined(separator: ","))]}"#
+        }
+        let first = (0..<5).map { shelf("栏目\($0)", ["a\($0)", "b\($0)"]) } + [shelf("高分电影", ["h1", "h2"])]
+        let second = [shelf("高分电影", ["h2", "h3"]), shelf("冷门好片", ["c1"])]
+        let feed = "/api/v1/modes/dongpian/feed"
+        MockURLProtocol.route("/api/v1/modes/dongpian/channels", 200, Data(#"{"channels":[{"id":"home","title":"推荐","kind":"shelves"}]}"#.utf8))
+        MockURLProtocol.route(feed, 200, Data(#"{"shelves":[\#(first.joined(separator: ","))],"nextCursor":"offset6","hasMore":true}"#.utf8))
+        MockURLProtocol.route(feed + "?cursor=offset6", 200, Data(#"{"shelves":[\#(second.joined(separator: ","))]}"#.utf8))
+        harness.store.selectMode(dongpian)
+        let browse = BrowseViewController(store: harness.store, router: harness.router)
+        let window = harness.show(browse)
+        defer { window.isHidden = true }
+        func list() -> UICollectionView? {
+            browse.view.shown(UICollectionView.self).first { $0.contentSize.height > 1000 }
+        }
+        await waitFor("first page", in: window) { list() != nil }
+        let shelves = try XCTUnwrap(list())
+        await waitFor("冷门好片 at the bottom", in: window) {
+            shelves.contentOffset.y = max(0, shelves.contentSize.height - shelves.bounds.height)
+            shelves.layoutIfNeeded()
+            return shelves.shown(UILabel.self).contains { $0.text == "冷门好片" }
+        }
+        XCTAssertEqual(MockURLProtocol.captured(path: feed).count, 2, "the last page is the end")
+    }
+
+    func testNextPageAddsOnlyNewCardsToAShelfShown() throws {
+        let repository = try DouyinHarness().repository
+        func shelf(_ title: String, _ ids: [String]) -> MediaShelf {
+            MediaShelf(id: "s", title: title, subtitle: "", aspect: .portrait, items: ids.map {
+                repository.card(CoreMediaCard(source: dongpian, id: $0, title: $0))
+            })
+        }
+        let merged = MediaShelf.merging([shelf("高分电影", ["2", "3"]), shelf("冷门好片", ["2"])], into: [shelf("高分电影", ["1", "2"])])
+        XCTAssertEqual(merged.map(\.title), ["高分电影", "冷门好片"])
+        XCTAssertEqual(merged.map { $0.items.map(\.id) }, [["1", "2", "3"], ["2"]])
     }
 
     // MARK: - Emby plugin & declarative settings

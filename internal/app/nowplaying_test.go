@@ -3,8 +3,10 @@ package app
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -69,6 +71,8 @@ func TestNowPlayingDouyinFeed(t *testing.T) {
 	host := newFakeNowPlaying()
 	a := withRoots(&app{pages: []*page{p}})
 	a.nowPlaying.host = host
+	clock := time.Now()
+	a.now = func() time.Time { return clock }
 	tt := newTester(a)
 	tt.Frame()
 	tt.Frame()
@@ -102,6 +106,8 @@ func TestNowPlayingDouyinFeed(t *testing.T) {
 	if a.cur().idx != 1 {
 		t.Fatalf("next key: idx = %d, want 1", a.cur().idx)
 	}
+	clock = clock.Add(nowPlayingSettle)
+	a.syncNowPlaying()
 	if info := host.last(t); info.Title != "第二条" || info.Artist != "另一位" {
 		t.Fatalf("after next: %+v", info)
 	}
@@ -119,7 +125,74 @@ func TestNowPlayingDouyinFeed(t *testing.T) {
 	}
 }
 
+// Videos swiped past are not told to the system, which passes each on to a
+// Bluetooth speaker; the one the user stays on is, once (#1613).
+func TestNowPlayingTellsOnlyTheVideoStayedOn(t *testing.T) {
+	t.Parallel()
+	p := stub("推荐", 5)
+	for i, s := range p.list {
+		s.v.Desc = "视频" + string(rune('A'+i))
+		ready(t, s)
+	}
+	host := newFakeNowPlaying()
+	a := withRoots(&app{pages: []*page{p}})
+	a.nowPlaying.host = host
+	clock := time.Now()
+	a.now = func() time.Time { return clock }
+	tt := newTester(a)
+	tt.Frame()
+	for range 4 {
+		a.lastNav = time.Time{} // step takes one in 0.4 s
+		a.step(1)
+		tt.Frame()
+		clock = clock.Add(nowPlayingSettle / 2)
+		tt.Frame()
+	}
+	if len(host.sets) != 1 || host.last(t).Title != "视频A" {
+		t.Fatalf("while swiping: %d told, last %q", len(host.sets), host.last(t).Title)
+	}
+	clock = clock.Add(nowPlayingSettle / 2)
+	tt.Frame()
+	tt.Frame()
+	if len(host.sets) != 2 || host.last(t).Title != "视频E" {
+		t.Fatalf("after staying: %d told, last %q", len(host.sets), host.last(t).Title)
+	}
+}
+
+func TestNowPlayingText(t *testing.T) {
+	t.Parallel()
+	if got := nowPlayingText(" 一\x00二\r\n三\u0085四\xff 😀 ", 240); got != "一 二 三 四 😀" {
+		t.Errorf("control characters: %q", got)
+	}
+	for _, s := range []string{strings.Repeat("长", 3000), strings.Repeat("a😀", 500), strings.Repeat("👨‍👩‍👧", 100)} {
+		got := nowPlayingText(s, nowPlayingTitleMax)
+		if len(got) > nowPlayingTitleMax || len(got) < nowPlayingTitleMax-30 || !utf8.ValidString(got) || !strings.HasSuffix(got, "…") {
+			t.Errorf("cut to %d bytes: %q", len(got), got)
+		}
+	}
+}
+
+func TestNowPlayingJumped(t *testing.T) {
+	t.Parallel()
+	start := time.Now()
+	n := nowPlayingShown{meta: nowPlayingMeta{dur: 10 * time.Second, rate: 1}, state: mygo.PlaybackPlaying, since: start}
+	at := start.Add(23 * time.Second) // twice round, and 3 s in
+	for _, tc := range []struct {
+		pos         time.Duration
+		loops, want bool
+	}{
+		{3 * time.Second, true, false},
+		{3 * time.Second, false, true},
+		{8 * time.Second, true, true}, // sought
+	} {
+		if got := n.jumped(tc.pos, at, tc.loops); got != tc.want {
+			t.Errorf("at %v, loops %v: jumped = %v", tc.pos, tc.loops, got)
+		}
+	}
+}
+
 func TestNowPlayingHongguoEpisodes(t *testing.T) {
+	t.Parallel()
 	const duration = 2 * time.Minute
 	svc := &playerStubHGService{
 		resolveFn: func(_ context.Context, epID string) (hg.Playback, error) {
@@ -182,6 +255,7 @@ func TestNowPlayingHongguoEpisodes(t *testing.T) {
 // gives them back once paused, and leaving it gives them to nobody: one
 // command handler throughout, none once nothing shows.
 func TestNowPlayingBiliLiveHandsOffWithXimalaya(t *testing.T) {
+	t.Parallel()
 	a, tt, svc, tracker := newXMTestApp(t, nil)
 	host := newFakeNowPlaying()
 	a.nowPlaying.host = host

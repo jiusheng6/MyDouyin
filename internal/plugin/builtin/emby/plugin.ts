@@ -9,7 +9,10 @@ import {
   buildEmbyHeaders,
   cacheItemSummary,
   calcProgressPercent,
+  ClientBlockedError,
+  COMPAT_CLIENT_NAME,
   disconnectAll,
+  dropDraftSecretsForOtherServer,
   EmbyItem,
   EmbyItemsResponse,
   EmbyLibraryPref,
@@ -34,8 +37,7 @@ import {
   parseJSON,
   PlayStrategy,
   primaryPosterUrl,
-  SEC_ACTIVE_API_KEY,
-  SEC_ACTIVE_PASSWORD,
+  savedCredentials,
   SEC_DRAFT_API_KEY,
   SEC_DRAFT_PASSWORD,
   SEC_TMDB_KEY,
@@ -539,8 +541,9 @@ export function settingsSchema() {
   const effectiveUsername = draft.username ?? conn?.username ?? "";
   const effectiveApiUserId = draft.apiUserId ?? conn?.apiUserId ?? "";
 
-  const hasPassword = Boolean(host.secretGet(SEC_DRAFT_PASSWORD) || host.secretGet(SEC_ACTIVE_PASSWORD));
-  const hasApiKey = Boolean(host.secretGet(SEC_DRAFT_API_KEY) || host.secretGet(SEC_ACTIVE_API_KEY));
+  const saved = savedCredentials(effectiveUrl, effectiveUsername);
+  const hasPassword = Boolean(saved.password);
+  const hasApiKey = Boolean(saved.apiKey);
   const hasTmdbKey = Boolean(host.secretGet(SEC_TMDB_KEY));
 
   const connFields: Array<Record<string, unknown>> = [
@@ -626,6 +629,15 @@ export function settingsSchema() {
       });
     }
   }
+
+  connFields.push({
+    key: "compat_client",
+    kind: "toggle",
+    label: "兼容客户端名",
+    description: `仅当服务器拦截 MyDouyin（CLIENT_BLOCKED）时按需开启：改以「${COMPAT_CLIENT_NAME}」的名义访问，是否允许请先确认服主规则`,
+    bool_value: prefs.compatClient,
+    action_id: "set_compat_client",
+  });
 
   connFields.push({
     key: "test_and_save",
@@ -791,7 +803,9 @@ export async function callAction(actionId: string, payload: Record<string, strin
 
   if (act === "set_server_url") {
     const draft = getDraftConn();
-    draft.serverUrl = payloadVal(data, "value", "server_url", "serverUrl").trim();
+    const nextUrl = payloadVal(data, "value", "server_url", "serverUrl").trim();
+    dropDraftSecretsForOtherServer(nextUrl);
+    draft.serverUrl = nextUrl;
     setDraftConn(draft);
     return { message: "已暂存服务器地址，点击「测试并保存连接」生效", reload: false, schema: settingsSchema() };
   }
@@ -832,6 +846,17 @@ export async function callAction(actionId: string, payload: Record<string, strin
     draft.apiUserId = payloadVal(data, "value", "api_user_id", "apiUserId").trim();
     setDraftConn(draft);
     return { message: "已暂存绑定用户", reload: false, schema: settingsSchema() };
+  }
+
+  if (act === "set_compat_client") {
+    const prefs = getPrefs();
+    prefs.compatClient = parseBoolFlag(payloadVal(data, "value"));
+    setPrefs(prefs);
+    return {
+      message: prefs.compatClient ? "已开启兼容客户端名" : "已关闭兼容客户端名",
+      reload: true,
+      schema: settingsSchema(),
+    };
   }
 
   if (act === "test_and_save") {
@@ -1047,6 +1072,13 @@ export async function channels(): Promise<ChannelSpec[]> {
   return out;
 }
 
+// A row that fails is left out of the home page, but a blocked client name fails
+// them all: the page says why instead of coming up empty.
+function emptyUnlessBlocked(e: unknown): EmbyItemsResponse {
+  if (e instanceof ClientBlockedError) throw e;
+  return { Items: [] };
+}
+
 export async function homeFeed(_cursor: string) {
   const conn = getActiveConn();
   if (!conn) {
@@ -1059,10 +1091,10 @@ export async function homeFeed(_cursor: string) {
   const [resumeRes, nextUpRes] = await Promise.all([
     embyRequest<EmbyItemsResponse>(conn, `/Users/${encodeURIComponent(conn.userId)}/Items/Resume`, {
       query: { Limit: 12, Recursive: true, Fields: DEFAULT_ITEM_FIELDS, MediaTypes: "Video" },
-    }).catch(() => ({ Items: [] })),
+    }).catch(emptyUnlessBlocked),
     embyRequest<EmbyItemsResponse>(conn, "/Shows/NextUp", {
       query: { UserId: conn.userId, Limit: 12, Fields: DEFAULT_ITEM_FIELDS },
-    }).catch(() => ({ Items: [] })),
+    }).catch(emptyUnlessBlocked),
   ]);
 
   const resumeItems = Array.isArray(resumeRes?.Items) ? resumeRes.Items : [];
@@ -1781,6 +1813,25 @@ function mediaSourceLabels(sources: EmbyMediaSource[]): string[] {
   return specs.map((spec, i) => (specs.filter((s) => s === spec).length > 1 ? `${spec} · 片源 ${i + 1}` : spec));
 }
 
+// TranscodeLimit is the most a transcoded line may be. Neither server's
+// master.m3u8 knows MaxStreamingBitrate: without these it sends the source as is.
+interface TranscodeLimit {
+  width: number;
+  height: number;
+  bitrate: number;
+}
+
+// capParam lowers a number in the server's own address. It reads names in any
+// case, so a second spelling of one must not be added.
+function capParam(u: URL, name: string, limit: number): void {
+  let key = name;
+  u.searchParams.forEach((_, k) => {
+    if (k.toLowerCase() === name.toLowerCase()) key = k;
+  });
+  const current = Number(u.searchParams.get(key));
+  if (!(current > 0 && current <= limit)) u.searchParams.set(key, String(limit));
+}
+
 function buildHlsUrl(
   conn: ActiveConnection,
   itemId: string,
@@ -1788,7 +1839,7 @@ function buildHlsUrl(
   playSessionId: string,
   token: string,
   audioStreamIndex: number | undefined,
-  maxBitrate: number,
+  limit: TranscodeLimit,
   useServerTranscodingUrl: boolean,
 ): string {
   if (useServerTranscodingUrl && ms.TranscodingUrl) {
@@ -1805,7 +1856,9 @@ function buildHlsUrl(
     if (u.origin !== conn.origin) return raw;
     if (!u.searchParams.get("api_key")) u.searchParams.set("api_key", token);
     if (audioStreamIndex !== undefined) u.searchParams.set("AudioStreamIndex", String(audioStreamIndex));
-    if (maxBitrate > 0) u.searchParams.set("MaxStreamingBitrate", String(maxBitrate));
+    capParam(u, "MaxWidth", limit.width);
+    capParam(u, "MaxHeight", limit.height);
+    capParam(u, "VideoBitrate", limit.bitrate);
     return u.toString();
   }
 
@@ -1816,7 +1869,9 @@ function buildHlsUrl(
     VideoCodec: "h264",
     AudioCodec: "aac",
     AudioStreamIndex: audioStreamIndex,
-    MaxStreamingBitrate: maxBitrate,
+    MaxWidth: limit.width,
+    MaxHeight: limit.height,
+    VideoBitrate: limit.bitrate,
     TranscodingMaxAudioChannels: 2,
     SegmentContainer: "ts",
     MinSegments: 1,
@@ -1882,7 +1937,7 @@ function extractAudioTracks(
   playSessionId: string,
   token: string,
   audioLang: string,
-  bitrate1080: number,
+  limit: TranscodeLimit,
   overrideAudioIdx?: number,
 ): { tracks: AudioTrack[]; defaultIndex?: number } {
   const streams = (ms.MediaStreams || []).filter((s) => s && s.Type === "Audio");
@@ -1911,7 +1966,7 @@ function extractAudioTracks(
     lang: s.Language || "",
     codec: (s.Codec || "").toUpperCase(),
     channels: s.Channels || 0,
-    stream_url: buildHlsUrl(conn, itemId, ms, playSessionId, token, s.Index, bitrate1080, false),
+    stream_url: buildHlsUrl(conn, itemId, ms, playSessionId, token, s.Index, limit, false),
     transcoded: true,
     default: idx === chosenIdx,
   }));
@@ -1960,8 +2015,8 @@ async function resolvePlaybackInternal(episodeToken: string, preferredProviderID
   const prefs = getPrefs();
   const configuredBitrate = Number.parseInt(prefs.maxBitrate, 10) || 0;
   const requestMaxBitrate = configuredBitrate > 0 ? configuredBitrate : 140_000_000;
-  const bitrate1080 = configuredBitrate > 0 ? Math.min(20_000_000, configuredBitrate) : 20_000_000;
-  const bitrate720 = configuredBitrate > 0 ? Math.min(8_000_000, configuredBitrate) : 8_000_000;
+  const limit1080: TranscodeLimit = { width: 1920, height: 1080, bitrate: Math.min(20_000_000, requestMaxBitrate) };
+  const limit720: TranscodeLimit = { width: 1280, height: 720, bitrate: Math.min(8_000_000, requestMaxBitrate) };
 
   const pbResp = await embyRequest<EmbyPlaybackInfoResponse>(conn, `/Items/${encodeURIComponent(itemId)}/PlaybackInfo`, {
     method: "POST",
@@ -2034,7 +2089,7 @@ async function resolvePlaybackInternal(episodeToken: string, preferredProviderID
       playSessionId,
       token,
       prefs.audioLang,
-      bitrate1080,
+      limit1080,
       overrideAudioIdx,
     );
 
@@ -2071,7 +2126,7 @@ async function resolvePlaybackInternal(episodeToken: string, preferredProviderID
         playSessionId,
         token,
         audioIdx,
-        bitrate1080,
+        limit1080,
         Boolean(ms.TranscodingUrl) && overrideAudioIdx === undefined,
       );
       lines.push({
@@ -2089,7 +2144,7 @@ async function resolvePlaybackInternal(episodeToken: string, preferredProviderID
         audio_tracks: audioTracks,
       });
 
-      const hls720Url = buildHlsUrl(conn, itemId, ms, playSessionId, token, audioIdx, bitrate720, false);
+      const hls720Url = buildHlsUrl(conn, itemId, ms, playSessionId, token, audioIdx, limit720, false);
       lines.push({
         id: `hls720:${ms.Id}`,
         provider_id: `hls720:${ms.Id}`,
@@ -2113,7 +2168,7 @@ async function resolvePlaybackInternal(episodeToken: string, preferredProviderID
   const pref = (preferredProviderID || "").trim();
   if (overrideAudioIdx !== undefined) {
     const primaryMs = mediaSources[0];
-    const hlsForAudio = buildHlsUrl(conn, itemId, primaryMs, playSessionId, token, overrideAudioIdx, bitrate1080, false);
+    const hlsForAudio = buildHlsUrl(conn, itemId, primaryMs, playSessionId, token, overrideAudioIdx, limit1080, false);
     const baseSub = lines[0]?.subtitles || [];
     const baseAudio = lines[0]?.audio_tracks || [];
     const matchedTrack = baseAudio.find((t) => t.index === overrideAudioIdx);

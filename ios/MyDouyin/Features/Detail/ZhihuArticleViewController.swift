@@ -267,70 +267,113 @@ final class ZhihuArticleViewController: UIViewController {
     private let router: AppRouting
 
     private var rootDetail: MediaDetailData?
-    private var activeAnswerDetail: MediaDetailData?
-    private var chapter: ReadChapterData?
     private var episodes: [EpisodeItem] = []
-    private var activeEpisodeIndex: Int = 0
-    private var galleryURLs: [URL] = []
     private var questionImageURLs: [URL] = []
     private var isQuestionDescExpanded = false
 
-    private var social: NoteSocial
-    private var downvoted = false
-    private var pendingActions: Set<PlayAction> = []
+    /// The answer opened or switched to, and those read on to below it (#1585).
+    private var answers: [ZhihuAnswerView]
+    /// The one being read, which the bar at the bottom acts on.
+    private var reading: ZhihuAnswerView
     private var loadTask: Task<Void, Never>?
-    private var isLoadingBody = true
-    private var loadErrorMessage: String?
+    /// An answer opened by itself lists the others of its question after it, read from that question (#1571).
+    private var siblingsQuestionId: String?
+    private var siblingsTask: Task<Void, Never>?
+    private let answerPan = UIPanGestureRecognizer()
     private weak var previousPopDelegate: UIGestureRecognizerDelegate?
 
-    /// The card that upvote / collect / follow / comments act on (the active answer when reading a question).
-    private var activeTargetCard: MediaCard {
-        if let activeAnswerDetail { return activeAnswerDetail.card }
-        if let itemId = chapter?.itemId, !itemId.isEmpty, !itemId.hasPrefix("guest:"), itemId != card.id {
-            let base = rootDetail?.card ?? card
-            return MediaCard(
-                id: itemId,
-                source: base.source,
-                title: base.title,
-                subtitle: base.subtitle,
-                author: base.author,
-                authorId: base.authorId,
-                aspect: base.aspect,
-                badge: base.badge,
-                categoryTag: base.categoryTag,
-                score: base.score,
-                durationSec: 0,
-                progressSec: 0,
-                episode: activeEpisodeIndex + 1,
-                totalEpisodes: max(episodes.count, base.totalEpisodes),
-                isLive: false,
-                isVertical: false,
-                viewerCountText: "",
-                likeCountText: base.likeCountText,
-                commentCountText: base.commentCountText,
-                publishedText: base.publishedText,
-                artworkMood: base.artworkMood,
-                artworkMonogram: base.artworkMonogram,
-                coverURL: base.coverURL,
-                extra: base.extra,
-                authorAvatarURL: base.authorAvatarURL
-            )
+    /// The card that upvote / collect / follow / comments on `answer` act on.
+    private func targetCard(of answer: ZhihuAnswerView) -> MediaCard {
+        if let detail = answer.detail { return detail.card }
+        let base = rootDetail?.card ?? card
+        let listed = answer.isRoot ? nil : episodes[answer.index]
+        guard let itemId = answer.chapter?.itemId ?? listed.map(answerId), !itemId.isEmpty, !itemId.hasPrefix("guest:"), itemId != card.id else {
+            return base
         }
-        return rootDetail?.card ?? card
+        return MediaCard(
+            id: itemId,
+            source: base.source,
+            title: base.title,
+            subtitle: base.subtitle,
+            author: base.author,
+            authorId: base.authorId,
+            aspect: base.aspect,
+            badge: base.badge,
+            categoryTag: base.categoryTag,
+            score: base.score,
+            durationSec: 0,
+            progressSec: 0,
+            episode: answer.index + 1,
+            totalEpisodes: max(episodes.count, base.totalEpisodes),
+            isLive: false,
+            isVertical: false,
+            viewerCountText: "",
+            likeCountText: base.likeCountText,
+            commentCountText: base.commentCountText,
+            publishedText: base.publishedText,
+            artworkMood: base.artworkMood,
+            artworkMonogram: base.artworkMonogram,
+            coverURL: base.coverURL,
+            extra: base.extra,
+            authorAvatarURL: base.authorAvatarURL
+        )
     }
 
-    private var displayAuthorCard: MediaCard {
-        activeAnswerDetail?.card ?? rootDetail?.card ?? card
+    private func authorCard(of answer: ZhihuAnswerView) -> MediaCard {
+        if let detail = answer.detail { return detail.card }
+        guard !answer.isRoot else { return rootDetail?.card ?? card }
+        // Till its detail is here, all that is known of another answer's author is the name in the list.
+        let listed = episodes[answer.index]
+        return makeCard(id: answerId(of: listed), author: listed.title.components(separatedBy: " · ").first ?? "")
     }
 
-    private var activeContentKind: String {
-        let k = activeTargetCard.extra["contentKind"]?.stringValue
+    /// The core's episode ids are `id|token`.
+    private func answerId(of episode: EpisodeItem) -> String {
+        episode.id.components(separatedBy: "|").first ?? episode.id
+    }
+
+    private func makeCard(id: String, author: String = "", extra: [String: JSONValue] = [:]) -> MediaCard {
+        let base = rootDetail?.card ?? card
+        return MediaCard(
+            id: id,
+            source: base.source,
+            title: base.title,
+            subtitle: "",
+            author: author,
+            authorId: "",
+            aspect: .landscape,
+            badge: "",
+            categoryTag: "",
+            score: "",
+            durationSec: 0,
+            progressSec: 0,
+            episode: 0,
+            totalEpisodes: base.totalEpisodes,
+            isLive: false,
+            isVertical: false,
+            viewerCountText: "",
+            likeCountText: "",
+            commentCountText: "",
+            publishedText: "",
+            artworkMood: base.artworkMood,
+            artworkMonogram: base.artworkMonogram,
+            coverURL: nil,
+            extra: extra
+        )
+    }
+
+    private func questionCard(_ qid: String) -> MediaCard {
+        makeCard(id: qid, extra: ["contentKind": .string("question"), "workId": .string(qid)])
+    }
+
+    private func contentKind(of target: MediaCard) -> String {
+        let k = target.extra["contentKind"]?.stringValue
             ?? rootDetail?.card.extra["contentKind"]?.stringValue
             ?? card.extra["contentKind"]?.stringValue
             ?? ""
         if !k.isEmpty { return k }
-        if activeTargetCard.id.hasPrefix("article:") { return "article" }
-        if activeTargetCard.id.hasPrefix("pin:") { return "pin" }
+        if target.id.hasPrefix("article:") { return "article" }
+        if target.id.hasPrefix("pin:") { return "pin" }
         return "answer"
     }
 
@@ -353,28 +396,8 @@ final class ZhihuArticleViewController: UIViewController {
     private let questionDescToggleButton = UIButton(type: .system)
     private let headerHairline = UIView()
 
-    // Author bar
-    private let authorBar = UIView()
-    private let authorControl = UIControl()
-    private let authorAvatarView = AvatarBadgeView()
-    private let authorNameLabel = UILabel()
-    private let authorHeadlineLabel = UILabel()
-    private let followButton = UIButton(type: .system)
-    private let subMetaLabel = UILabel()
-
-    // Body
-    private let loadingIndicator = UIActivityIndicatorView(style: .medium)
-    private let noticeBanner = UIView()
-    private let noticeLabel = UILabel()
-    private let noticeLoginButton = UIButton(type: .system)
-    private let retryButton = UIButton(type: .system)
-    private let bodyStack = UIStackView()
-
-    // Multi-answer bottom pager
-    private let answerPagerBar = UIView()
-    private let prevAnswerButton = UIButton(type: .system)
-    private let answerIndexLabel = UILabel()
-    private let nextAnswerButton = UIButton(type: .system)
+    private let answersStack = UIStackView()
+    private let answersEndButton = UIButton(type: .system)
 
     // Fixed bottom interaction bar
     private let bottomBar = UIView()
@@ -395,7 +418,8 @@ final class ZhihuArticleViewController: UIViewController {
         self.card = card
         self.store = store
         self.router = router
-        self.social = NoteSocial(card: card, detail: nil)
+        reading = ZhihuAnswerView(index: 0, isRoot: true, social: NoteSocial(card: card, detail: nil))
+        answers = [reading]
         super.init(nibName: nil, bundle: nil)
         hidesBottomBarWhenPushed = true
     }
@@ -406,6 +430,7 @@ final class ZhihuArticleViewController: UIViewController {
 
     deinit {
         loadTask?.cancel()
+        siblingsTask?.cancel()
     }
 
     // MARK: - Lifecycle
@@ -430,6 +455,10 @@ final class ZhihuArticleViewController: UIViewController {
         if let pop = navigationController?.interactivePopGestureRecognizer, pop.delegate !== self {
             previousPopDelegate = pop.delegate
             pop.delegate = self
+        }
+        if #available(iOS 26.0, *) {
+            // It can begin away from the edge: the answer before this one comes first.
+            navigationController?.interactiveContentPopGestureRecognizer?.require(toFail: answerPan)
         }
     }
 
@@ -501,6 +530,12 @@ final class ZhihuArticleViewController: UIViewController {
         scrollView.delegate = self
         scrollView.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(scrollView)
+
+        answerPan.maximumNumberOfTouches = 1
+        answerPan.delegate = self
+        answerPan.addTarget(self, action: #selector(handleAnswerPan(_:)))
+        scrollView.addGestureRecognizer(answerPan)
+        scrollView.panGestureRecognizer.require(toFail: answerPan)
 
         contentStack.axis = .vertical
         contentStack.alignment = .fill
@@ -623,155 +658,19 @@ final class ZhihuArticleViewController: UIViewController {
         ])
         contentStack.addArrangedSubview(headerContainer)
 
-        // 2. Author Bar
-        authorBar.backgroundColor = Theme.surface
-        authorBar.translatesAutoresizingMaskIntoConstraints = false
+        // 2. The answers, each below the one before
+        answersStack.axis = .vertical
+        contentStack.addArrangedSubview(answersStack)
+        show(answers[0])
 
-        authorControl.addTarget(self, action: #selector(didTapAuthor), for: .touchUpInside)
-        authorControl.accessibilityIdentifier = "zhihu.article.author"
-        authorControl.translatesAutoresizingMaskIntoConstraints = false
-        authorBar.addSubview(authorControl)
-
-        authorAvatarView.isUserInteractionEnabled = false
-        authorAvatarView.translatesAutoresizingMaskIntoConstraints = false
-        authorControl.addSubview(authorAvatarView)
-
-        authorNameLabel.font = .systemFont(ofSize: 15, weight: .semibold)
-        authorNameLabel.textColor = Theme.textPrimary
-        authorNameLabel.lineBreakMode = .byTruncatingTail
-
-        authorHeadlineLabel.font = .systemFont(ofSize: 12.5, weight: .regular)
-        authorHeadlineLabel.textColor = ZhihuArticleFormatter.mutedInk
-        authorHeadlineLabel.lineBreakMode = .byTruncatingTail
-
-        let authorTextStack = UIStackView(arrangedSubviews: [authorNameLabel, authorHeadlineLabel])
-        authorTextStack.axis = .vertical
-        authorTextStack.alignment = .fill
-        authorTextStack.spacing = 2
-        authorTextStack.isUserInteractionEnabled = false
-        authorTextStack.translatesAutoresizingMaskIntoConstraints = false
-        authorControl.addSubview(authorTextStack)
-
-        followButton.accessibilityIdentifier = "zhihu.article.follow"
-        followButton.setContentHuggingPriority(.required, for: .horizontal)
-        followButton.setContentCompressionResistancePriority(.required, for: .horizontal)
-        followButton.addAction(UIAction { [weak self] _ in self?.toggleFollow() }, for: .touchUpInside)
-        followButton.translatesAutoresizingMaskIntoConstraints = false
-        authorBar.addSubview(followButton)
-
-        NSLayoutConstraint.activate([
-            authorControl.topAnchor.constraint(equalTo: authorBar.topAnchor, constant: 14),
-            authorControl.leadingAnchor.constraint(equalTo: authorBar.leadingAnchor, constant: 16),
-            authorControl.trailingAnchor.constraint(lessThanOrEqualTo: followButton.leadingAnchor, constant: -12),
-            authorControl.bottomAnchor.constraint(equalTo: authorBar.bottomAnchor, constant: -8),
-
-            authorAvatarView.leadingAnchor.constraint(equalTo: authorControl.leadingAnchor),
-            authorAvatarView.centerYAnchor.constraint(equalTo: authorControl.centerYAnchor),
-            authorAvatarView.topAnchor.constraint(greaterThanOrEqualTo: authorControl.topAnchor),
-            authorAvatarView.bottomAnchor.constraint(lessThanOrEqualTo: authorControl.bottomAnchor),
-            authorAvatarView.widthAnchor.constraint(equalToConstant: 38),
-            authorAvatarView.heightAnchor.constraint(equalToConstant: 38),
-
-            authorTextStack.leadingAnchor.constraint(equalTo: authorAvatarView.trailingAnchor, constant: 10),
-            authorTextStack.trailingAnchor.constraint(equalTo: authorControl.trailingAnchor),
-            authorTextStack.centerYAnchor.constraint(equalTo: authorControl.centerYAnchor),
-
-            followButton.trailingAnchor.constraint(equalTo: authorBar.trailingAnchor, constant: -16),
-            followButton.centerYAnchor.constraint(equalTo: authorControl.centerYAnchor),
-            followButton.heightAnchor.constraint(equalToConstant: 30),
-        ])
-        contentStack.addArrangedSubview(authorBar)
-
-        // 3. Sub-meta line ("288 人赞同了该回答")
-        let subMetaContainer = UIView()
-        subMetaLabel.font = .systemFont(ofSize: 13, weight: .regular)
-        subMetaLabel.textColor = ZhihuArticleFormatter.mutedInk
-        subMetaLabel.accessibilityIdentifier = "zhihu.article.submeta"
-        subMetaLabel.translatesAutoresizingMaskIntoConstraints = false
-        subMetaContainer.addSubview(subMetaLabel)
-        NSLayoutConstraint.activate([
-            subMetaLabel.topAnchor.constraint(equalTo: subMetaContainer.topAnchor, constant: 2),
-            subMetaLabel.leadingAnchor.constraint(equalTo: subMetaContainer.leadingAnchor, constant: 16),
-            subMetaLabel.trailingAnchor.constraint(equalTo: subMetaContainer.trailingAnchor, constant: -16),
-            subMetaLabel.bottomAnchor.constraint(equalTo: subMetaContainer.bottomAnchor, constant: -10),
-        ])
-        contentStack.addArrangedSubview(subMetaContainer)
-
-        // 4. Notice banner (guest login prompt / locked notice)
-        noticeBanner.backgroundColor = ZhihuArticleFormatter.chipFill
-        noticeBanner.applyContinuousCorners(10)
-        noticeBanner.isHidden = true
-        noticeBanner.translatesAutoresizingMaskIntoConstraints = false
-
-        noticeLabel.font = .systemFont(ofSize: 13.5, weight: .regular)
-        noticeLabel.textColor = Theme.textSecondary
-        noticeLabel.numberOfLines = 0
-        noticeLabel.translatesAutoresizingMaskIntoConstraints = false
-
-        var loginCfg = UIButton.Configuration.filled()
-        loginCfg.baseBackgroundColor = ZhihuArticleFormatter.zhihuBlue
-        loginCfg.baseForegroundColor = .white
-        loginCfg.cornerStyle = .capsule
-        loginCfg.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 14, bottom: 6, trailing: 14)
-        loginCfg.attributedTitle = AttributedString("去登录", attributes: AttributeContainer([.font: UIFont.systemFont(ofSize: 13, weight: .semibold)]))
-        noticeLoginButton.configuration = loginCfg
-        noticeLoginButton.setContentHuggingPriority(.required, for: .horizontal)
-        noticeLoginButton.setContentCompressionResistancePriority(.required, for: .horizontal)
-        noticeLoginButton.addAction(UIAction { [weak self] _ in
-            guard let self else { return }
-            self.router.openAccounts(highlighting: self.card.source, from: self)
-        }, for: .touchUpInside)
-        noticeLoginButton.translatesAutoresizingMaskIntoConstraints = false
-
-        let noticeRow = UIStackView(arrangedSubviews: [noticeLabel, noticeLoginButton])
-        noticeRow.axis = .horizontal
-        noticeRow.alignment = .center
-        noticeRow.spacing = 12
-        noticeRow.translatesAutoresizingMaskIntoConstraints = false
-        noticeBanner.addSubview(noticeRow)
-        NSLayoutConstraint.activate([
-            noticeRow.topAnchor.constraint(equalTo: noticeBanner.topAnchor, constant: 12),
-            noticeRow.leadingAnchor.constraint(equalTo: noticeBanner.leadingAnchor, constant: 14),
-            noticeRow.trailingAnchor.constraint(equalTo: noticeBanner.trailingAnchor, constant: -14),
-            noticeRow.bottomAnchor.constraint(equalTo: noticeBanner.bottomAnchor, constant: -12),
-        ])
-
-        let noticeWrapper = UIView()
-        noticeWrapper.addSubview(noticeBanner)
-        NSLayoutConstraint.activate([
-            noticeBanner.topAnchor.constraint(equalTo: noticeWrapper.topAnchor, constant: 4),
-            noticeBanner.leadingAnchor.constraint(equalTo: noticeWrapper.leadingAnchor, constant: 16),
-            noticeBanner.trailingAnchor.constraint(equalTo: noticeWrapper.trailingAnchor, constant: -16),
-            noticeBanner.bottomAnchor.constraint(equalTo: noticeWrapper.bottomAnchor, constant: -8),
-        ])
-        contentStack.addArrangedSubview(noticeWrapper)
-
-        // 5. Article / Answer Body Stack
-        bodyStack.axis = .vertical
-        bodyStack.alignment = .fill
-        bodyStack.spacing = 16
-        bodyStack.isLayoutMarginsRelativeArrangement = true
-        bodyStack.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 6, leading: 16, bottom: 24, trailing: 16)
-        bodyStack.accessibilityIdentifier = "zhihu.article.body"
-        contentStack.addArrangedSubview(bodyStack)
-
-        // Loading & retry
-        loadingIndicator.hidesWhenStopped = true
-        loadingIndicator.heightAnchor.constraint(equalToConstant: 44).isActive = true
-        contentStack.addArrangedSubview(loadingIndicator)
-
-        var retryCfg = UIButton.Configuration.plain()
-        retryCfg.baseForegroundColor = ZhihuArticleFormatter.zhihuBlue
-        retryCfg.title = "正文加载失败，点击重试"
-        retryButton.configuration = retryCfg
-        retryButton.isHidden = true
-        retryButton.heightAnchor.constraint(equalToConstant: 44).isActive = true
-        retryButton.addAction(UIAction { [weak self] _ in self?.loadInitialContent() }, for: .touchUpInside)
-        contentStack.addArrangedSubview(retryButton)
-
-        // 6. Multi-answer pager at bottom of article
-        buildAnswerPagerBar()
-        contentStack.addArrangedSubview(answerPagerBar)
+        // 3. The end of the answers there are to read on to
+        var endCfg = UIButton.Configuration.plain()
+        endCfg.baseForegroundColor = ZhihuArticleFormatter.mutedInk
+        endCfg.contentInsets = NSDirectionalEdgeInsets(top: 20, leading: 16, bottom: 20, trailing: 16)
+        answersEndButton.configuration = endCfg
+        answersEndButton.accessibilityIdentifier = "zhihu.article.answersEnd"
+        answersEndButton.addAction(UIAction { [weak self] _ in self?.presentAnswerPicker() }, for: .touchUpInside)
+        contentStack.addArrangedSubview(answersEndButton)
 
         NSLayoutConstraint.activate([
             scrollView.topAnchor.constraint(equalTo: view.topAnchor),
@@ -783,48 +682,6 @@ final class ZhihuArticleViewController: UIViewController {
             contentStack.trailingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.trailingAnchor),
             contentStack.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor),
             contentStack.widthAnchor.constraint(equalTo: scrollView.frameLayoutGuide.widthAnchor),
-        ])
-    }
-
-    private func buildAnswerPagerBar() {
-        answerPagerBar.isHidden = true
-        answerPagerBar.backgroundColor = .clear
-
-        func makeStepButton(_ title: String, action: @escaping () -> Void) -> UIButton {
-            var cfg = UIButton.Configuration.filled()
-            cfg.baseBackgroundColor = ZhihuArticleFormatter.chipFill
-            cfg.baseForegroundColor = Theme.textPrimary
-            cfg.cornerStyle = .capsule
-            cfg.contentInsets = NSDirectionalEdgeInsets(top: 7, leading: 14, bottom: 7, trailing: 14)
-            cfg.attributedTitle = AttributedString(title, attributes: AttributeContainer([.font: UIFont.systemFont(ofSize: 13, weight: .medium)]))
-            let btn = UIButton(configuration: cfg)
-            btn.addAction(UIAction { _ in action() }, for: .touchUpInside)
-            return btn
-        }
-
-        let prev = makeStepButton("‹ 上一回答") { [weak self] in self?.stepAnswer(by: -1) }
-        let next = makeStepButton("下一回答 ›") { [weak self] in self?.stepAnswer(by: 1) }
-        prevAnswerButton.configuration = prev.configuration
-        prevAnswerButton.addAction(UIAction { [weak self] _ in self?.stepAnswer(by: -1) }, for: .touchUpInside)
-        nextAnswerButton.configuration = next.configuration
-        nextAnswerButton.addAction(UIAction { [weak self] _ in self?.stepAnswer(by: 1) }, for: .touchUpInside)
-
-        answerIndexLabel.font = Theme.Font.tabularMeta(size: 13, weight: .medium)
-        answerIndexLabel.textColor = ZhihuArticleFormatter.mutedInk
-        answerIndexLabel.textAlignment = .center
-
-        let row = UIStackView(arrangedSubviews: [prevAnswerButton, answerIndexLabel, nextAnswerButton])
-        row.axis = .horizontal
-        row.alignment = .center
-        row.distribution = .equalCentering
-        row.translatesAutoresizingMaskIntoConstraints = false
-        answerPagerBar.addSubview(row)
-
-        NSLayoutConstraint.activate([
-            row.topAnchor.constraint(equalTo: answerPagerBar.topAnchor, constant: 4),
-            row.leadingAnchor.constraint(equalTo: answerPagerBar.leadingAnchor, constant: 16),
-            row.trailingAnchor.constraint(equalTo: answerPagerBar.trailingAnchor, constant: -16),
-            row.bottomAnchor.constraint(equalTo: answerPagerBar.bottomAnchor, constant: -20),
         ])
     }
 
@@ -864,7 +721,7 @@ final class ZhihuArticleViewController: UIViewController {
         compactFollowButton.configuration = compactFollowCfg
         compactFollowButton.setContentHuggingPriority(.required, for: .horizontal)
         compactFollowButton.setContentCompressionResistancePriority(.required, for: .horizontal)
-        compactFollowButton.addAction(UIAction { [weak self] _ in self?.toggleFollow() }, for: .touchUpInside)
+        compactFollowButton.addAction(UIAction { [weak self] _ in self.map { $0.toggleFollow($0.reading) } }, for: .touchUpInside)
         compactFollowButton.translatesAutoresizingMaskIntoConstraints = false
         compactAuthorChip.addSubview(compactFollowButton)
 
@@ -894,13 +751,13 @@ final class ZhihuArticleViewController: UIViewController {
         compactAuthorChip.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         upvoteButton.accessibilityIdentifier = "zhihu.bar.upvote"
-        upvoteButton.addAction(UIAction { [weak self] _ in self?.toggleUpvote() }, for: .touchUpInside)
+        upvoteButton.addAction(UIAction { [weak self] _ in self.map { $0.toggleUpvote($0.reading) } }, for: .touchUpInside)
 
         downvoteButton.accessibilityIdentifier = "zhihu.bar.downvote"
-        downvoteButton.addAction(UIAction { [weak self] _ in self?.toggleDownvote() }, for: .touchUpInside)
+        downvoteButton.addAction(UIAction { [weak self] _ in self.map { $0.toggleDownvote($0.reading) } }, for: .touchUpInside)
 
         collectButton.accessibilityIdentifier = "zhihu.bar.collect"
-        collectButton.addAction(UIAction { [weak self] _ in self?.toggleCollect() }, for: .touchUpInside)
+        collectButton.addAction(UIAction { [weak self] _ in self.map { $0.toggleCollect($0.reading) } }, for: .touchUpInside)
 
         commentsButton.accessibilityIdentifier = "zhihu.bar.comments"
         commentsButton.addAction(UIAction { [weak self] _ in self?.openComments() }, for: .touchUpInside)
@@ -945,9 +802,10 @@ final class ZhihuArticleViewController: UIViewController {
 
     private func loadInitialContent() {
         loadTask?.cancel()
-        isLoadingBody = true
-        loadErrorMessage = nil
-        renderBodyState()
+        let root = answers[0]
+        root.isLoading = true
+        root.error = nil
+        renderBody(of: root)
 
         loadTask = Task { [weak self] in
             guard let self else { return }
@@ -967,126 +825,167 @@ final class ZhihuArticleViewController: UIViewController {
             if let loadedDetail {
                 self.rootDetail = loadedDetail
                 self.episodes = loadedDetail.routes.first?.episodes ?? []
-                self.mergeSocial(from: loadedDetail)
+                root.merge(loadedDetail)
             }
 
             switch loadedChapter {
             case .success(let ch):
-                self.chapter = ch
-                self.activeEpisodeIndex = max(0, ch.chapterIndex)
-                self.isLoadingBody = false
-                self.loadErrorMessage = nil
+                root.chapter = ch
+                root.index = max(0, ch.chapterIndex)
+                root.isLoading = false
                 self.renderAll()
-                await self.loadActiveAnswerDetailIfNeeded(chapterItemId: ch.itemId)
+                self.loadSiblingAnswers()
+                if ch.itemId != self.card.id {
+                    await self.loadDetail(of: root, itemId: ch.itemId)
+                }
             case .failure(let error):
-                self.isLoadingBody = false
-                if self.rootDetail?.postBody != nil || !(self.rootDetail?.description.isEmpty ?? true) {
-                    self.loadErrorMessage = nil
-                } else {
-                    self.loadErrorMessage = PlaybackEngine.message(for: error)
+                root.isLoading = false
+                if self.rootDetail?.postBody == nil, self.rootDetail?.description.isEmpty ?? true {
+                    root.error = PlaybackEngine.message(for: error)
                 }
                 self.renderAll()
             }
         }
     }
 
-    private func loadEpisode(at index: Int) {
-        guard episodes.indices.contains(index) else { return }
-        let ep = episodes[index]
-        activeEpisodeIndex = index
-        activeAnswerDetail = nil
-        downvoted = false
-        isLoadingBody = true
-        loadErrorMessage = nil
-        renderAll()
+    private func loadSiblingAnswers() {
+        guard card.id.hasPrefix("answer:"), episodes.count == 1, siblingsQuestionId == nil, let qid = parentQuestionId else { return }
+        siblingsTask?.cancel()
+        siblingsTask = Task { [weak self] in
+            guard let self, let question = try? await self.store.media().detail(for: self.questionCard(qid)), !Task.isCancelled else { return }
+            let others = (question.routes.first?.episodes ?? []).filter {
+                $0.id.hasPrefix("answer:") && self.answerId(of: $0) != self.card.id
+            }
+            guard !others.isEmpty, self.episodes.count == 1 else { return }
+            self.siblingsQuestionId = qid
+            self.episodes += others
+            self.renderHeader()
+            self.answersDidChange()
+        }
+    }
 
+    private func show(_ answer: ZhihuAnswerView) {
+        answer.onOpenAuthor = { [weak self, weak answer] in answer.map { self?.openAuthor(of: $0) } }
+        answer.onFollow = { [weak self, weak answer] in answer.map { self?.toggleFollow($0) } }
+        answer.onLogin = { [weak self] in
+            guard let self else { return }
+            self.router.openAccounts(highlighting: self.card.source, from: self)
+        }
+        answer.onRetry = { [weak self, weak answer] in
+            guard let self, let answer else { return }
+            if answer.isRoot { self.loadInitialContent() } else { self.load(answer) }
+        }
+        answer.onOpenImage = { [weak self] urls, index in
+            self?.present(ImageGalleryViewController(urls: urls, startIndex: index), animated: true)
+        }
+        answersStack.addArrangedSubview(answer)
+    }
+
+    /// Starts the page over from answer `index`.
+    private func selectAnswer(at index: Int) {
+        guard episodes.indices.contains(index) else { return }
         loadTask?.cancel()
-        loadTask = Task { [weak self] in
+        answers.forEach { $0.removeFromSuperview() }
+        let answer = ZhihuAnswerView(index: index, isRoot: false)
+        answers = [answer]
+        reading = answer
+        show(answer)
+        scrollView.setContentOffset(CGPoint(x: 0, y: -scrollView.adjustedContentInset.top), animated: false)
+        load(answer)
+        renderAll()
+    }
+
+    /// Puts the question's next answer below the last one, once that one is here and near its end (#1585).
+    private func readOnIfNeeded() {
+        guard let last = answers.last, last.chapter != nil, episodes.indices.contains(last.index + 1),
+              scrollView.contentSize.height - scrollView.bounds.maxY < scrollView.bounds.height else { return }
+        let next = ZhihuAnswerView(index: last.index + 1, isRoot: false)
+        next.showsGap = true
+        answers.append(next)
+        show(next)
+        load(next)
+    }
+
+    private func load(_ answer: ZhihuAnswerView) {
+        let episode = episodes[answer.index]
+        let book = answer.index > 0 ? siblingsQuestionId ?? card.id : card.id
+        answer.isLoading = true
+        answer.error = nil
+        renderAuthor(of: answer)
+        renderBody(of: answer)
+        answer.loadTask = Task { [weak self, weak answer] in
             guard let self else { return }
             do {
-                let ch = try await self.store.media().chapter(mode: self.card.source, bookId: self.card.id, itemId: ep.id)
-                guard !Task.isCancelled else { return }
-                self.chapter = ch
-                self.isLoadingBody = false
-                self.loadErrorMessage = nil
-                self.scrollView.setContentOffset(CGPoint(x: 0, y: -self.scrollView.adjustedContentInset.top), animated: true)
-                self.renderAll()
-                await self.loadActiveAnswerDetailIfNeeded(chapterItemId: ch.itemId)
+                let chapter = try await self.store.media().chapter(mode: self.card.source, bookId: book, itemId: episode.id)
+                guard !Task.isCancelled, let answer else { return }
+                answer.chapter = chapter
+                answer.isLoading = false
+                self.renderAuthor(of: answer)
+                self.renderBody(of: answer)
+                self.answersDidChange()
+                await self.loadDetail(of: answer, itemId: chapter.itemId)
             } catch {
-                guard !Task.isCancelled else { return }
-                self.isLoadingBody = false
-                self.loadErrorMessage = PlaybackEngine.message(for: error)
-                self.renderAll()
+                guard !Task.isCancelled, let answer else { return }
+                answer.isLoading = false
+                answer.error = PlaybackEngine.message(for: error)
+                self.renderBody(of: answer)
             }
         }
     }
 
-    private func loadActiveAnswerDetailIfNeeded(chapterItemId: String) async {
-        let trimmed = chapterItemId.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty,
-              !trimmed.hasPrefix("guest:"),
-              trimmed != card.id else { return }
-        let probeCard = MediaCard(
-            id: trimmed,
-            source: card.source,
-            title: rootDetail?.card.title ?? card.title,
-            subtitle: "",
-            author: "",
-            authorId: "",
-            aspect: .landscape,
-            badge: "",
-            categoryTag: "",
-            score: "",
-            durationSec: 0,
-            progressSec: 0,
-            episode: 1,
-            totalEpisodes: 1,
-            isLive: false,
-            isVertical: false,
-            viewerCountText: "",
-            likeCountText: "",
-            commentCountText: "",
-            publishedText: "",
-            artworkMood: card.artworkMood,
-            artworkMonogram: card.artworkMonogram,
-            coverURL: nil
-        )
-        if let ansDetail = try? await store.media().detail(for: probeCard), !Task.isCancelled {
-            activeAnswerDetail = ansDetail
-            mergeSocial(from: ansDetail)
-            renderAll()
+    private func loadDetail(of answer: ZhihuAnswerView, itemId: String) async {
+        let trimmed = itemId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !trimmed.hasPrefix("guest:") else { return }
+        if let detail = try? await store.media().detail(for: makeCard(id: trimmed)), !Task.isCancelled {
+            answer.detail = detail
+            answer.merge(detail)
+            if answer === answers.first { renderHeader() }
+            renderAuthor(of: answer)
+            renderBody(of: answer)
+            answersDidChange()
         }
     }
 
-    private func mergeSocial(from loaded: MediaDetailData) {
-        let fresh = NoteSocial(card: loaded.card, detail: loaded)
-        if !pendingActions.contains(.like) {
-            social.liked = fresh.liked
-            social.likeCount = max(fresh.likeCount, social.likeCount == 0 ? 0 : fresh.likeCount)
+    /// Finds the answer being read, the one across the middle of the page, but the first at its top and the last at
+    /// its end, where a short one never gets there; and reads on.
+    private func followReading() {
+        view.layoutIfNeeded()
+        readOnIfNeeded()
+        let loaded = answers.filter { $0.chapter != nil }
+        let page = scrollView.bounds
+        let now: ZhihuAnswerView?
+        if page.minY <= -scrollView.adjustedContentInset.top + 1 {
+            now = answers.first
+        } else if page.maxY >= scrollView.contentSize.height - 1 {
+            now = loaded.last
+        } else {
+            now = loaded.last { $0.convert($0.bounds, to: scrollView).minY <= page.midY }
         }
-        if !pendingActions.contains(.collect) {
-            social.collected = fresh.collected
-            social.collectCount = fresh.collectCount
-        }
-        if !pendingActions.contains(.follow) {
-            social.followed = fresh.followed
-        }
-        social.commentCount = max(fresh.commentCount, social.commentCount)
+        guard let now, now !== reading else { return }
+        reading = now
+        renderBottomBar()
+    }
+
+    private func answersDidChange() {
+        renderAnswersEnd()
+        followReading()
+        renderBottomBar()
     }
 
     // MARK: - Rendering
 
     private func renderAll() {
         renderHeader()
-        renderAuthorAndSubMeta()
-        renderBodyState()
-        renderAnswerPager()
-        renderBottomBar()
+        for answer in answers {
+            renderAuthor(of: answer)
+            renderBody(of: answer)
+        }
+        answersDidChange()
     }
 
     private var parentQuestionId: String? {
         let candidates = [
-            activeAnswerDetail?.card.extra["workId"]?.stringValue,
+            answers[0].detail?.card.extra["workId"]?.stringValue,
             rootDetail?.card.extra["workId"]?.stringValue,
             card.extra["workId"]?.stringValue,
         ]
@@ -1116,7 +1015,7 @@ final class ZhihuArticleViewController: UIViewController {
             card: card,
             detail: rootDetail,
             episodes: episodes,
-            answerDetail: activeAnswerDetail
+            answerDetail: answers[0].detail
         )
         var metaCfg = questionMetaButton.configuration ?? .plain()
         metaCfg.attributedTitle = AttributedString(
@@ -1137,12 +1036,12 @@ final class ZhihuArticleViewController: UIViewController {
         let desc = ZhihuArticleFormatter.questionDescription(
             card: card,
             rootDetail: rootDetail,
-            answerDetail: activeAnswerDetail
+            answerDetail: answers[0].detail
         )
         let imgs = ZhihuArticleFormatter.questionImageURLs(
             card: card,
             rootDetail: rootDetail,
-            answerDetail: activeAnswerDetail
+            answerDetail: answers[0].detail
         )
         questionImageURLs = imgs
 
@@ -1206,170 +1105,41 @@ final class ZhihuArticleViewController: UIViewController {
     }
 
     private func didTapQuestionMeta() {
-        if episodes.count > 1 {
+        if episodes.count > 1, siblingsQuestionId == nil {
             presentAnswerPicker()
             return
         }
         guard let qid = parentQuestionId else { return }
-        let base = rootDetail?.card ?? card
-        let qCard = MediaCard(
-            id: qid,
-            source: base.source,
-            title: base.title,
-            subtitle: "",
-            author: "",
-            authorId: "",
-            aspect: .landscape,
-            badge: "",
-            categoryTag: "",
-            score: "",
-            durationSec: 0,
-            progressSec: 0,
-            episode: 0,
-            totalEpisodes: base.totalEpisodes,
-            isLive: false,
-            isVertical: false,
-            viewerCountText: "",
-            likeCountText: "",
-            commentCountText: "",
-            publishedText: "",
-            artworkMood: base.artworkMood,
-            artworkMonogram: base.artworkMonogram,
-            coverURL: nil,
-            extra: ["contentKind": .string("question"), "workId": .string(qid)]
-        )
-        router.openDetail(for: qCard, from: self)
+        router.openDetail(for: questionCard(qid), from: self)
     }
 
-    private func renderAuthorAndSubMeta() {
-        let authorCard = displayAuthorCard
-        let fallbackNameFromChapter: String = {
-            guard authorCard.author.isEmpty, let chTitle = chapter?.title else { return "" }
-            if let dot = chTitle.range(of: " · ") {
-                return String(chTitle[..<dot.lowerBound]).trimmingCharacters(in: .whitespaces)
-            }
-            return ""
-        }()
-        let authorName = authorCard.author.isEmpty ? fallbackNameFromChapter : authorCard.author
-        let headline = (authorCard.extra["authorHeadline"]?.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-
-        authorBar.isHidden = authorName.isEmpty
-        if !authorName.isEmpty {
-            authorAvatarView.configure(
-                name: authorName,
-                mood: authorCard.artworkMood,
-                fontSize: 15,
-                avatarURL: authorCard.authorAvatarURL
-            )
-            authorNameLabel.text = authorName
-            authorHeadlineLabel.text = headline
-            authorHeadlineLabel.isHidden = headline.isEmpty || headline == authorName
-
-            followButton.isHidden = authorCard.creatorId.isEmpty && !social.followed
-            var fCfg = UIButton.Configuration.filled()
-            fCfg.cornerStyle = .capsule
-            fCfg.contentInsets = NSDirectionalEdgeInsets(top: 5, leading: 14, bottom: 5, trailing: 14)
-            fCfg.baseBackgroundColor = social.followed ? Theme.surfaceElevated : ZhihuArticleFormatter.followPillFill
-            fCfg.baseForegroundColor = social.followed ? Theme.textSecondary : ZhihuArticleFormatter.zhihuBlue
-            fCfg.attributedTitle = AttributedString(
-                social.followed ? "已关注" : "+ 关注",
-                attributes: AttributeContainer([.font: UIFont.systemFont(ofSize: 13.5, weight: .semibold)])
-            )
-            followButton.configuration = fCfg
-            followButton.accessibilityLabel = social.followed ? "已关注 \(authorName)" : "关注 \(authorName)"
-        }
-
-        let pubTime = authorCard.extra["pubTime"]?.stringValue ?? ""
-        let subMeta = ZhihuArticleFormatter.subMetaText(
-            upvoteCount: social.likeCount,
-            contentKind: activeContentKind,
-            pubTime: pubTime
-        )
-        subMetaLabel.text = subMeta
-        subMetaLabel.superview?.isHidden = subMeta.isEmpty
+    private func renderAuthor(of answer: ZhihuAnswerView) {
+        answer.renderAuthor(authorCard(of: answer), contentKind: contentKind(of: targetCard(of: answer)))
     }
 
-    private func renderBodyState() {
-        let noticeText = (chapter?.notice ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let showNotice = !noticeText.isEmpty || chapter?.locked == true
-        noticeBanner.isHidden = !showNotice
-        noticeBanner.superview?.isHidden = !showNotice
-        if showNotice {
-            noticeLabel.text = noticeText.isEmpty ? "需要登录后查看完整内容" : noticeText
-        }
-
-        let excerptFallback = (card.extra["excerpt"]?.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let (blocks, urls) = ZhihuArticleFormatter.buildBlocks(
-            chapter: chapter,
-            detail: activeAnswerDetail ?? rootDetail,
-            fallbackExcerpt: excerptFallback
-        )
-        galleryURLs = urls
-
-        bodyStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        for block in blocks {
-            switch block {
-            case .paragraph(let text, let isTimestamp):
-                let label = UILabel()
-                label.numberOfLines = 0
-                if isTimestamp {
-                    label.font = .systemFont(ofSize: 13, weight: .regular)
-                    label.textColor = ZhihuArticleFormatter.mutedInk
-                    label.text = text
-                } else {
-                    let para = NSMutableParagraphStyle()
-                    para.lineHeightMultiple = 1.68
-                    para.paragraphSpacing = 0
-                    label.attributedText = NSAttributedString(
-                        string: text,
-                        attributes: [
-                            .font: UIFont.systemFont(ofSize: 16.5, weight: .regular),
-                            .foregroundColor: Theme.textPrimary,
-                            .paragraphStyle: para,
-                        ]
-                    )
-                }
-                bodyStack.addArrangedSubview(label)
-
-            case .image(let url, let hwRatio, let galleryIndex):
-                let imageView = ZhihuInlineImageView(url: url, heightToWidthRatio: hwRatio) { [weak self] in
-                    guard let self, !self.galleryURLs.isEmpty else { return }
-                    self.present(ImageGalleryViewController(urls: self.galleryURLs, startIndex: galleryIndex), animated: true)
-                }
-                bodyStack.addArrangedSubview(imageView)
-            }
-        }
-
-        if isLoadingBody {
-            loadingIndicator.isHidden = false
-            loadingIndicator.startAnimating()
-        } else {
-            loadingIndicator.stopAnimating()
-            loadingIndicator.isHidden = true
-        }
-
-        if let loadErrorMessage, blocks.isEmpty {
-            retryButton.isHidden = false
-            retryButton.configuration?.title = "正文加载失败（\(loadErrorMessage)），点击重试"
-        } else {
-            retryButton.isHidden = true
-        }
+    private func renderBody(of answer: ZhihuAnswerView) {
+        // Nothing of the page's own work may stand in for another answer.
+        answer.renderBody(ZhihuArticleFormatter.buildBlocks(
+            chapter: answer.chapter,
+            detail: answer.detail ?? (answer.isRoot ? rootDetail : nil),
+            fallbackExcerpt: answer.isRoot ? card.extra["excerpt"]?.stringValue ?? "" : ""
+        ))
     }
 
-    private func renderAnswerPager() {
-        let total = max(episodes.count, chapter?.totalChapters ?? 0)
-        guard total > 1 else {
-            answerPagerBar.isHidden = true
-            return
-        }
-        answerPagerBar.isHidden = false
-        prevAnswerButton.isEnabled = activeEpisodeIndex > 0
-        nextAnswerButton.isEnabled = activeEpisodeIndex + 1 < episodes.count
-        answerIndexLabel.text = "第 \(activeEpisodeIndex + 1) / \(total) 个回答"
+    private func renderAnswersEnd() {
+        let last = answers[answers.count - 1]
+        answersEndButton.isHidden = episodes.count <= 1 || last.chapter == nil || last.index < episodes.count - 1
+        let total = [rootDetail?.card, answers[0].detail?.card, card].compactMap { $0?.extra["answerCount"]?.intValue }.max() ?? 0
+        answersEndButton.configuration?.attributedTitle = AttributedString(
+            "没有更多了 · 已加载 \(episodes.count) / \(max(total, episodes.count)) 个回答",
+            attributes: AttributeContainer([.font: Theme.Font.tabularMeta(size: 13, weight: .medium)])
+        )
     }
 
     private func renderBottomBar() {
-        let authorCard = displayAuthorCard
+        let authorCard = authorCard(of: reading)
+        let social = reading.social
+        let downvoted = reading.downvoted
         let authorName = authorCard.author
         compactAuthorChip.isHidden = authorName.isEmpty
         if !authorName.isEmpty {
@@ -1431,7 +1201,7 @@ final class ZhihuArticleViewController: UIViewController {
     }
 
     private func shareArticle(from sourceView: UIView) {
-        let shareCard = activeTargetCard
+        let shareCard = targetCard(of: reading)
         var items: [Any] = [rootDetail?.card.title ?? card.title]
         if let url = ZhihuArticleFormatter.shareURL(for: shareCard) ?? ZhihuArticleFormatter.shareURL(for: card) {
             items.append(url)
@@ -1442,7 +1212,11 @@ final class ZhihuArticleViewController: UIViewController {
     }
 
     @objc private func didTapAuthor() {
-        let author = displayAuthorCard
+        openAuthor(of: reading)
+    }
+
+    private func openAuthor(of answer: ZhihuAnswerView) {
+        let author = authorCard(of: answer)
         guard !author.creatorId.isEmpty || !author.author.isEmpty else { return }
         router.openCreator(of: author, from: self)
     }
@@ -1451,9 +1225,9 @@ final class ZhihuArticleViewController: UIViewController {
         guard episodes.count > 1 else { return }
         let sheet = UIAlertController(title: "切换回答（共 \(episodes.count) 条已加载）", message: nil, preferredStyle: .actionSheet)
         for (idx, ep) in episodes.prefix(20).enumerated() {
-            let prefix = idx == activeEpisodeIndex ? "✓ " : "\(idx + 1). "
+            let prefix = idx == reading.index ? "✓ " : "\(idx + 1). "
             sheet.addAction(UIAlertAction(title: "\(prefix)\(ep.title)", style: .default) { [weak self] _ in
-                self?.loadEpisode(at: idx)
+                self?.selectAnswer(at: idx)
             })
         }
         sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
@@ -1462,59 +1236,94 @@ final class ZhihuArticleViewController: UIViewController {
         present(sheet, animated: true)
     }
 
-    private func stepAnswer(by delta: Int) {
-        let target = activeEpisodeIndex + delta
-        guard episodes.indices.contains(target) else { return }
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        loadEpisode(at: target)
+    /// The answers a swipe goes on by: 1 to the next for one to the left, -1 to the one before, nil
+    /// where there is none, or where the swipe scrolls the page or, from its left edge, goes back.
+    func answerStep(for pan: UIPanGestureRecognizer) -> Int? {
+        let velocity = pan.velocity(in: view)
+        guard abs(velocity.x) > abs(velocity.y) * 1.3 else { return nil }
+        let step = velocity.x < 0 ? 1 : -1
+        let startX = pan.location(in: view).x - pan.translation(in: view).x
+        guard episodes.indices.contains(reading.index + step), step > 0 || startX > 32 else { return nil }
+        return step
     }
 
-    private func toggleUpvote() {
-        guard pendingActions.insert(.like).inserted else { return }
-        let target = activeTargetCard
-        let was = (social.liked, social.likeCount, downvoted)
+    @objc func handleAnswerPan(_ pan: UIPanGestureRecognizer) {
+        let dx = pan.translation(in: view).x
+        let step = dx < 0 ? 1 : -1
+        let hasAnswer = episodes.indices.contains(reading.index + step)
+        switch pan.state {
+        case .changed:
+            scrollView.transform = CGAffineTransform(translationX: hasAnswer ? dx : dx * 0.25, y: 0)
+        case .ended where hasAnswer && (dx + pan.velocity(in: view).x * 0.15) * CGFloat(-step) > view.bounds.width * 0.35:
+            slideToAnswer(by: step)
+        case .ended, .cancelled, .failed:
+            UIView.animate(withDuration: 0.22, delay: 0, options: .curveEaseOut) { self.scrollView.transform = .identity }
+        default:
+            break
+        }
+    }
+
+    private func slideToAnswer(by step: Int) {
+        let away = CGFloat(-step) * view.bounds.width
+        let target = reading.index + step
+        answerPan.isEnabled = false
+        UIView.animate(withDuration: 0.16, delay: 0, options: .curveEaseIn) {
+            self.scrollView.transform = CGAffineTransform(translationX: away, y: 0)
+        } completion: { _ in
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            self.selectAnswer(at: target)
+            self.scrollView.transform = CGAffineTransform(translationX: -away, y: 0)
+            UIView.animate(withDuration: 0.22, delay: 0, options: .curveEaseOut) { self.scrollView.transform = .identity }
+            self.answerPan.isEnabled = true
+        }
+    }
+
+    private func toggleUpvote(_ answer: ZhihuAnswerView) {
+        guard answer.pendingActions.insert(.like).inserted else { return }
+        let target = targetCard(of: answer)
+        let was = (answer.social.liked, answer.social.likeCount, answer.downvoted)
         let wanted = !was.0
-        social.liked = wanted
-        if wanted { downvoted = false }
-        social.likeCount = max(0, was.1 + (wanted ? 1 : -1))
+        answer.social.liked = wanted
+        if wanted { answer.downvoted = false }
+        answer.social.likeCount = max(0, was.1 + (wanted ? 1 : -1))
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        renderAuthorAndSubMeta()
+        renderAuthor(of: answer)
         renderBottomBar()
 
         Task { [weak self] in
             guard let self else { return }
             do {
-                let answer = try await self.store.setLiked(wanted, card: target)
-                self.social.liked = answer.liked
-                if answer.likeCount > 0 { self.social.likeCount = Int(clamping: answer.likeCount) }
+                let result = try await self.store.setLiked(wanted, card: target)
+                answer.social.liked = result.liked
+                if result.likeCount > 0 { answer.social.likeCount = Int(clamping: result.likeCount) }
             } catch {
-                (self.social.liked, self.social.likeCount, self.downvoted) = was
+                (answer.social.liked, answer.social.likeCount, answer.downvoted) = was
                 ToastPresenter.show(PlaybackEngine.interactionFailure(error, source: target.source), in: self)
             }
-            self.pendingActions.remove(.like)
-            self.renderAuthorAndSubMeta()
+            answer.pendingActions.remove(.like)
+            self.renderAuthor(of: answer)
             self.renderBottomBar()
         }
     }
 
-    private func toggleDownvote() {
+    private func toggleDownvote(_ answer: ZhihuAnswerView) {
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        if social.liked {
-            downvoted = true
-            toggleUpvote()
+        if answer.social.liked {
+            answer.downvoted = true
+            toggleUpvote(answer)
             return
         }
-        downvoted.toggle()
+        answer.downvoted.toggle()
         renderBottomBar()
     }
 
-    private func toggleCollect() {
-        guard pendingActions.insert(.collect).inserted else { return }
-        let target = activeTargetCard
-        let was = (social.collected, social.collectCount)
+    private func toggleCollect(_ answer: ZhihuAnswerView) {
+        guard answer.pendingActions.insert(.collect).inserted else { return }
+        let target = targetCard(of: answer)
+        let was = (answer.social.collected, answer.social.collectCount)
         let wanted = !was.0
-        social.collected = wanted
-        social.collectCount = max(0, was.1 + (wanted ? 1 : -1))
+        answer.social.collected = wanted
+        answer.social.collectCount = max(0, was.1 + (wanted ? 1 : -1))
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         renderBottomBar()
 
@@ -1522,50 +1331,51 @@ final class ZhihuArticleViewController: UIViewController {
             guard let self else { return }
             do {
                 let count = try await self.store.setCollectedRemotely(wanted, card: target)
-                if count > 0 { self.social.collectCount = Int(clamping: count) }
+                if count > 0 { answer.social.collectCount = Int(clamping: count) }
                 ToastPresenter.show(wanted ? "已收藏" : "已取消收藏", in: self)
             } catch {
-                (self.social.collected, self.social.collectCount) = was
+                (answer.social.collected, answer.social.collectCount) = was
                 ToastPresenter.show(PlaybackEngine.interactionFailure(error, source: target.source), in: self)
             }
-            self.pendingActions.remove(.collect)
+            answer.pendingActions.remove(.collect)
             self.renderBottomBar()
         }
     }
 
-    private func toggleFollow() {
-        guard pendingActions.insert(.follow).inserted else { return }
-        let author = displayAuthorCard
+    private func toggleFollow(_ answer: ZhihuAnswerView) {
+        guard answer.pendingActions.insert(.follow).inserted else { return }
+        let author = authorCard(of: answer)
         guard !author.creatorId.isEmpty else {
-            pendingActions.remove(.follow)
+            answer.pendingActions.remove(.follow)
             return
         }
-        let wanted = !social.followed
-        social.followed = wanted
+        let wanted = !answer.social.followed
+        answer.social.followed = wanted
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        renderAuthorAndSubMeta()
+        renderAuthor(of: answer)
         renderBottomBar()
 
         Task { [weak self] in
             guard let self else { return }
             do {
-                self.social.followed = try await self.store.setFollowing(
+                let followed = try await self.store.setFollowing(
                     wanted, source: author.source, id: author.id, authorId: author.creatorId
                 )
+                answer.social.followed = followed
                 ToastPresenter.show(wanted ? "已关注 \(author.author)" : "已取消关注", in: self)
             } catch {
-                self.social.followed = !wanted
+                answer.social.followed = !wanted
                 ToastPresenter.show(PlaybackEngine.interactionFailure(error, source: author.source), in: self)
             }
-            self.pendingActions.remove(.follow)
-            self.renderAuthorAndSubMeta()
+            answer.pendingActions.remove(.follow)
+            self.renderAuthor(of: answer)
             self.renderBottomBar()
         }
     }
 
     private func openComments() {
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        router.openComments(for: activeTargetCard, from: self)
+        router.openComments(for: targetCard(of: reading), from: self)
     }
 }
 
@@ -1580,17 +1390,19 @@ extension ZhihuArticleViewController: UIScrollViewDelegate, UIGestureRecognizerD
             navigationItem.standardAppearance = navAppearance
             navigationItem.scrollEdgeAppearance = navAppearance
         }
+        followReading()
     }
 
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-        (navigationController?.viewControllers.count ?? 0) > 1
+        if gestureRecognizer === answerPan { return answerStep(for: answerPan) != nil }
+        return (navigationController?.viewControllers.count ?? 0) > 1
     }
 }
 
 // MARK: - Inline Image & Bottom Bar Action Views
 
 @MainActor
-private final class ZhihuInlineImageView: UIControl {
+final class ZhihuInlineImageView: UIControl {
     private let imageView = UIImageView()
     private let loader = RemoteImageLoader()
     private var aspectConstraint: NSLayoutConstraint!

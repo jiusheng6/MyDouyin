@@ -61,8 +61,8 @@ func TestMPVIntegrationWindows(t *testing.T) {
 		t.Fatal("separate streams share a libmpv player")
 	}
 	controls := players{vp: left, live: left.live}
-	controls.play(false)
-	players{vp: right, live: right.live}.play(false)
+	controls.play(1, false)
+	players{vp: right, live: right.live}.play(1, false)
 	const w, h = 320, 180
 	tt := ui.NewTester(func(c *ui.Context) {
 		ui.Row(c).Fill().Children(func() {
@@ -142,7 +142,7 @@ func TestMPVIntegrationWindows(t *testing.T) {
 	})
 	shot(t, tt, "mpv-split-paused.png")
 	leftFrames := a.PictureCount()
-	controls.play(false)
+	controls.play(1, false)
 	wait("resume left", func() bool {
 		return a.Playing() && b.Playing() && a.PictureCount() > leftFrames && counter(0) != frozen
 	})

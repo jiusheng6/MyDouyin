@@ -59,55 +59,58 @@ func NormalizeBookScore(raw string) string {
 	return fmt.Sprintf("%.1f", rounded)
 }
 
-// extractRawBookScores scans an arbitrary Fanqie/OHG JSON payload for book
-// objects carrying both a book identifier (book_id / bookId / series_id) and a
-// valid numeric rating in "score".
-func extractRawBookScores(body []byte, dst map[string]string) {
-	if dst == nil || len(body) == 0 || !bytes.Contains(body, []byte(`"score"`)) {
-		return
-	}
+// bookMarks is what Fanqie's lists say of a book that openhongguo's summary
+// leaves out: its rating and creation_status (0 finished, 1 ongoing, #1718).
+type bookMarks struct{ score, status string }
+
+// extractRawBookMarks scans a Fanqie/OHG JSON payload for book objects
+// carrying a book identifier (book_id / bookId / series_id) and a valid
+// numeric rating in "score", or a "creation_status".
+func extractRawBookMarks(body []byte, dst map[string]bookMarks) {
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.UseNumber()
 	var root any
 	if err := dec.Decode(&root); err != nil {
 		return
 	}
-	walkRawBookScores(root, dst, 0)
+	walkRawBookMarks(root, dst, 0)
 }
 
-func walkRawBookScores(v any, dst map[string]string, depth int) {
+func walkRawBookMarks(v any, dst map[string]bookMarks, depth int) {
 	if depth >= maxScoreExtractDepth || v == nil {
 		return
 	}
 	switch x := v.(type) {
 	case map[string]any:
-		if rawScore, hasScore := x["score"]; hasScore {
-			if score := NormalizeBookScore(jsonScalarString(rawScore)); score != "" {
-				id := firstNonEmpty(
-					jsonScalarString(x["book_id"]),
-					jsonScalarString(x["bookId"]),
-					jsonScalarString(x["series_id"]),
-					jsonScalarString(x["seriesId"]),
-				)
-				if id != "" {
-					dst[id] = score
-				}
-			}
+		id := firstNonEmpty(
+			jsonScalarString(x["book_id"]),
+			jsonScalarString(x["bookId"]),
+			jsonScalarString(x["series_id"]),
+			jsonScalarString(x["seriesId"]),
+		)
+		marks := bookMarks{NormalizeBookScore(jsonScalarString(x["score"])), jsonScalarString(x["creation_status"])}
+		if id != "" && marks != (bookMarks{}) {
+			dst[id] = marks.or(dst[id])
 		}
 		for _, child := range x {
 			switch child.(type) {
 			case map[string]any, []any:
-				walkRawBookScores(child, dst, depth+1)
+				walkRawBookMarks(child, dst, depth+1)
 			}
 		}
 	case []any:
 		for _, item := range x {
 			switch item.(type) {
 			case map[string]any, []any:
-				walkRawBookScores(item, dst, depth+1)
+				walkRawBookMarks(item, dst, depth+1)
 			}
 		}
 	}
+}
+
+// or is m with what it lacks taken from old.
+func (m bookMarks) or(old bookMarks) bookMarks {
+	return bookMarks{firstNonEmpty(m.score, old.score), firstNonEmpty(m.status, old.status)}
 }
 
 func jsonScalarString(v any) string {

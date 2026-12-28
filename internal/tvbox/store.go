@@ -53,6 +53,61 @@ func NewStore(profileDir string) *Store {
 	return s
 }
 
+// Rewrite has edit change one of the store's files, by its name, as the file
+// has it. Nil from edit leaves it alone.
+func (s *Store) Rewrite(name string, edit func([]byte) []byte) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var v any
+	switch name {
+	case stateFile:
+		v = &s.state
+	case historyFile:
+		v = &s.history
+	case favoritesFile:
+		v = &s.favorites
+	default:
+		return errors.New("tvbox: no file " + name)
+	}
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	if raw = edit(raw); raw == nil {
+		return nil
+	}
+	switch name {
+	case stateFile:
+		var st State
+		if err := json.Unmarshal(raw, &st); err != nil {
+			return err
+		}
+		active := func(sub Subscription) bool { return sub.ID == st.ActiveSubID }
+		gone := slices.ContainsFunc(s.state.Subscriptions, active) && !slices.ContainsFunc(st.Subscriptions, active)
+		if gone || st.ActiveSubID == "" {
+			st.ActiveSubID, st.ActiveDepotURL, st.ActiveSiteKey = "", "", ""
+			if len(st.Subscriptions) > 0 {
+				st.ActiveSubID = st.Subscriptions[0].ID
+			}
+		}
+		s.state = st
+		return s.write(stateFile, s.state)
+	case historyFile:
+		var h []HistoryEntry
+		if err := json.Unmarshal(raw, &h); err != nil {
+			return err
+		}
+		s.history = h[:min(len(h), maxHistory)]
+		return s.write(historyFile, s.history)
+	}
+	var f []FavoriteEntry
+	if err := json.Unmarshal(raw, &f); err != nil {
+		return err
+	}
+	s.favorites = f
+	return s.write(favoritesFile, s.favorites)
+}
+
 func existingAncestorDir(dir string) string {
 	for cur := filepath.Clean(dir); cur != ""; {
 		if info, err := os.Stat(cur); err == nil && info.IsDir() {

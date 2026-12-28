@@ -21,6 +21,7 @@ func newBrowserChromeTestApp() *app {
 }
 
 func TestBrowserTabsChromeTopBarToggleAndNewTabLaunch(t *testing.T) {
+	t.Parallel()
 	a := newBrowserChromeTestApp()
 	a.hub, _ = hub.OpenLog("")
 	a.hub.Record(hub.Item{
@@ -154,6 +155,7 @@ func TestBrowserTabsChromeTopBarToggleAndNewTabLaunch(t *testing.T) {
 }
 
 func TestBrowserTabsChromeVerticalSidebarCollapseAndPeek(t *testing.T) {
+	t.Parallel()
 	a := newBrowserChromeTestApp()
 	a.setBrowserMode(true)
 	a.openModeBrowserTab(modeBili, false)
@@ -262,6 +264,7 @@ func TestBrowserTabsChromeVerticalSidebarCollapseAndPeek(t *testing.T) {
 }
 
 func TestBrowserTabsChromeShortcutsContextMenuAndMiddleClickClose(t *testing.T) {
+	t.Parallel()
 	a := newBrowserChromeTestApp()
 	a.setBrowserMode(true)
 	t1 := a.browser.tabs[0]
@@ -358,6 +361,7 @@ func TestBrowserTabsChromeShortcutsContextMenuAndMiddleClickClose(t *testing.T) 
 }
 
 func TestBrowserTabsChromeSettingsPanelControls(t *testing.T) {
+	t.Parallel()
 	a := newBrowserChromeTestApp()
 	a.openSettings(settingsLook)
 
@@ -384,6 +388,7 @@ func TestBrowserTabsChromeSettingsPanelControls(t *testing.T) {
 }
 
 func TestBrowserTabsSwitchFromNonShortToDouyinAndCloseNonLastTab(t *testing.T) {
+	t.Parallel()
 	a := newBrowserChromeTestApp()
 	// Start on a non-short-video mode (matches user starting in Hongguo/Bili).
 	a.mode = modeHongguo
@@ -472,6 +477,7 @@ func TestBrowserTabsSwitchFromNonShortToDouyinAndCloseNonLastTab(t *testing.T) {
 }
 
 func TestBrowserTabsHongguoPlusNewTabLaunchDouyinAndCloseFirstViaButton(t *testing.T) {
+	t.Parallel()
 	a := newBrowserChromeTestApp()
 	a.mode = modeHongguo
 	a.ensureHG()
@@ -533,6 +539,7 @@ func TestBrowserTabsHongguoPlusNewTabLaunchDouyinAndCloseFirstViaButton(t *testi
 }
 
 func TestBrowserTabsOmniboxFromNewTabIsolatesSiblingSession(t *testing.T) {
+	t.Parallel()
 	a := newBrowserChromeTestApp()
 	a.mode = modeBili
 	a.ensureBili()
@@ -557,6 +564,7 @@ func TestBrowserTabsOmniboxFromNewTabIsolatesSiblingSession(t *testing.T) {
 }
 
 func TestBrowserTabsTopBarAlignmentAndSleepingTooltip(t *testing.T) {
+	t.Parallel()
 	a := newBrowserChromeTestApp()
 	a.setBrowserMode(true)
 	t2 := a.openModeBrowserTab(modeBili, true)
@@ -584,6 +592,7 @@ func TestBrowserTabsTopBarAlignmentAndSleepingTooltip(t *testing.T) {
 }
 
 func TestBrowserTabsGroupRenamePopover(t *testing.T) {
+	t.Parallel()
 	a := newBrowserChromeTestApp()
 	a.setBrowserMode(true)
 	t2 := a.openModeBrowserTab(modeBili, true)
@@ -678,6 +687,7 @@ func TestBrowserTabsGroupRenamePopover(t *testing.T) {
 }
 
 func TestBrowserTabsVolumeTooltipAndNavButtons(t *testing.T) {
+	t.Parallel()
 	a := newBrowserChromeTestApp()
 	a.setBrowserMode(true)
 	t1 := a.browser.tabs[0]
@@ -686,22 +696,22 @@ func TestBrowserTabsVolumeTooltipAndNavButtons(t *testing.T) {
 	a.pages = append(a.pages, sub)
 
 	// Volume tooltip reflects active non-100% scale when unmuted.
-	if got := browserTabMuteTooltip(t1); got != "静音标签页" {
+	if got := a.browserTabMuteTooltip(t1); got != "静音标签页" {
 		t.Fatalf("default volume tooltip = %q, want 静音标签页", got)
 	}
 	a.setBrowserTabVolumeScale(t1.id, 0.5)
-	if got := browserTabMuteTooltip(t1); got != "静音标签页 (50%)" {
+	if got := a.browserTabMuteTooltip(t1); got != "静音标签页 (50%)" {
 		t.Fatalf("50%% volume tooltip = %q, want 静音标签页 (50%%)", got)
 	}
 	t1.muted = true
-	if got := browserTabMuteTooltip(t1); got != "取消静音标签页" {
+	if got := a.browserTabMuteTooltip(t1); got != "取消静音标签页" {
 		t.Fatalf("muted tooltip = %q, want 取消静音标签页", got)
 	}
 	a.setBrowserTabVolumeScale(t1.id, 0.75)
 	if t1.muted {
 		t.Fatal("setting volume scale should unmute tab")
 	}
-	if got := browserTabMuteTooltip(t1); got != "静音标签页 (75%)" {
+	if got := a.browserTabMuteTooltip(t1); got != "静音标签页 (75%)" {
 		t.Fatalf("75%% volume tooltip = %q, want 静音标签页 (75%%)", got)
 	}
 
@@ -773,6 +783,7 @@ func TestBrowserTabsVolumeTooltipAndNavButtons(t *testing.T) {
 }
 
 func TestBrowserTabsCtrlTabFallbackAndPanelTabPriority(t *testing.T) {
+	t.Parallel()
 	a := newBrowserChromeTestApp()
 	a.setBrowserMode(true)
 	t1 := a.browser.tabs[0]
@@ -949,6 +960,7 @@ func TestBrowserTabsCtrlTabPanelConflictIsPerDirection(t *testing.T) {
 }
 
 func TestBrowserTabsShortcutsKeyGroupAndScope(t *testing.T) {
+	t.Parallel()
 	if got := keyGroupScope("浏览器标签页"); got != "window" {
 		t.Fatalf("keyGroupScope(浏览器标签页) = %q, want %q", got, "window")
 	}
@@ -956,9 +968,9 @@ func TestBrowserTabsShortcutsKeyGroupAndScope(t *testing.T) {
 	for _, g := range keyGroups {
 		if g.title == "浏览器标签页" {
 			found = true
-			// #1209: what was fixed binds now, but ⌘1–9 and ⌘[ ⌘].
-			if len(g.fixed) != 2 || len(g.acts) != 10 {
-				t.Fatalf("浏览器标签页 keyGroup has %d fixed entries and %d actions, want 2 and 10", len(g.fixed), len(g.acts))
+			// #1209, #1649: what was fixed binds now, but ⌘[ ⌘].
+			if len(g.fixed) != 1 || len(g.acts) != 19 {
+				t.Fatalf("浏览器标签页 keyGroup has %d fixed entries and %d actions, want 1 and 19", len(g.fixed), len(g.acts))
 			}
 			break
 		}

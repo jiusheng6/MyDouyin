@@ -31,6 +31,7 @@ final class FeedPlayerPool {
         var pageIndex: Int?
         var key: FeedPageKey?
         var isVertical: Bool = true
+        var source: ModeID = .douyin
 
         init(store: AppStore) {
             let engine = PlaybackEngine(store: store)
@@ -48,14 +49,6 @@ final class FeedPlayerPool {
 
     /// Current playback rate applied across all short-feed slots (separate from temporary 2x hold boost).
     private(set) var playbackRate: Float
-
-    /// Updated by the owning feed controller on layout/rotation for aspect-fill vs aspect-fit gravity.
-    var viewportIsPortrait: Bool = true {
-        didSet {
-            guard viewportIsPortrait != oldValue else { return }
-            applyVideoGravityToAllSlots()
-        }
-    }
 
     var activeEngine: PlaybackEngine? { activeSlot?.engine }
     var activePageIndex: Int? { activeSlot?.pageIndex }
@@ -135,6 +128,7 @@ final class FeedPlayerPool {
         }) {
             targetSlot = warmHit
             targetSlot.isVertical = entry.isVertical
+            targetSlot.source = entry.request.card.source
             activeSlot = targetSlot
             applyVideoGravity(to: targetSlot)
             targetSlot.engine.setRate(playbackRate)
@@ -158,6 +152,7 @@ final class FeedPlayerPool {
             slot.pageIndex = index
             slot.key = entry.key
             slot.isVertical = entry.isVertical
+            slot.source = entry.request.card.source
             activeSlot = slot
             applyVideoGravity(to: slot)
             slot.engine.setRate(playbackRate)
@@ -214,12 +209,22 @@ final class FeedPlayerPool {
         warmSlot.pageIndex = nextIndex
         warmSlot.key = nextEntry.key
         warmSlot.isVertical = nextEntry.isVertical
+        warmSlot.source = nextEntry.request.card.source
         warmSlot.engine.continuesInBackground = false
         warmSlot.engine.setTemporaryBoostRate(nil)
         warmSlot.engine.setRate(playbackRate)
         applyVideoGravity(to: warmSlot)
         warmSlot.engine.prepareWarm(nextEntry.request, startAt: nextEntry.startAt)
         onWarmSlotAssigned?(nextIndex, warmSlot.engine)
+    }
+
+    /// Opens the pages beside the active one again, for the quality just picked (#1577).
+    func reopenNeighbors(pages: [FeedPoolEntry]) {
+        guard let activePageIndex else { return }
+        for slot in slots where slot !== activeSlot {
+            releaseSlot(slot)
+        }
+        warmNextIfNeeded(activeIndex: activePageIndex, pages: pages)
     }
 
     func pauseAll() {
@@ -337,29 +342,16 @@ final class FeedPlayerPool {
         slot.key = nil
     }
 
-    private func applyVideoGravityToAllSlots() {
-        for slot in slots {
-            applyVideoGravity(to: slot)
-        }
-    }
-
     private func applyVideoGravity(to slot: Slot, state: PlaybackState? = nil) {
         let state = state ?? slot.engine.state
         let landscape = Self.isLandscape(videoSize: state.videoSize, session: state.session, cardIsVertical: slot.isVertical)
-        switch store.settings.shortVideoScale.applied(toLandscape: landscape) {
+        switch store.videoScale(for: slot.source).applied(toLandscape: landscape) {
         case .cropZoom:
             slot.engine.setVideoGravity(.resizeAspectFill)
         case .stretchFill:
             slot.engine.setVideoGravity(.resize)
         case .fitCenter, .fitTop:
-            let size = state.videoSize
-            let isVerticalVideo: Bool
-            if size.width > 0 && size.height > 0 {
-                isVerticalVideo = size.height > size.width
-            } else {
-                isVerticalVideo = slot.isVertical
-            }
-            slot.engine.setVideoGravity(viewportIsPortrait && isVerticalVideo ? .resizeAspectFill : .resizeAspect)
+            slot.engine.setVideoGravity(.resizeAspect)
         }
     }
 

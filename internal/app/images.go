@@ -47,17 +47,17 @@ const (
 )
 
 type picture struct {
-	bmp       *ui.Bitmap
-	loading   bool
-	failed    bool   // kept, so a broken address is not asked for every frame
-	failedURL string // a renewed signature may work even when the old one failed
-	retries   int    // how often it was asked for again on its own (pictureRetries)
-	retryAt   time.Time
-	used      int  // the frame that last showed it
-	drawn     int  // first frame (1-based) that returned bmp to the view
-	released  bool // ReleasePixels called after GPU upload
-	bytes     int
-	player    *ui.VideoPlayer // its frames, for a moving one asked for by getMotion; closed as it goes
+	bmp      *ui.Bitmap
+	url      string // where it was last asked for from
+	loading  bool
+	failed   bool // kept, so a broken address is not asked for every frame
+	retries  int  // how often it was asked for again on its own (pictureRetries)
+	retryAt  time.Time
+	used     int  // the frame that last showed it
+	drawn    int  // first frame (1-based) that returned bmp to the view
+	released bool // ReleasePixels called after GPU upload
+	bytes    int
+	player   *ui.VideoPlayer // its frames, for a moving one asked for by getMotion; closed as it goes
 }
 
 // drop closes p's player, as p leaves the cache.
@@ -201,6 +201,30 @@ func (im *images) getFull(url string) (*ui.Bitmap, *ui.VideoPlayer) {
 	return im.getMotion("@full:"+url, url, commentFullEdge)
 }
 
+// loadedCopy returns the largest picture already loaded from one of urls,
+// under any key, with the player of its frames if it moves; nil for none. It
+// shows at once what another size of the same picture is loading for.
+func (im *images) loadedCopy(urls ...string) (*ui.Bitmap, *ui.VideoPlayer) {
+	if im == nil {
+		return nil, nil
+	}
+	var best *picture
+	var bestKey string
+	for key, p := range im.m {
+		if p.bmp == nil || !slices.Contains(urls, p.url) {
+			continue
+		}
+		if best == nil || p.bytes > best.bytes || p.bytes == best.bytes && key < bestKey {
+			best, bestKey = p, key
+		}
+	}
+	if best == nil {
+		return nil, nil
+	}
+	best.used = im.frame
+	return im.show(best), best.player
+}
+
 // getReadable returns the picture at url to read at full width: its shorter
 // side, not its longer, up to photoEdge, so a long picture (a screenshot, a
 // poster) keeps the width it has rather than a few hundred pixels (#740).
@@ -243,13 +267,13 @@ func (im *images) picture(key, url string, maxEdge int, motion, across bool, lan
 		default:
 			return nil // the next redraw retries visible pictures; no unbounded map or queue
 		}
-		p = &picture{loading: true, used: im.frame}
+		p = &picture{url: url, loading: true, used: im.frame}
 		im.m[key] = p
 		go im.load(key, url, p, maxEdge, motion, across, lane)
 		return nil
 	}
 	p.used = im.frame
-	if p.failed && p.failedURL != url {
+	if p.failed && !p.loading && p.url != url { // a renewed signature may work where the old one failed
 		p.failed, p.retries, p.retryAt = false, 0, time.Time{}
 	}
 	if p.bmp == nil && !p.loading && (!p.failed || !p.retryAt.IsZero() && !time.Now().Before(p.retryAt)) {
@@ -258,7 +282,7 @@ func (im *images) picture(key, url string, maxEdge int, motion, across bool, lan
 		default:
 			return nil
 		}
-		p.loading = true
+		p.loading, p.url = true, url
 		go im.load(key, url, p, maxEdge, motion, across, lane)
 		return nil
 	}
@@ -266,6 +290,13 @@ func (im *images) picture(key, url string, maxEdge int, motion, across bool, lan
 }
 
 const maxPicturePixels = 16 << 20
+
+// maxLargePixels bounds the picture decoded only to be scaled down, a phone's
+// photo at its full 24 or 48 megapixels. Go takes 176 MB for a progressive
+// JPEG of 24, so largePicture lets one at a time through.
+const maxLargePixels = 64 << 20
+
+var largePicture sync.Mutex
 
 // Bilibili can fit an oversized original inside a box without cropping it.
 // Copy and save still use fetch directly to get the original file.
@@ -358,7 +389,7 @@ func (im *images) load(key, url string, p *picture, maxEdge int, motion, across 
 		}
 		p.loading, p.bmp, p.player, p.failed = false, bmp, player, err != nil || bmp == nil
 		if p.failed {
-			p.failedURL, p.retryAt = url, time.Time{}
+			p.retryAt = time.Time{}
 			if passing && p.retries < len(pictureRetries) {
 				wait := pictureRetries[p.retries]
 				p.retries++
@@ -418,7 +449,11 @@ func (im *images) sweep() {
 				stale = append(stale, key)
 			}
 		}
-		slices.SortFunc(stale, func(a, b string) int { return cmp.Compare(im.m[a].used, im.m[b].used) })
+		// A list left all at once was last seen in one frame: its top, which
+		// showed first, goes before the end it was scrolled to.
+		slices.SortFunc(stale, func(a, b string) int {
+			return cmp.Or(cmp.Compare(im.m[a].used, im.m[b].used), cmp.Compare(im.m[a].drawn, im.m[b].drawn))
+		})
 		for _, key := range stale {
 			if len(im.m) <= keep && im.bytes <= budget {
 				break
@@ -502,10 +537,14 @@ func decodeDisplayPicture(data []byte, maxEdge int, across, avatar bool) (*ui.Bi
 		}
 		return ui.NewBitmap(rgba), nil, nil
 	}
-	if cfg.Width <= 0 || cfg.Height <= 0 || int64(cfg.Width)*int64(cfg.Height) > maxPicturePixels {
+	pixels := int64(cfg.Width) * int64(cfg.Height)
+	if cfg.Width <= 0 || cfg.Height <= 0 || pixels > maxLargePixels {
 		return nil, nil, fmt.Errorf("cover dimensions exceed limit: %dx%d", cfg.Width, cfg.Height)
 	}
 	w, h := fitPicture(cfg.Width, cfg.Height, maxEdge, across)
+	if int64(w)*int64(h) > maxPicturePixels {
+		return nil, nil, fmt.Errorf("cover dimensions exceed limit: %dx%d", cfg.Width, cfg.Height)
+	}
 	if !avatar && w == cfg.Width && h == cfg.Height && format != "heic" {
 		bmp, derr := ui.DecodeBitmap(data)
 		if derr != nil {
@@ -513,15 +552,23 @@ func decodeDisplayPicture(data []byte, maxEdge int, across, avatar bool) (*ui.Bi
 		}
 		return bmp, data, nil
 	}
-	img, _, err := image.Decode(bytes.NewReader(data))
-	if err != nil {
-		return nil, nil, err
+	var small *image.RGBA
+	if pixels > maxPicturePixels {
+		largePicture.Lock()
+		defer largePicture.Unlock()
+		small, _ = decodeNativeImage(data, max(w, h)) // macOS scales as it decodes
 	}
-	small := image.NewRGBA(image.Rect(0, 0, w, h))
-	if w == img.Bounds().Dx() && h == img.Bounds().Dy() {
-		draw.Copy(small, image.Point{}, img, img.Bounds(), draw.Src, nil)
-	} else {
-		draw.ApproxBiLinear.Scale(small, small.Bounds(), img, img.Bounds(), draw.Src, nil)
+	if small == nil {
+		img, _, err := image.Decode(bytes.NewReader(data))
+		if err != nil {
+			return nil, nil, err
+		}
+		small = image.NewRGBA(image.Rect(0, 0, w, h))
+		if w == img.Bounds().Dx() && h == img.Bounds().Dy() {
+			draw.Copy(small, image.Point{}, img, img.Bounds(), draw.Src, nil)
+		} else {
+			draw.ApproxBiLinear.Scale(small, small.Bounds(), img, img.Bounds(), draw.Src, nil)
+		}
 	}
 	if avatar && !chatAvatarVisible(small) {
 		return nil, nil, nil

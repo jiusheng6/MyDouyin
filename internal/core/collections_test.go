@@ -63,7 +63,7 @@ func TestDouyinMineCollectionPlayback(t *testing.T) {
 		t.Fatalf("single video detail: %+v", d)
 	}
 	s, _ := playAndFetch(t, c, PlayRequest{Source: ModeDouyin, ID: "23"})
-	if len(s.Routes) != 1 || s.Routes[0].ID != "mix:2" {
+	if len(s.Routes) != 1 || s.Routes[0].ID != "mix:2" || s.Routes[0].Episode != 3 {
 		t.Fatalf("single video: %+v", s.Routes)
 	}
 	s, body := playAndFetch(t, c, PlayRequest{Source: ModeDouyin, ID: "23", RouteID: s.Routes[0].ID})

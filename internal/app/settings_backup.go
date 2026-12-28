@@ -63,6 +63,7 @@ type backupFile struct {
 	Platform   string          `json:"platform"` // GOOS/GOARCH of the computer it came from
 	AppVersion string          `json:"appVersion"`
 	Settings   json.RawMessage `json:"settings"`
+	BiliFilter json.RawMessage `json:"biliFilter,omitempty"` // B 站's 屏蔽管理, kept in a file of its own (#1678)
 }
 
 // keepLocal puts into s from's fields that belong to one computer: secrets,
@@ -73,6 +74,8 @@ func (s *settings) keepLocal(from settings) {
 	s.Mode = from.Mode
 	s.HGSignerToken = from.HGSignerToken
 	s.HGSourceReader = from.HGSourceReader
+	s.HGOneEngine = from.HGOneEngine
+	s.PluginSoftDecode = from.PluginSoftDecode
 	s.FQSidecarURL = from.FQSidecarURL
 	s.FQSidecarAllowRemote = from.FQSidecarAllowRemote
 	s.FQSidecarChapterPath = from.FQSidecarChapterPath
@@ -82,6 +85,8 @@ func (s *settings) keepLocal(from settings) {
 	s.Remote = from.Remote
 	s.Companion = from.Companion
 	s.CompanionMode = from.CompanionMode
+	s.TaskMgrName = from.TaskMgrName
+	s.TaskMgrBranchName = from.TaskMgrBranchName
 	var cfg, local aisub.Config
 	if s.AISub != nil {
 		cfg = *s.AISub
@@ -136,6 +141,7 @@ func (a *app) settingsBackupJSON(now time.Time) ([]byte, error) {
 		Platform:   runtime.GOOS + "/" + runtime.GOARCH,
 		AppVersion: appVersion(),
 		Settings:   raw,
+		BiliFilter: a.biliFilterBackup(),
 	}, "", "  ")
 }
 
@@ -177,6 +183,9 @@ func (a *app) restoreSettings(b []byte) (backupFile, error) {
 	page := a.backup // the WebDAV fields as typed, not as last saved
 	a.loadSettings(a.settingsFile)
 	a.backup = page
+	if len(bk.BiliFilter) > 0 {
+		return bk, a.restoreBiliFilter(bk.BiliFilter)
+	}
 	return bk, nil
 }
 
@@ -194,6 +203,7 @@ type webdavConfig struct {
 	// Passphrase seals the logins into davsync.AccountsName (#779); ""
 	// keeps them off the server.
 	Passphrase string `json:"passphrase,omitempty"`
+	AutoSync   bool   `json:"autoSync,omitempty"` // webdavSync
 }
 
 func webdavFile(settingsFile string) string {
@@ -1240,10 +1250,11 @@ func (a *app) backupInlineRows(c *ui.Context, row func(string, string, func()), 
 	segs, _ := davsync.DirSegments(b.dav.Dir)
 	davPill := onOff(davReady, "已配置", "未配置")
 	disclosure("webdav", "WebDAV 云同步", "通过坚果云等网盘在电脑、手机和电视间同步设置与登录账号", davPill, davReady, &a.settingsDAVOpen, func() {
+		a.webdavPresetRow(c, row)
 		row("地址", "网盘里的文件夹，如坚果云 https://dav.jianguoyun.com/dav/MyDouyin/", func() {
 			input("davURL", &b.urlBox, &b.dav.URL, "https://...", "WebDAV 地址", false)
 		})
-		row("目录", "地址下的子文件夹，如 home、mydouyin/office，每台设备各存一份；留空就存在地址里", func() {
+		row("目录", "地址下的子文件夹，如 home、mydouyin/office；自动同步的设备要填同一个，留空就存在地址里", func() {
 			input("davDir", &b.dirBox, &b.dav.Dir, "留空", "WebDAV 目录", false)
 		})
 		row("用户名", "", func() {
@@ -1255,12 +1266,13 @@ func (a *app) backupInlineRows(c *ui.Context, row func(string, string, func()), 
 		row("账号口令", "填了才会把登录账号加密（AES-256-GCM）后一起上传和恢复，手机和电视填同一个口令就能互相恢复；只存在这台电脑上，不进备份，忘了就解不开", func() {
 			input("davPassphrase", &b.phraseBox, &b.dav.Passphrase, "留空不同步账号", "账号口令", true)
 		})
+		a.webdavSyncRows(c, row, button)
 		syncFQ := !b.dav.SyncFanqieOff
-		row("同步范围", "勾选后会附带同步 mydouyin-fanqie-shelf.json（合并恢复，不清空本地）与 mydouyin-fanqie-sources.json", func() {
+		row("手动备份范围", "勾选后会附带同步 mydouyin-fanqie-shelf.json（合并恢复，不清空本地）与 mydouyin-fanqie-sources.json", func() {
 			ui.Checkbox(c.Key("davSyncFQ"), &syncFQ, tl("包含番茄小说书架与自定义书源"))
 			b.dav.SyncFanqieOff = !syncFQ
 		})
-		row("备份", strings.Join(append(segs, webdavBackupName), "/"), func() {
+		row("手动备份", strings.Join(append(segs, webdavBackupName), "/"), func() {
 			ui.Row(c).Gap(8).Children(func() {
 				button("davTest", "测试连接", "连接中…", a.webdavTest)
 				button("davUpload", "上传备份", "上传中…", a.webdavUpload)

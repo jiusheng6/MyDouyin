@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -45,7 +46,8 @@ const (
 	companionExitWait       = 2500 * time.Millisecond
 	companionCancelWait     = 2 * time.Second
 	companionHealthWait     = 5 * time.Second
-	spiderPendingMaxRetries = 2 // non-home catalog calls
+	companionRecheck        = 10 * time.Second // between /health probes while the device has its own engine
+	spiderPendingMaxRetries = 2                // non-home catalog calls
 	spiderPendingRetryDelay = 2 * time.Second
 	maxCompanionZipBytes    = 1 << 30
 	maxCompanionUnpacked    = 2 << 30
@@ -90,6 +92,7 @@ type companion struct {
 	installing  chan struct{}  // closed when the engine directory is replaced
 	repair      *unidbgRepair  // the last one started, nil once stopped
 	extHealthy  bool           // external server answered /health
+	extChecked  time.Time      // when it last did
 	android     *androidSpider // optional fallback over the TV's authenticated native bridge
 
 	idleTimeout  time.Duration
@@ -114,6 +117,9 @@ type companionProc struct {
 
 	logMu sync.Mutex
 	log   []string
+	// nativeIssue is the engine's word that it cannot run the native library
+	// of the spider JAR it loaded, "" if it can (#1168).
+	nativeIssue string
 }
 
 type companionHealth struct {
@@ -152,15 +158,19 @@ const LoopbackRelaySegment = "_loopback"
 // relayURL is where to send a request for u, a loopback http URL, when the
 // configured external engine runs on another machine: there a loopback URL
 // the engine handed out names that machine, not this one (#298). It is nil
-// for any other URL, or with a local or loopback engine.
+// for any other URL, with a local or loopback engine, or when this device's
+// own DEX engine serves it (#1542).
 func (m *companion) relayURL(u *url.URL) *url.URL {
 	port, ok := loopbackPort(u)
 	if !ok {
 		return nil
 	}
 	m.mu.Lock()
-	base := m.externalURL
+	base, android := m.externalURL, m.android
 	m.mu.Unlock()
+	if android != nil && (!android.online() || u.Query().Has(androidProxyParam)) {
+		return nil
+	}
 	b, err := url.Parse(base)
 	if base == "" || err != nil || isLoopbackHost(b.Hostname()) {
 		return nil
@@ -285,6 +295,9 @@ func (c *Client) ResetCompanion(ctx context.Context) error {
 	switch {
 	case m.proc != nil:
 		base = m.proc.baseURL
+		m.proc.logMu.Lock()
+		m.proc.nativeIssue = "" // of a JAR about to be dropped
+		m.proc.logMu.Unlock()
 	case m.externalURL != "" && m.extHealthy:
 		base = m.externalURL
 	}
@@ -507,6 +520,12 @@ func (m *companion) acquire(ctx context.Context) (string, func(), error) {
 		}
 		if m.externalURL != "" {
 			base, healthy := m.externalURL, m.extHealthy
+			if m.android != nil && time.Since(m.extChecked) > companionRecheck {
+				// The event stream takes up to half a minute to notice that the
+				// phone left the desktop's network. A call on a dead connection
+				// would wait out its deadline, leaving none for the local engine.
+				healthy = false
+			}
 			m.mu.Unlock()
 			if healthy {
 				return base, noop, nil
@@ -514,10 +533,14 @@ func (m *companion) acquire(ctx context.Context) (string, func(), error) {
 			h, err := m.c.companionHealth(ctx, base)
 			m.mu.Lock()
 			if err == nil && m.externalURL == base {
-				m.extHealthy = true
+				m.extHealthy, m.extChecked = true, time.Now()
 				m.detectLocked()
 				m.status.Port, m.status.Version, m.status.JavaVersion = h.Port.v, string(h.Version), string(h.JavaVersion)
 			} else if err != nil {
+				if m.externalURL == base && m.extHealthy && ctx.Err() == nil {
+					m.extHealthy = false
+					m.detectLocked()
+				}
 				m.status.Err = err.Error()
 			}
 			m.mu.Unlock()
@@ -658,6 +681,22 @@ func (p *companionProc) appendLog(line string) {
 		p.log = p.log[1:]
 	}
 	p.log = append(p.log, line)
+	if s, ok := strings.CutPrefix(line, "[FishNative] "); ok && strings.Contains(s, nativeUnsupported) {
+		p.nativeIssue = s
+	}
+}
+
+// nativeIssue is the running engine's, "" without one.
+func (m *companion) nativeIssue() string {
+	m.mu.Lock()
+	p := m.proc
+	m.mu.Unlock()
+	if p == nil {
+		return ""
+	}
+	p.logMu.Lock()
+	defer p.logMu.Unlock()
+	return p.nativeIssue
 }
 
 func (p *companionProc) tail() string {
@@ -1027,12 +1066,19 @@ func (c *Client) spiderCall(ctx context.Context, site Site, method string, field
 
 	deadline := time.Now().Add(timeout)
 	delay := spiderPendingRetryDelay
+	var pending error // what the engine said before the retry under way
+	timedOut := func(err error) error {
+		if pending != nil && errors.Is(err, context.DeadlineExceeded) {
+			return pending
+		}
+		return err
+	}
 	for attempt := 0; ; attempt++ {
 		attemptTimeout := timeout
 		if dl, ok := ctx.Deadline(); ok {
 			rem := time.Until(dl)
 			if rem <= 0 {
-				return nil, context.DeadlineExceeded
+				return nil, timedOut(context.DeadlineExceeded)
 			}
 			if rem < attemptTimeout {
 				attemptTimeout = max(rem, time.Second)
@@ -1047,7 +1093,7 @@ func (c *Client) spiderCall(ctx context.Context, site Site, method string, field
 		if err != nil {
 			if ctx.Err() != nil {
 				go c.cancelSpider(base, rpcID)
-				return nil, ctx.Err()
+				return nil, timedOut(ctx.Err())
 			}
 			if android != nil && base == external {
 				// A desktop can disappear after its cached health check. Only
@@ -1069,8 +1115,20 @@ func (c *Client) spiderCall(ctx context.Context, site Site, method string, field
 		if rep.Code.v == 0 {
 			return rep.payload(site)
 		}
+		if rep.Code.v == spiderTimedOut {
+			return nil, timedOut(fmt.Errorf("tvbox: %s 的 T3 爬虫 %s 超时：%w", site.Name, method, context.DeadlineExceeded))
+		}
+		retries := spiderPendingMaxRetries
 		if engine == t3Desktop {
 			rep.Detail = flexString(c.explainShell(rep))
+		}
+		notReady := isPendingSpiderInit(method, rep)
+		if notReady {
+			if why := m.nativeIssue(); why != "" {
+				rep.Detail = flexString(why) // it will never be ready
+			} else if method == "homeContent" {
+				retries = math.MaxInt // until the deadline
+			}
 		}
 		if engine == t3Paired && android != nil && needsDexLoader(rep) {
 			// The TV's own runtime has the class loader the paired JVM lacks (#1058).
@@ -1079,9 +1137,11 @@ func (c *Client) spiderCall(ctx context.Context, site Site, method string, field
 			}
 			return nil, spiderError(site, method, rep, t3PairedThenTV, st.PackageVersion)
 		}
-		if !isPendingSpiderInit(method, rep) || (method != "homeContent" && attempt >= spiderPendingMaxRetries) {
-			return nil, spiderError(site, method, rep, engine, st.PackageVersion)
+		failed := spiderError(site, method, rep, engine, st.PackageVersion)
+		if !notReady || attempt >= retries {
+			return nil, failed
 		}
+		pending = failed
 		if method == "homeContent" && attempt == 0 {
 			// The JVM can serve RPCs before the catalog is ready (__host_pending__).
 			// Allow one normal call budget for readiness, within the cold-start deadline.
@@ -1091,13 +1151,36 @@ func (c *Client) spiderCall(ctx context.Context, site Site, method string, field
 		}
 		if !waitForSpiderRetry(ctx, delay) {
 			if err := ctx.Err(); err != nil {
-				return nil, err
+				return nil, timedOut(err)
 			}
-			return nil, spiderError(site, method, rep, engine, st.PackageVersion)
+			return nil, failed
 		}
 		if method == "homeContent" {
 			delay = min(delay*2, 8*time.Second)
 		}
+	}
+}
+
+// loadSpider has the engine load site's JAR, which cold takes it up to a
+// minute to download and convert, and leaves the answer to the next call. The
+// engine drops a load whose caller hangs up, so it runs on past ctx.
+func (c *Client) loadSpider(ctx context.Context, site Site) {
+	base, release, err := c.companion().acquire(ctx)
+	if err != nil {
+		return
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer release()
+		lctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), companionInitTimeout+5*time.Second)
+		defer cancel()
+		body, _ := json.Marshal(spiderParams(site, "homeContent", map[string]string{"filter": "true"}, newRPCID(), companionInitTimeout))
+		_, _ = c.companionPost(lctx, base+"/spider/call", body)
+	}()
+	select {
+	case <-done:
+	case <-ctx.Done():
 	}
 }
 
@@ -1185,6 +1268,18 @@ func needsEngineUpdateHint(rep spiderReply) bool {
 		strings.Contains(text, "dalvik/") || strings.Contains(text, "dalvik."))
 }
 
+// nativeUnsupported is in what the engine says of a spider whose native
+// library is newer than the ones it was verified with (#1168).
+const nativeUnsupported = "原生库版本尚未验证"
+
+// spiderTimedOut is the reply code of a call the engine itself gave up on.
+const spiderTimedOut = -2
+
+// spiderFailed is the error text of a spider's failed method.
+func spiderFailed(site Site, method, why string) string {
+	return fmt.Sprintf("tvbox: %s 的 T3 爬虫 %s 失败：%s", site.Name, method, why)
+}
+
 // t3Engine is the engine a type-3 spider failed on.
 type t3Engine int
 
@@ -1242,7 +1337,14 @@ func spiderError(site Site, method string, rep spiderReply, engine t3Engine, pkg
 			msg += "。已配对伴侣（NAS / 电脑）的安卓源引擎缺少这个源要用的安卓接口：请在伴侣端把 MyDouyin 和安卓源引擎升级到最新后重试"
 		}
 	}
-	return fmt.Errorf("tvbox: %s 的 T3 爬虫 %s 失败：%s", site.Name, method, msg)
+	if strings.Contains(msg, nativeUnsupported) {
+		if engine == t3Desktop && pkgVer != "" {
+			msg += fmt.Sprintf("。当前安卓源引擎（v%s）还不支持这个源用的原生库，和网络无关，重试也没用：请先换用其他源，等引擎更新后再试", pkgVer)
+		} else {
+			msg += "。安卓源引擎还不支持这个源用的原生库，和网络无关，重试也没用：请先换用其他源，等引擎更新后再试"
+		}
+	}
+	return errors.New(spiderFailed(site, method, msg))
 }
 
 // interactionError is a spider that gave up waiting for the user: a QR code

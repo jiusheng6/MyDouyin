@@ -3,7 +3,7 @@ package app
 // enTextWindowKeys1254 holds English labels for customizable window and mode-group shortcuts (#1254).
 var enTextWindowKeys1254 = map[string]string{
 	"切换分组 1（短视频）":       "Switch group 1 (Short Video)",
-	"切换分组 2（红果短剧）":      "Switch group 2 (Hongguo Dramas)",
+	"切换分组 2（红果）":        "Switch group 2 (Hongguo)",
 	"切换分组 3（视频社区）":      "Switch group 3 (Video)",
 	"切换分组 4（影视剧集）":      "Switch group 4 (Movies & TV)",
 	"切换分组 5（聚合直播）":      "Switch group 5 (Live Hub)",

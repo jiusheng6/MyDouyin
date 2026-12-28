@@ -30,7 +30,8 @@ type splitState struct {
 	// till then the side plays at the window's, a.volume.
 	sideVolume    float64
 	sideVolumeSet bool
-	sideCover     bool    // 去黑边: the side's picture fills its stage, its edges cut, rather than showing whole
+	sideCover     bool // 去黑边: the side's picture fills its stage, its edges cut, rather than showing whole
+	rotation      videoRotation
 	vertical      bool    // 上下 rather than 左右
 	percent       float32 // the main pane's share of the room, 0 for half
 	zoomed        bool    // the side pane fills the window until 退出全屏 or Escape
@@ -57,6 +58,22 @@ type splitState struct {
 // were for what was there, so they close.
 func (s *splitState) setSide(m appMode) {
 	s.side, s.menu, s.seeking = m, sideMenuNone, false
+	s.rotation = videoRotation{}
+}
+
+// Both a swap and a second pin can bring the old side back to the main pane.
+// Keep the orientations with their videos, leaving in-progress presses behind.
+func (a *app) moveMainToSide(next appMode) {
+	var incoming videoRotation
+	if next == a.split.side {
+		incoming = a.split.rotation
+	}
+	a.split.setSide(onOff(sideable(a.mode), a.mode, modeNone))
+	if a.split.side != modeNone {
+		r := a.videoRotation
+		a.split.rotation = videoRotation{target: r.target, player: r.player, orientation: r.orientation, keep: r.keep}
+	}
+	a.videoRotation = incoming
 }
 
 // modeNone is no mode: the side pane before one is put there.
@@ -126,10 +143,27 @@ func (a *app) movable(m appMode) bool {
 	return sideable(m) && playing
 }
 
-// sound is the gain and the mute m's player plays at: the volume and the
-// mute of the pane m shows in, silent under 全局静音 (#981) and over a
-// short video muted for itself (#980).
+// sound is the gain and the mute m's player plays at: those of its pane, and
+// in the main pane its tab's 标签页音量 and mute on top (#1615).
 func (a *app) sound(m appMode) (float64, bool) {
+	volume, muted := a.paneSound(m)
+	if a.split.on && m == a.split.side {
+		return volume, muted
+	}
+	t := a.soundTab(m)
+	if muted || t != nil && t.muted {
+		return 0, true
+	}
+	if !a.tabsOwnVolume() {
+		volume *= browserTabVolumeScale(t)
+	}
+	return volume, false
+}
+
+// paneSound is the volume and the mute of the pane m shows in, as its slider
+// shows them, silent under 全局静音 (#981) and over a short video muted for
+// itself (#980).
+func (a *app) paneSound(m appMode) (float64, bool) {
 	volume, muted := a.volume, a.muted
 	if a.split.on && m == a.split.side {
 		volume, muted = a.sideVolume(), a.split.sideMuted
@@ -151,7 +185,7 @@ func (a *app) sideVolume() float64 {
 // setSideVolume sets the side pane's sound, muted or at v from 0 to 1; the
 // main pane's stays as it is.
 func (a *app) setSideVolume(v float64, muted bool) {
-	a.split.sideVolume, a.split.sideVolumeSet, a.split.sideMuted = max(0, min(a.maxVolume(), v)), true, muted
+	a.split.sideVolume, a.split.sideVolumeSet, a.split.sideMuted = max(0, min(a.maxVolume(), cleanVolume(v))), true, muted
 	a.setVolume(a.volume, a.muted) // each player to the sound of its pane
 }
 
@@ -325,14 +359,11 @@ func (a *app) splitPin() {
 		a.suspendMode(old)
 		leftYT = old == modeYouTube
 	}
-	a.split.setSide(pin) // as loud as it played in the main pane
+	back := a.fallbackMainMode(pin)
+	a.moveMainToSide(back)
 	a.split.sideMuted, a.split.sideVolumeSet, a.split.picker.open = a.muted, false, false
 	if leftYT {
 		a.ytWeb.touch()
-	}
-	back := a.split.prev
-	if back == pin || back == modeNone {
-		back = modeDouyin
 	}
 	a.switchMode(back) // leaves pin alone: it is the side now
 	a.syncSplitWindowTitle()
@@ -390,6 +421,9 @@ func (a *app) splitCloseMain() {
 	if a.mode == modeXimalaya && a.xmBgActive() {
 		a.xmSetPaused(true)
 	}
+	if a.mode == modeFanqie {
+		a.fqTTSStop()
+	}
 	a.switchMode(a.split.side)
 	a.splitClose()
 	if detached {
@@ -446,6 +480,7 @@ func (a *app) splitSearch() {
 // sidePlay is what the side pane shows of its mode's player, read each frame.
 type sidePlay struct {
 	vp               videoPlayer
+	target           rotationTarget // same episode/part as in the main pane, even across stream changes
 	title, err       string
 	artist           string // who made or hosts it, where the mode says: the system's media controls show it (#786)
 	paused, loading  bool
@@ -510,7 +545,8 @@ func (a *app) playback(m appMode) (sidePlay, bool) {
 			title += fmt.Sprintf(" · 第%d集", hp.episodeNumber(hp.epIdx))
 		}
 		return sidePlay{
-			vp: hp.pl.vp, title: title, err: errText(hp.pl.vp, hp.errInfo.Message, ""), paused: hp.paused, loading: hp.loading,
+			target: rotationTarget{hp, hp.epIdx},
+			vp:     hp.pl.vp, title: title, err: errText(hp.pl.vp, hp.errInfo.Message, ""), paused: hp.paused, loading: hp.loading,
 			at: hp.at(), dur: hp.duration(), toggle: a.hgTogglePlay,
 			seek:    func(t time.Duration) { a.hgSeek(hp, t) },
 			step:    func(d int) { a.hgPlayEpisode(hp.epIdx + d) },
@@ -530,7 +566,8 @@ func (a *app) playback(m appMode) (sidePlay, bool) {
 		if top := a.bili.top(); top != nil && top.kind == biliPageLive && a.bili.live != nil {
 			lp := a.bili.live
 			return sidePlay{
-				vp: lp.pl.vp, title: lp.room.Title, artist: lp.room.UName, err: errText(lp.pl.vp, lp.errMsg, ""), paused: lp.paused, loading: lp.loading,
+				target: rotationTarget{lp, 0},
+				vp:     lp.pl.vp, title: lp.room.Title, artist: lp.room.UName, err: errText(lp.pl.vp, lp.errMsg, ""), paused: lp.paused, loading: lp.loading,
 				toggle: a.biliToggleLivePlay, tick: func() { follow(lp.pl.vp) },
 				live: true, quality: biliFirstNonEmpty(lp.pb.QualityLabel, "画质"), qualities: a.biliLiveSideQualities(lp),
 				dmFly: func(w, h float32, late time.Duration, pt dmPointer) ([]dmFlying, time.Duration) {
@@ -547,7 +584,8 @@ func (a *app) playback(m appMode) (sidePlay, bool) {
 			idx, n = bp.pgcEpIdx, len(bp.pgc.Episodes)
 		}
 		return sidePlay{
-			vp: bp.pl.vp, title: bp.video.Title, artist: bp.video.Owner.Name, err: errText(bp.pl.vp, bp.errMsg, bp.detailErr), paused: bp.paused,
+			target: bp.rotationTarget(),
+			vp:     bp.pl.vp, title: bp.video.Title, artist: bp.video.Owner.Name, err: errText(bp.pl.vp, bp.errMsg, bp.detailErr), paused: bp.paused,
 			loading: bp.loading || (bp.detailLoading && bp.pl.vp == nil),
 			at:      bp.at(), dur: bp.duration(), toggle: a.biliTogglePlay, step: a.biliStepPart,
 			seek:    func(t time.Duration) { a.biliSeek(bp, t) },
@@ -573,7 +611,8 @@ func (a *app) playback(m appMode) (sidePlay, bool) {
 		yp := a.yt.player
 		i := yp.trackIndex() // in its playlist, whose 上一首 and 下一首 step goes to
 		return sidePlay{
-			vp: yp.pl.vp, title: yp.video.Title, artist: yp.video.Author, err: errText(yp.pl.vp, yp.errMsg, ""), paused: yp.paused, loading: yp.loading,
+			target: rotationTarget{yp, 0},
+			vp:     yp.pl.vp, title: yp.video.Title, artist: yp.video.Author, err: errText(yp.pl.vp, yp.errMsg, ""), paused: yp.paused, loading: yp.loading,
 			at: yp.at(), dur: yp.duration(), toggle: a.ytTogglePlay,
 			step: func(d int) {
 				if j := yp.trackIndex() + d; j >= 0 && j < len(yp.playlist.Items) {
@@ -599,7 +638,8 @@ func (a *app) playback(m appMode) (sidePlay, bool) {
 		eps := len(rp.detail.Episodes)
 		episodic := eps > 1 && !rp.playingTrailer
 		sp := sidePlay{
-			vp: rp.pl.vp, title: rp.detail.Drama.Title, err: errText(rp.pl.vp, rp.errMsg, rp.detailErr), paused: rp.paused,
+			target: rotationTarget{rp, rp.epIdx},
+			vp:     rp.pl.vp, title: rp.detail.Drama.Title, err: errText(rp.pl.vp, rp.errMsg, rp.detailErr), paused: rp.paused,
 			loading: rp.loading || (rp.detailLoading && rp.pl.vp == nil),
 			at:      rp.at(), dur: rp.duration(), toggle: a.rrTogglePlay, step: a.rrStepEpisode,
 			seek:    func(t time.Duration) { a.rrSeek(rp, t) },
@@ -626,7 +666,8 @@ func (a *app) playback(m appMode) (sidePlay, bool) {
 			seek = func(t time.Duration) { a.tvSeek(tp, t) }
 		}
 		sp := sidePlay{
-			vp: tp.pl.vp, title: tp.title(), err: errText(tp.pl.vp, tp.errMsg, tp.detailErr), paused: tp.paused,
+			target: rotationTarget{tp, tp.epIdx},
+			vp:     tp.pl.vp, title: tp.title(), err: errText(tp.pl.vp, tp.errMsg, tp.detailErr), paused: tp.paused,
 			loading: tp.loading || tp.detailLoading,
 			at:      tp.at(), dur: tp.duration(), toggle: a.tvTogglePlay, step: a.tvStepEpisode, seek: seek,
 			canPrev: !tp.live && tp.epIdx > 0, canNext: !tp.live && tp.epIdx+1 < eps,
@@ -656,6 +697,7 @@ func (a *app) playback(m appMode) (sidePlay, bool) {
 		}
 		sp := sidePlay{
 			vp:        pl.pl.vp,
+			target:    rotationTarget{pl, pl.epIdx},
 			title:     title,
 			err:       errText(pl.pl.vp, pl.errMsg, pl.detailErr),
 			paused:    pl.paused,
@@ -687,20 +729,23 @@ func (a *app) playback(m appMode) (sidePlay, bool) {
 // splitView lays the main pane, built by main, beside the side pane, each
 // on its own player surface; with the side pane 全屏, the side alone.
 func (a *app) splitView(c *ui.Context, main func()) {
-	sp, playing := a.sidePlayback()
-	if playing && sp.tick != nil {
-		sp.tick() // the side's next episode and its retries, though the side pane is not built
-	}
 	if a.split.percent <= 0 {
 		a.split.percent = 50
 	}
 	sideW, _ := a.sideRoom(c)
-	if a.split.zoomed {
+	sidePane := func() {
+		// The main pane's 固定到分屏 button can move a video in this very frame.
+		sp, playing := a.sidePlayback()
+		if playing && sp.tick != nil {
+			sp.tick()
+		}
 		a.sidePane(c, sp, playing, sideW)
+	}
+	if a.split.zoomed {
+		sidePane()
 		return
 	}
 	mainPane := func() { ui.Box(c.Key("split-main")).Fill().Children(main) }
-	sidePane := func() { a.sidePane(c, sp, playing, sideW) }
 	split := ui.SplitPercent
 	limits := ui.SplitLimits{FirstMin: 320, SecondMin: 280}
 	if a.split.vertical {
@@ -722,6 +767,11 @@ func (a *app) sidePane(c *ui.Context, sp sidePlay, playing bool, sideW float32) 
 	}
 	surface.begin(targetWin)
 	defer surface.end()
+	surface.rotation = &a.split.rotation
+	if cell, ok := sp.target.item.(*liveCell); ok {
+		surface.rotation = &cell.rotation // MyLive keeps the direction of each room separately.
+	}
+	surface.rotation.show(sp.target, sp.vp)
 	// The side's picture sits above the window's web views: a main-pane dialog
 	// with one (a login, YouTube's verification) would show the video in its
 	// place (#339). When detached into a.splitWin, main-window dialogs are in
@@ -782,13 +832,17 @@ func (a *app) sidePane(c *ui.Context, sp sidePlay, playing bool, sideW float32) 
 		}
 		const titleH = 34
 		narrow := !detached && sideW < 440
-		barH := onOff(detached, float32(52), 44)
+		barH := onOff(detached, float32(splitWindowBarH), 44)
 		if narrow {
 			ui.Row(c.Key("split-side-title")).Height(titleH).PaddingX(10).Gap(4).AlignItems(ui.Center).Background(pal.raised).Children(title)
 		}
-		ui.Row(c.Key("split-side-bar")).Height(barH).PaddingX(onOff(detached, float32(16), 10)).Gap(onOff(detached, float32(6), 4)).AlignItems(ui.Center).Justify(ui.End).Background(pal.raised).Children(func() {
+		sideBar := ui.Row(c.Key("split-side-bar")).Height(barH).PaddingX(10).Gap(onOff(detached, float32(6), 4)).AlignItems(ui.Center).Justify(ui.End).Background(pal.raised)
+		if detached {
+			playerTitleRow(c, sideBar, 16, 16)
+		}
+		sideBar.Children(func() {
 			if detached {
-				a.detachedSideHeader(c, sp, book, sideW)
+				a.detachedSideHeader(c, sp, book, sideW-bar.Left-bar.Right)
 				return
 			}
 			if !narrow {
@@ -924,7 +978,7 @@ func (a *app) sideEmpty(c *ui.Context, sp sidePlay, playing bool) {
 			ui.Text(c, tl("正在打开…")).FontSize(13).TextColor(pal.muted)
 			return
 		}
-		ui.Text(c, tl("副栏还没有内容")).FontSize(15).FontWeight(600).TextColor(pal.strong)
+		ui.Text(c, tl("副栏还没有内容")).FontSize(15).FontWeight(boldWeight(600)).TextColor(pal.strong)
 		// A player page has no mode menu at its top left, so the way there
 		// is the player bar's button, the shortcut, or the button below
 		// while the main pane plays (#288).

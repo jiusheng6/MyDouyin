@@ -145,6 +145,13 @@ func (a *Aweme) decode(b []byte) error {
 			a.Duration = f.i32()
 		case 30:
 			a.AwemeType = f.i32()
+		case 37: // risk_infos: vote, warn, risk_sink, type, content
+			return walk(f.raw, func(f field) error {
+				if f.num == 5 {
+					a.RiskNotice = f.str()
+				}
+				return nil
+			})
 		case 54:
 			a.CollectStatus = f.i32()
 		case 113:

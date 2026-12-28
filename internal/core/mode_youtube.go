@@ -5,14 +5,17 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"douyin/internal/hub"
 	"douyin/internal/media"
@@ -639,7 +642,7 @@ func (m *ytMode) Comments(ctx context.Context, id, cursor string) (CommentPage, 
 		out.Items = append(out.Items, Comment{
 			ID: c.ID, Author: c.Author, Avatar: m.imageURL(c.Avatar), Text: c.Text,
 			TimeText: c.TimeText, LikeCount: parseCountText(c.Likes), ReplyCount: int64(c.ReplyCount),
-			Pinned: c.Pinned,
+			Pinned: c.Pinned, Translatable: needsTranslation(c.Text),
 		})
 	}
 	return out, nil
@@ -674,26 +677,62 @@ func (m *ytMode) CommentReplies(ctx context.Context, _, replyID, cursor string) 
 		out.Items = append(out.Items, Comment{
 			ID: c.ID, Author: c.Author, Avatar: m.imageURL(c.Avatar), Text: c.Text,
 			TimeText: c.TimeText, LikeCount: parseCountText(c.Likes), ReplyCount: int64(c.ReplyCount),
+			Translatable: needsTranslation(c.Text),
 		})
 	}
 	return out, nil
 }
 
-// parseCountText reads a count as sites print it: 1234, 1.2K, 3.4M, 1.2万.
-func parseCountText(s string) int64 {
-	s = strings.ReplaceAll(strings.TrimSpace(s), ",", "")
-	mult := 1.0
-	for suf, f := range map[string]float64{"K": 1e3, "k": 1e3, "M": 1e6, "B": 1e9, "万": 1e4, "亿": 1e8} {
-		if strings.HasSuffix(s, suf) {
-			s, mult = strings.TrimSuffix(s, suf), f
-			break
-		}
+// needsTranslation is whether a comment has words that are not Chinese. A
+// lone 好 is too short for yt.IsChinese, but has none.
+func needsTranslation(text string) bool {
+	foreign := func(r rune) bool { return unicode.IsLetter(r) && !unicode.Is(unicode.Han, r) }
+	return strings.ContainsFunc(text, foreign) && !yt.IsChinese(text)
+}
+
+func (m *ytMode) TranslateTexts(ctx context.Context, texts []string) ([]string, error) {
+	ctx, cancel := context.WithTimeout(ctx, ytTimeout)
+	defer cancel()
+	cues := make([]yt.SubtitleCue, len(texts))
+	for i, text := range texts {
+		cues[i].Text = text
 	}
-	f, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
+	cues, err := m.svc.TranslateSubtitles(ctx, cues, "zh-CN")
+	if err != nil {
+		return nil, m.err(err)
+	}
+	out := make([]string, len(cues))
+	for i, cue := range cues {
+		out[i] = cue.Translated
+	}
+	return out, nil
+}
+
+// countText is the first number of a count's text: its digits, thousands set
+// apart by commas or spaces, a fraction, and a unit. A letter unit is not
+// one that begins a word, as in 12 Kommentare.
+var countText = regexp.MustCompile(`(\d+(?:[, \x{a0}\x{202f}]\d{3})*)(?:[.,](\d+))?[ \x{a0}\x{202f}]*(?:([KkMmBb])(?:\P{Latin}|$)|([万萬亿億]))?`)
+
+var countUnits = map[string]float64{"": 1, "K": 1e3, "M": 1e6, "B": 1e9, "万": 1e4, "萬": 1e4, "亿": 1e8, "億": 1e8}
+
+// parseCountText reads a count as sites print it, whatever words go with it:
+// 1234, 1.2K, 3.4M, 1.2万 条评论, 4,532 Comments; 0 for text with none.
+func parseCountText(s string) int64 {
+	m := countText.FindStringSubmatch(s)
+	if m == nil {
+		return 0
+	}
+	whole := strings.Map(func(r rune) rune {
+		if r < '0' || r > '9' {
+			return -1
+		}
+		return r
+	}, m[1])
+	n, err := strconv.ParseFloat(whole+"."+m[2], 64)
 	if err != nil {
 		return 0
 	}
-	return int64(f * mult)
+	return int64(math.Round(n * countUnits[strings.ToUpper(m[3])+m[4]]))
 }
 
 func (m *ytMode) Search(ctx context.Context, q, cursor string) (SearchSection, error) {
@@ -871,7 +910,7 @@ func (m *ytMode) Play(ctx context.Context, scope *PlayScope, req PlayRequest) (P
 	}
 	s.Qualities = choices
 	s.AudioTracks = ytAudioTracks(ws.Formats, af)
-	s.Subtitles = m.subtitles(scope, ws.Subtitles)
+	s.Subtitles = m.subtitles(scope, ws.Subtitles, ws.Formats)
 	if segments != nil {
 		s.SkipSegments = segments()
 	}
@@ -1012,9 +1051,9 @@ func (m *ytMode) sabrSource(ws *yt.WatchSession, vf, af *yt.Format, solved strin
 		OnSolveN: func(ctx context.Context, origN string) (string, error) {
 			return m.sign.solveN(ctx, current().PlayerJSURL, origN)
 		},
-		OnReload: func(ctx context.Context, _ string) (media.SABRReloadResult, error) {
+		OnReload: func(ctx context.Context, rejected bool) (media.SABRReloadResult, error) {
 			old := current()
-			nws, err := yt.Renew(ctx, m.svc, old)
+			nws, err := yt.Renew(ctx, m.svc, old, rejected)
 			if err != nil {
 				return media.SABRReloadResult{}, err
 			}
@@ -1057,9 +1096,9 @@ func isChineseLang(lang string) bool {
 }
 
 // subtitles registers every caption track, and before them 中英双语: the
-// best track (a human Chinese one, else English, else any) with its
-// Chinese translation over it, unless it is Chinese already.
-func (m *ytMode) subtitles(scope *PlayScope, tracks []yt.SubtitleTrack) []Subtitle {
+// track yt.PickSubtitleTrack picks with its Chinese translation over it,
+// unless it is Chinese already.
+func (m *ytMode) subtitles(scope *PlayScope, tracks []yt.SubtitleTrack, formats []yt.Format) []Subtitle {
 	out := []Subtitle{}
 	if len(tracks) == 0 {
 		return out
@@ -1081,7 +1120,7 @@ func (m *ytMode) subtitles(scope *PlayScope, tracks []yt.SubtitleTrack) []Subtit
 			return cs, err
 		}
 	}
-	best := ytPickTrack(tracks)
+	best := yt.PickSubtitleTrack(tracks, formats)
 	if tr := tracks[best]; !isChineseLang(tr.Lang) {
 		fetch := cues[best]
 		bi := Subtitle{ID: "zh-bilingual", Label: "中英双语", Lang: "zh-Hans", Format: "vtt", Bilingual: true}
@@ -1121,24 +1160,9 @@ func (m *ytMode) subtitles(scope *PlayScope, tracks []yt.SubtitleTrack) []Subtit
 	return out
 }
 
-// ytPickTrack is the track to translate, as the desktop picks it.
-func ytPickTrack(tracks []yt.SubtitleTrack) int {
-	for _, want := range []func(yt.SubtitleTrack) bool{
-		func(t yt.SubtitleTrack) bool { return !t.Auto && isChineseLang(t.Lang) },
-		func(t yt.SubtitleTrack) bool { return !t.Auto && strings.HasPrefix(strings.ToLower(t.Lang), "en") },
-		func(t yt.SubtitleTrack) bool { return !t.Auto },
-	} {
-		for i, t := range tracks {
-			if want(t) {
-				return i
-			}
-		}
-	}
-	return 0
-}
-
 // ytVTT writes cues as WebVTT; with translated (aligned with cues) each cue
-// shows its translation over the original.
+// shows its translation over the original, a line each: a client takes the
+// first line for the translation, so a caption's own breaks go.
 func ytVTT(cues, translated []yt.SubtitleCue) string {
 	var b strings.Builder
 	b.WriteString("WEBVTT\n\n")
@@ -1146,7 +1170,7 @@ func ytVTT(cues, translated []yt.SubtitleCue) string {
 		text := strings.TrimSpace(c.Text)
 		if translated != nil {
 			if t := strings.TrimSpace(translated[i].Translated); t != "" && t != text {
-				text = t + "\n" + text
+				text = strings.Join(strings.Fields(t), " ") + "\n" + strings.Join(strings.Fields(text), " ")
 			}
 		}
 		if text == "" {

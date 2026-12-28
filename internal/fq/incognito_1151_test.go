@@ -25,7 +25,7 @@ func TestPausedReadingStaysInMemory(t *testing.T) {
 	cfg.DisableOHG, cfg.DisableAppChannel = true, true
 	cfg.QPS, cfg.Burst = 1000, 1000
 	cfg.WebBaseURL, cfg.SearchBaseURL, cfg.HTTPClient = srv.URL, srv.URL, srv.Client()
-	cfg.Paused = paused.Load
+	cfg.Paused = func(string) bool { return paused.Load() }
 	svc, err := NewService(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -81,5 +81,32 @@ func TestPausedReadingStaysInMemory(t *testing.T) {
 	read("item-4", 4)
 	if got, _ := svc.GetShelfItem(BuiltinSourceID, book); got.LastItemID != "item-4" || uploads.Load() == sent {
 		t.Fatalf("reading is not recorded again: %+v", got)
+	}
+}
+
+// With one source private (#1603), reading another records as ever and leaves
+// the private place alone.
+func TestPausedSourceLeavesOthersRecording(t *testing.T) {
+	const private = ExternalSourcePrefix + "weread"
+	cfg := DefaultConfig(t.TempDir())
+	cfg.DisableOHG, cfg.DisableAppChannel = true, true
+	cfg.Paused = func(sourceID string) bool { return sourceID == private }
+	svc, err := NewService(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, it := range []ShelfItem{{SourceID: private, BookID: "w1", LastItemID: "c5"}, {BookID: "7100000001", LastItemID: "c2"}} {
+		if _, err := svc.SetProgress(it); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := svc.ListRecent(0); len(got) != 1 || got[0].LastItemID != "c2" {
+		t.Fatalf("番茄's record = %+v", got)
+	}
+	if got := svc.ListReadOf(private); len(got) != 0 {
+		t.Fatalf("the private source's record = %+v", got)
+	}
+	if got, _ := svc.GetShelfItem(private, "w1"); got.LastItemID != "c5" {
+		t.Fatalf("the private book reopens at %+v, want c5", got)
 	}
 }

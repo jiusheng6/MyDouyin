@@ -1,11 +1,18 @@
 package dev.margbug.mydouyin.tv.ui
 
+import android.view.MotionEvent
+import android.view.View
 import android.webkit.CookieManager
+import android.webkit.WebView
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipe
 import dev.margbug.mydouyin.tv.core.CoreClient
 import dev.margbug.mydouyin.tv.core.CoreEndpoint
 import dev.margbug.mydouyin.tv.core.Mode
@@ -26,7 +33,34 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
+import org.robolectric.annotation.RealObject
+import org.robolectric.shadow.api.Shadow
 import org.robolectric.shadows.ShadowLooper
+import org.robolectric.shadows.ShadowWebView
+import org.robolectric.util.ReflectionHelpers.ClassParameter
+
+/** A WebView that fills its place and takes touches, as the real one does, and records them. */
+@Implements(WebView::class)
+class TouchedWebView : ShadowWebView() {
+    @RealObject private lateinit var view: WebView
+
+    @Implementation
+    protected fun setFrame(left: Int, top: Int, right: Int, bottom: Int): Boolean = Shadow.directlyOn(
+        view, View::class.java, "setFrame", *intArrayOf(left, top, right, bottom).map { ClassParameter.from(Int::class.java, it) }.toTypedArray(),
+    )
+
+    @Implementation
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        actions += event.actionMasked
+        return true
+    }
+
+    companion object {
+        val actions = CopyOnWriteArrayList<Int>()
+    }
+}
 
 /**
  * #970: a user already signed in to Douyin opens the search verification page. The page rotating its other
@@ -126,6 +160,20 @@ class DouyinSearchVerify970Test {
         assertEquals(1, imports.size)
         assertTrue(imports.single(), imports.single().contains("\"s_v_web_id\",\"value\":\"verify_new\""))
         assertEquals(listOf("猫", "猫"), searches)
+    }
+
+    /** #1507: the captcha's slider moved the sheet along with the finger, and a long drag closed it. */
+    @Test @Config(shadows = [TouchedWebView::class])
+    fun aDragInsideTheVerificationPageBelongsToThePage() {
+        TouchedWebView.actions.clear()
+        open()
+        compose.runMain { vm.startLogin(Mode.DOUYIN, preferWeb = true, searchQuery = "猫") }
+        compose.idleMain()
+        compose.onRoot().performTouchInput { swipe(Offset(centerX, height * 0.3f), Offset(centerX + 200f, height * 0.8f), 200) }
+        compose.idleMain()
+
+        assertEquals(MotionEvent.ACTION_UP, TouchedWebView.actions.last())
+        assertNotNull("the sheet stays", vm.webLogin)
     }
 
     @Test fun aNewSessionStillImportsByItself() {

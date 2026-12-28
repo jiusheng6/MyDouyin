@@ -78,8 +78,6 @@ internal class EpisodeBatch(
     val onDownload: (List<Episode>) -> Unit,
 )
 
-internal fun Mode.supportsBatchDownload() = this == Mode.TVBOX || this == Mode.HONGGUO
-
 @Composable
 internal fun episodeBatch(store: DownloadsStore, request: DownloadRequest): EpisodeBatch {
     LaunchedEffect(store, request.source, request.id) { store.refresh() }
@@ -91,7 +89,7 @@ internal fun episodeBatch(store: DownloadsStore, request: DownloadRequest): Epis
 }
 
 @Composable
-internal fun EpisodeDownloadSheet(store: DownloadsStore, request: DownloadRequest, episodes: List<Episode>, onDismiss: () -> Unit) {
+internal fun EpisodeDownloadSheet(store: DownloadsStore, request: DownloadRequest, episodes: List<Episode>, comic: Boolean = false, onDismiss: () -> Unit) {
     key(request.source, request.id, request.routeId) {
         PhoneDramaEpisodeSheet(
             title = request.title,
@@ -99,6 +97,7 @@ internal fun EpisodeDownloadSheet(store: DownloadsStore, request: DownloadReques
             currentIndex = request.episodeIndex,
             onDismiss = onDismiss,
             batch = episodeBatch(store, request),
+            comic = comic,
         )
     }
 }

@@ -103,6 +103,7 @@ import dev.margbug.mydouyin.tv.core.FilterGroup
 import dev.margbug.mydouyin.tv.core.MediaCard
 import dev.margbug.mydouyin.tv.core.Mode
 import dev.margbug.mydouyin.tv.core.ModeInfo
+import dev.margbug.mydouyin.tv.core.PRODUCER_AUTHOR_PREFIX
 import dev.margbug.mydouyin.tv.core.isDynamicPostCard
 import dev.margbug.mydouyin.tv.remote.KeyInput
 import dev.margbug.mydouyin.tv.remote.KeyPhase
@@ -124,6 +125,7 @@ import dev.margbug.mydouyin.tv.ui.worksFooter
 import dev.margbug.mydouyin.tv.ui.designsystem.ArtworkBadge
 import dev.margbug.mydouyin.tv.ui.designsystem.ArtworkMood
 import dev.margbug.mydouyin.tv.ui.designsystem.AvatarBadgeView
+import dev.margbug.mydouyin.tv.ui.designsystem.LocalPhoneSwipeBack
 import dev.margbug.mydouyin.tv.ui.designsystem.MediaArtworkView
 import dev.margbug.mydouyin.tv.ui.designsystem.MyDouyinColors
 import dev.margbug.mydouyin.tv.ui.designsystem.MyDouyinRadius
@@ -153,7 +155,8 @@ internal val CreatorFeedModes: Set<Mode> = setOf(Mode.DOUYIN, Mode.BILI, Mode.YO
 
 /** A cast member tapped on a detail page, or a creator outside [CreatorFeedModes] without an author token, lists works by a name search. */
 internal fun creatorUsesNameSearch(ui: CreatorUi): Boolean =
-    ui.authorId.startsWith(CAST_AUTHOR_PREFIX) || ui.source !in CreatorFeedModes && ui.authorToken.isEmpty()
+    ui.authorId.startsWith(CAST_AUTHOR_PREFIX) ||
+        ui.source !in CreatorFeedModes && ui.authorToken.isEmpty() && !ui.authorId.startsWith(PRODUCER_AUTHOR_PREFIX)
 
 private val DouyinRed = Color(0xFFFE2C55)
 private val Emerald = Color(0xFF10B981)
@@ -231,6 +234,8 @@ private class CreatorPage(
     /** Works newer than the first shown wait to be read. */
     val hasNewer: Boolean,
     val nameSearch: Boolean,
+    /** Why no works came though the profile did. */
+    val worksError: ErrorDetail?,
     val feedKey: String,
     val accent: Color,
     val onAccent: Color,
@@ -253,6 +258,7 @@ internal fun PhoneCreatorScreen(
     blocked: Boolean,
 ) {
     val outerTokens = MyDouyinColors.current
+    val swipeBack = LocalPhoneSwipeBack.current
     val modeInfo = vm.modeInfo(ui.source)
     val accent = accentOf(ui.source, modeInfo, darkTheme = outerTokens.isDark)
     val onAccent = onAccentInkOf(ui.source, darkTheme = outerTokens.isDark)
@@ -303,13 +309,14 @@ internal fun PhoneCreatorScreen(
             nextCursor = page?.nextCursor.orEmpty(),
             hasNewer = !nameSearch && !feed.load.valueOrNull?.prevCursor.isNullOrEmpty(),
             nameSearch = nameSearch,
+            worksError = page?.itemsError,
             feedKey = key,
             accent = accent,
             onAccent = onAccent,
             retry = if (nameSearch) ({ searchAttempt += 1 }) else vm::reloadCreator,
         )
         val actions = CreatorActions(
-            back = { vm.onKey(KeyInput(RemoteKey.BACK, KeyPhase.DOWN)) },
+            back = { swipeBack?.leave?.invoke() ?: vm.onKey(KeyInput(RemoteKey.BACK, KeyPhase.DOWN)) },
             share = {
                 val handlePart = when {
                     p.info.handle.isEmpty() -> ""
@@ -384,7 +391,11 @@ private fun LazyGridScope.creatorStatusItems(vm: AppViewModel, p: CreatorPage, l
             ErrorPane(vm, load.error, autoFocus = false, retry = p.retry)
         }
         is Load.Ready<*> -> {
-            if (p.works.isEmpty()) {
+            if (p.works.isEmpty() && p.worksError != null) {
+                item(key = "creator_error", span = { GridItemSpan(maxLineSpan) }) {
+                    ErrorPane(vm, p.worksError, autoFocus = false, retry = p.retry)
+                }
+            } else if (p.works.isEmpty()) {
                 item(key = "creator_empty", span = { GridItemSpan(maxLineSpan) }) {
                     StatusMessage(if (p.nameSearch) "没有找到「${p.name}」的作品" else "该用户暂无可播放的视频作品")
                 }
@@ -559,7 +570,8 @@ private fun DouyinCreatorProfile(vm: AppViewModel, p: CreatorPage, actions: Crea
             item(key = "dy_tab", span = { GridItemSpan(maxLineSpan) }) {
                 val status = when {
                     p.load is Load.Loading && p.works.isEmpty() -> "加载中…"
-                    p.load is Load.Failed -> "加载失败"
+                    p.works.isEmpty() && p.worksError?.action == ErrorAction.LOGIN -> "登录后可看"
+                    p.load is Load.Failed || p.works.isEmpty() && p.worksError != null -> "加载失败"
                     p.load is Load.Ready<*> && p.works.isEmpty() -> "暂无公开作品"
                     else -> null
                 }
@@ -1099,7 +1111,7 @@ private fun WorkTile(card: MediaCard, ratio: Float, onClick: () -> Unit, onLongC
     val meta = listOfNotNull(likes, published.ifEmpty { null }).joinToString(" · ").ifEmpty { card.subtitle.ifEmpty { card.author } }
     val badge = when {
         card.isLive -> "LIVE"
-        card.badge.isNotEmpty() -> card.badge
+        card.coverBadge.isNotEmpty() -> card.coverBadge
         else -> null
     }
     val cover = LocalCoverUrl.current(card)

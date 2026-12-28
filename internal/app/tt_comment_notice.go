@@ -11,7 +11,7 @@ import (
 // Offer the original video and the existing consent flow, never auto-open
 // either from a prefetch or silently replace the server's session.
 func (a *app) tikTokCommentNotice(c *ui.Context, id string, retry func()) {
-	ui.Text(c, tl("服务器暂时无法加载评论")).FontWeight(600).FontSize(13).TextColor(pal.text)
+	ui.Text(c, tl("服务器暂时无法加载评论")).FontWeight(boldWeight(600)).FontSize(13).TextColor(pal.text)
 	ui.Text(c, tl("TikTok 可能需要人工验证。可检查账号授权后重试，或在本机打开官网查看评论。本机验证不会同步到服务器。")).FontSize(12).TextColor(pal.muted)
 	ui.Row(c.Key("tt-comment-help")).Wrap().Gap(6).Children(func() {
 		if target := tikTokCommentURL(id); target != "" && ui.Button(c.Key("official"), tl("在官网查看")).Clicked() {

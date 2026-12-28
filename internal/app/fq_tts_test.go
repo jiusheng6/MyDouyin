@@ -202,23 +202,37 @@ func TestFQTTSReaderPlaybackControlsHighlightAndAutoAdvance(t *testing.T) {
 		}
 	}
 
-	// Cycle speed 1.0x -> 1.25x.
-	if !tt.HasText("1.0x") {
-		t.Fatalf("expected 1.0x speed pill; texts=%q", tt.Texts())
+	openSpeed := func(current string) {
+		t.Helper()
+		click(t, tt, "切换语速")
+		item, ok := tt.AccessByRole(ui.RoleOption, current)
+		if !ok || !item.Selected || !tt.HasText("3.0x") || !tt.HasText("4.0x") {
+			t.Fatalf("speed menu should highlight %s: %+v", current, item)
+		}
 	}
-	if err := tt.Click("切换语速"); err != nil {
-		t.Fatalf("click speed pill: %v", err)
-	}
+	openSpeed("1.0x")
+	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
-	if !tt.HasText("1.25x") || a.fqTTSSpeedValue() != 1.25 {
-		t.Fatalf("expected speed 1.25x, got %v texts=%q", a.fqTTSSpeedValue(), tt.Texts())
+	if tt.HasText("4.0x") || !tt.HasText("1.0x") || a.fqTTSSpeedValue() != 1 {
+		t.Fatal("Escape should close only the speed menu")
+	}
+	openSpeed("1.0x")
+	click(t, tt, "4.0x")
+	if tt.HasText("3.0x") || !tt.HasText("4.0x") || a.fqTTSSpeedValue() != 4 {
+		t.Fatalf("expected direct selection of 4x, got %v texts=%q", a.fqTTSSpeedValue(), tt.Texts())
+	}
+	openSpeed("4.0x")
+	tt.ClickAt(30, 30)
+	tt.Frame()
+	if tt.HasText("3.0x") || a.fqTTSSpeedValue() != 4 || !a.fq.tts.state.Playing {
+		t.Fatal("outside click should dismiss the menu and keep reading at 4x")
 	}
 	players.mu.Lock()
 	curP := players.list[len(players.list)-1]
 	players.mu.Unlock()
 	curP.mu.Lock()
-	if curP.speed != 1.25 || !curP.preservesPitch {
-		t.Errorf("player speed=%v preservesPitch=%v, want 1.25/true", curP.speed, curP.preservesPitch)
+	if curP.speed != 4 || !curP.preservesPitch {
+		t.Errorf("player speed=%v preservesPitch=%v, want 4/true", curP.speed, curP.preservesPitch)
 	}
 	curP.mu.Unlock()
 
@@ -332,6 +346,7 @@ func TestFQTTSReaderPlaybackControlsHighlightAndAutoAdvance(t *testing.T) {
 }
 
 func TestFQTTSStopsOnLeaveReaderAndModeSwitch(t *testing.T) {
+	t.Parallel()
 	const bookID = "7300000000000000002"
 	const ch1ID = "7300000000000000201"
 	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -472,6 +487,11 @@ func TestFQTTSEnglishModeHasNoLeftoverChinese(t *testing.T) {
 			t.Errorf("leftover Chinese text rendered under English UI: %q", txt)
 		}
 	}
+	click(t, tt, "Change speech speed")
+	click(t, tt, "3.0x")
+	if a.fqTTSSpeedValue() != 3 || !tt.HasText("3.0x") {
+		t.Fatal("English speed menu did not switch to 3x")
+	}
 	// Check accessible button labels on the floating bar too.
 	for _, lbl := range []string{"Previous", "Previous paragraph", "Pause reading", "Next paragraph", "Next", "Switch voice", "Change speech speed", "Stop reading aloud"} {
 		if _, ok := tt.Access(lbl); !ok {
@@ -547,6 +567,7 @@ func (p *stubChapterPlayer) setEnded() {
 }
 
 func TestFQTTSFanqieOfficialReadingEndToEnd(t *testing.T) {
+	t.Parallel()
 	const (
 		bookID       = "7143038691944959011"
 		ch1ID        = "7173216089122439711"
@@ -830,6 +851,7 @@ func TestFQTTSFanqieSettingsRoundTripUIAndCompanionSync(t *testing.T) {
 	a.fqTTS.provider = tts.ProviderFanqie
 	a.fqTTS.fanqieToneID = fq.ClassicMultiAudioToneID
 	a.fqTTS.fanqieStreamTTS = true
+	a.fqTTSSetSpeed(4)
 	a.saveSettings()
 	if err := a.flushSettings(); err != nil {
 		t.Fatalf("flushSettings: %v", err)
@@ -846,6 +868,9 @@ func TestFQTTSFanqieSettingsRoundTripUIAndCompanionSync(t *testing.T) {
 
 	var reloaded app
 	reloaded.loadSettings(settingsPath)
+	if got := reloaded.fqTTSSpeedValue(); got != 4 {
+		t.Fatalf("speed after reload = %v, want 4", got)
+	}
 	if reloaded.fqTTSProviderValue() != tts.ProviderFanqie ||
 		reloaded.fqTTSFanqieToneIDValue() != 51 ||
 		!reloaded.fqTTS.fanqieStreamTTS {
@@ -930,6 +955,7 @@ func TestFQTTSFanqieSettingsRoundTripUIAndCompanionSync(t *testing.T) {
 }
 
 func TestFQTTSFanqieStreamTTSPlaybackControlsHighlightAndAutoAdvance(t *testing.T) {
+	t.Parallel()
 	const (
 		bookID       = "7143038691944959021"
 		ch1ID        = "7173216089122439811"
@@ -1262,6 +1288,7 @@ func TestFQTTSFanqieStreamTTSPlaybackControlsHighlightAndAutoAdvance(t *testing.
 }
 
 func TestFQTTSFanqieStreamTTSFallbackOnSignedOutAndAccountGate(t *testing.T) {
+	t.Parallel()
 	const (
 		bookID = "7143038691944959031"
 		ch1ID  = "7173216089122439911"
@@ -1374,6 +1401,7 @@ func TestFQTTSFanqieStreamTTSFallbackOnSignedOutAndAccountGate(t *testing.T) {
 // first chapters (code 101019); its app streams those, and so must we, with
 // 逐句流式合成 off and signed out.
 func TestFQTTSFanqieStreamsChaptersWithoutPrebuiltAudio(t *testing.T) {
+	t.Parallel()
 	const (
 		bookID = "7143038691944959041"
 		ch1ID  = "7173216089122440011"

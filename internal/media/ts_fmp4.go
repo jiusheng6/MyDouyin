@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -50,6 +51,8 @@ type tsFMP4Plan struct {
 	width      uint16
 	height     uint16
 	initMP4    []byte
+	// split: initMP4 lists no sound, as audio.ts plays it (hlsSplit).
+	split bool
 }
 
 // hevcSPSInfo holds the parsed fields from an HEVC SPS NALU needed to build an
@@ -1912,9 +1915,20 @@ func (route *proxyRoute) rememberAVCVariants(playlist string, base *url.URL) {
 	route.mu.Unlock()
 }
 
+// serveRemuxedTS answers a request for seg.m4s with ts as fMP4.
+func serveRemuxedTS(w http.ResponseWriter, r *http.Request, ts []byte, plan *tsFMP4Plan) {
+	seq, _ := strconv.Atoi(r.URL.Query().Get("seq"))
+	fmp4, err := remuxTSToFMP4(ts, uint32(max(seq, 0)+1), plan)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadGateway)
+		return
+	}
+	serveBytesWithRange(w, r, "video/iso.segment", fmp4)
+}
+
 // rewritePlaylist probes the first segment when the HLS variant's codec is unknown.
 func (route *proxyRoute) rewritePlaylist(ctx context.Context, playlistText string, base *url.URL, proxyAddr, token string) string {
-	if !enableHEVCToFMP4 || route.passthrough {
+	if !enableHEVCToFMP4 || route.passthrough || route.responseTransform != nil {
 		return route.rewriteM3U8(playlistText, base, proxyAddr, token)
 	}
 	if strings.Contains(playlistText, "#EXT-X-STREAM-INF:") {
@@ -1941,11 +1955,18 @@ func (route *proxyRoute) rewritePlaylist(ctx context.Context, playlistText strin
 	if avc || (cacheable && probed && previous == generation) {
 		return route.rewriteM3U8(playlistText, base, proxyAddr, token)
 	}
-	if existing != nil {
+	split := route.split != nil && route.split.current() == splitOn
+	if existing != nil && existing.split == split {
 		return route.rewriteM3U8ToFMP4(playlistText, base, proxyAddr, token)
 	}
 
 	segURL, brStart, brEnd, hasBR := firstMediaSegmentRange(playlistText, base)
+	if seg, ok := route.split.unwrapped(segURL); ok {
+		if seg.key != "" {
+			segURL = "" // no probe of what is encrypted
+		}
+		brStart, brEnd, hasBR, _ = parseSingleByteRange(seg.byteRange, math.MaxInt64)
+	}
 	if segURL == "" {
 		return route.rewriteM3U8(playlistText, base, proxyAddr, token)
 	}
@@ -2021,6 +2042,14 @@ func (route *proxyRoute) rewritePlaylist(ctx context.Context, playlistText strin
 		return route.rewriteM3U8(playlistText, base, proxyAddr, token)
 	}
 
+	if ts := bareTS(head); split && ts != nil && route.split.accept(ts) {
+		// Listed in init.mp4, the sound would have Media Foundation stall the
+		// picture at each change of speed, though no segment carries any.
+		if silent, _, _, err := probeTS(stripTS(ts, false), true); err == nil && silent != nil {
+			plan = silent
+			plan.split = true
+		}
+	}
 	route.mu.Lock()
 	delete(route.avcProbeGeneration, key)
 	route.hevcRemux = plan

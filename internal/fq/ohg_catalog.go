@@ -33,8 +33,8 @@ type OHGCatalog struct {
 	client  *sdk.Client
 	closeFn func()
 
-	scoreMu sync.RWMutex
-	scores  map[string]string
+	marksMu sync.RWMutex
+	marks   map[string]bookMarks
 }
 
 // OHGOptions configures OHGCatalog.
@@ -68,9 +68,9 @@ func NewOHGCatalog(opts OHGOptions) (*OHGCatalog, error) {
 	}
 	cat := &OHGCatalog{
 		closeFn: closeFn,
-		scores:  make(map[string]string),
+		marks:   make(map[string]bookMarks),
 	}
-	transport = &ohgScoreSnifferTransport{base: transport, onScores: cat.recordScores}
+	transport = &ohgMarksSnifferTransport{base: transport, onMarks: cat.recordMarks}
 	sc, err := sdk.NewClient(sdk.Options{
 		Transport:          transport,
 		ProfileStore:       store,
@@ -111,52 +111,47 @@ func (t *rateLimitedOHGTransport) Do(ctx context.Context, req *sdk.Request) (*sd
 	return t.base.Do(ctx, req)
 }
 
-type ohgScoreSnifferTransport struct {
-	base     sdk.Transport
-	onScores func(map[string]string)
+type ohgMarksSnifferTransport struct {
+	base    sdk.Transport
+	onMarks func(map[string]bookMarks)
 }
 
-func (t *ohgScoreSnifferTransport) Do(ctx context.Context, req *sdk.Request) (*sdk.Response, error) {
+func (t *ohgMarksSnifferTransport) Do(ctx context.Context, req *sdk.Request) (*sdk.Response, error) {
 	resp, err := t.base.Do(ctx, req)
-	if err != nil || resp == nil || resp.StatusCode != http.StatusOK || len(resp.Body) == 0 || t.onScores == nil {
+	if err != nil || resp == nil || resp.StatusCode != http.StatusOK || len(resp.Body) == 0 || t.onMarks == nil {
 		return resp, err
 	}
-	if bytes.Contains(resp.Body, []byte(`"score"`)) {
-		extracted := make(map[string]string)
-		extractRawBookScores(resp.Body, extracted)
+	if bytes.Contains(resp.Body, []byte(`"score"`)) || bytes.Contains(resp.Body, []byte(`"creation_status"`)) {
+		extracted := make(map[string]bookMarks)
+		extractRawBookMarks(resp.Body, extracted)
 		if len(extracted) > 0 {
-			t.onScores(extracted)
+			t.onMarks(extracted)
 		}
 	}
 	return resp, nil
 }
 
-func (o *OHGCatalog) recordScores(found map[string]string) {
+func (o *OHGCatalog) recordMarks(found map[string]bookMarks) {
 	if o == nil || len(found) == 0 {
 		return
 	}
-	o.scoreMu.Lock()
-	defer o.scoreMu.Unlock()
-	if o.scores == nil {
-		o.scores = make(map[string]string, len(found))
+	o.marksMu.Lock()
+	defer o.marksMu.Unlock()
+	if len(o.marks)+len(found) > scoreCacheMaxEntries {
+		clear(o.marks)
 	}
-	if len(o.scores)+len(found) > scoreCacheMaxEntries {
-		clear(o.scores)
-	}
-	for id, score := range found {
-		if id != "" && score != "" {
-			o.scores[id] = score
-		}
+	for id, m := range found {
+		o.marks[id] = m.or(o.marks[id])
 	}
 }
 
-func (o *OHGCatalog) lookupScore(bookID string) string {
+func (o *OHGCatalog) lookupMarks(bookID string) bookMarks {
 	if o == nil || bookID == "" {
-		return ""
+		return bookMarks{}
 	}
-	o.scoreMu.RLock()
-	defer o.scoreMu.RUnlock()
-	return o.scores[bookID]
+	o.marksMu.RLock()
+	defer o.marksMu.RUnlock()
+	return o.marks[bookID]
 }
 
 type ohgHTTPTransport struct {
@@ -305,7 +300,7 @@ func (o *OHGCatalog) RankRows(ctx context.Context, cellID string, offset int) (*
 		}
 		score := NormalizeBookScore(it.Score)
 		if score == "" {
-			score = o.lookupScore(bookID)
+			score = o.lookupMarks(bookID).score
 		}
 		items = append(items, BookSummary{
 			BookID:       bookID,
@@ -373,6 +368,7 @@ func (o *OHGCatalog) mapOHGPage(page *sdk.Page[model.SeriesSummary]) *SearchResu
 
 func (o *OHGCatalog) mapOHGSummary(s model.SeriesSummary) BookSummary {
 	bookID := strings.TrimSpace(s.ID)
+	marks := o.lookupMarks(bookID)
 	return BookSummary{
 		BookID:         bookID,
 		SourceID:       BuiltinSourceID,
@@ -382,7 +378,8 @@ func (o *OHGCatalog) mapOHGSummary(s model.SeriesSummary) BookSummary {
 		Category:       StripHTMLText(s.Category),
 		CoverURL:       strings.TrimSpace(s.CoverURL),
 		CoverExpiresAt: s.CoverExpiresAt,
-		Score:          o.lookupScore(bookID),
+		CreationStatus: marks.status,
+		Score:          marks.score,
 		WordCount:      s.Words,
 		ChapterCount:   s.EpisodeCount,
 	}

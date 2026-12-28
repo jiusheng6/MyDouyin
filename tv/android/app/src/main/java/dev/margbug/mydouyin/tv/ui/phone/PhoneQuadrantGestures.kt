@@ -2,6 +2,8 @@ package dev.margbug.mydouyin.tv.ui.phone
 
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.findRootCoordinates
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.unit.IntSize
 
 /** The four quarters of the feed's picture, split at its middle both ways (#1032). */
@@ -80,6 +82,10 @@ internal data class QuadrantGestures(
 internal class PlacedBounds {
     var coords: LayoutCoordinates? = null
     val size: IntSize get() = coords?.size ?: IntSize.Zero
+
+    /** How far its bottom is above the root's. */
+    val below: Float
+        get() = coords?.takeIf { it.isAttached }?.let { it.findRootCoordinates().size.height - it.positionInRoot().y - it.size.height } ?: 0f
 
     fun toWindow(local: Offset): Offset = coords?.takeIf { it.isAttached }?.localToWindow(local) ?: local
     fun fromWindow(window: Offset): Offset? = coords?.takeIf { it.isAttached }?.windowToLocal(window)

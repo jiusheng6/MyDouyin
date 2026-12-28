@@ -80,7 +80,10 @@ internal fun PhoneDramaEpisodeSheet(
     onPick: ((Int) -> Unit)? = null,
     onDismiss: () -> Unit,
     batch: EpisodeBatch? = null,
+    /** Chapters, picked by their titles: a comic's numbers skip and carry extras. */
+    comic: Boolean = false,
 ) {
+    val unit = if (comic) "话" else "集"
     val tokens = MyDouyinColors.current
     val accent = LocalAccent.current
     val ranges = remember(episodes.size) { episodeRanges(episodes.size) }
@@ -93,12 +96,13 @@ internal fun PhoneDramaEpisodeSheet(
     LaunchedEffect(saved) {
         selection = selection?.let { it.copy(picked = it.picked - saved.keys) }
     }
-    val grid = episodeGridSpec(LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE)
+    val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val grid = if (comic) EpisodeGridSpec(columns = if (landscape) 6 else 3, aspect = 2.2f, fontSp = 13, spacing = 8.dp) else episodeGridSpec(landscape)
     PhoneBottomSheet(onDismiss = onDismiss, detent = 0.68f, containerColor = overVideoSheetColor()) {
         Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 12.dp, top = 2.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            PhoneText("选集", style = PhoneTypography.sectionTitle, maxLines = 1)
+            PhoneText(if (comic) "选择章节" else "选集", style = PhoneTypography.sectionTitle, maxLines = 1)
             PhoneText(
-                listOf(title, "全${episodes.size}集").filter { it.isNotBlank() }.joinToString(" · "),
+                listOf(title, "全${episodes.size}$unit").filter { it.isNotBlank() }.joinToString(" · "),
                 Modifier.padding(start = 8.dp).weight(1f),
                 style = PhoneTypography.meta,
                 color = tokens.textTertiary,
@@ -133,8 +137,8 @@ internal fun PhoneDramaEpisodeSheet(
                 }
                 PhoneText(
                     when {
-                        sel.ranging && sel.rangeFrom != null -> "从第 ${sel.rangeFrom + 1} 集起，再点最后一集"
-                        sel.ranging -> "点起始的一集"
+                        sel.ranging && sel.rangeFrom != null -> "从第 ${sel.rangeFrom + 1} ${unit}起，再点最后一$unit"
+                        sel.ranging -> "点起始的一$unit"
                         else -> "已下载和下载中的不会重复下"
                     },
                     Modifier.weight(1f).padding(start = 4.dp),
@@ -185,7 +189,7 @@ internal fun PhoneDramaEpisodeSheet(
                         .then(if (marked) Modifier.border(1.5.dp, accent, RoundedCornerShape(10.dp)) else Modifier)
                         .alpha(if (state != null) 0.5f else 1f)
                         .semantics {
-                            contentDescription = "第${ep.index + 1}集"
+                            contentDescription = if (comic) ep.title else "第${ep.index + 1}集"
                             selected = if (sel != null) ticked else playing
                             if (state != null) stateDescription = state.label
                         }
@@ -204,7 +208,10 @@ internal fun PhoneDramaEpisodeSheet(
                     contentAlignment = Alignment.Center,
                 ) {
                     PhoneText(
-                        "${ep.index + 1}",
+                        if (comic) ep.title.ifBlank { "${ep.index + 1}" } else "${ep.index + 1}",
+                        if (comic) Modifier.padding(horizontal = 6.dp) else Modifier,
+                        maxLines = if (comic) 2 else 1,
+                        textAlign = TextAlign.Center,
                         style = PhoneTypography.label.copy(fontSize = grid.fontSp.sp, fontWeight = if (playing || ticked) FontWeight.Bold else FontWeight.Medium),
                         color = if (marked) accent else tokens.textPrimary,
                     )

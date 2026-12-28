@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"crypto/rand"
 	"crypto/sha256"
+	"douyin/internal/hub"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -164,7 +165,8 @@ func (f localFilter) keeps(st localStat) bool {
 type localVideos struct {
 	file    string // local-videos.json; "" keeps nothing
 	store   localStore
-	page    *page // 本地 in the dock
+	saved   func(localStore) // has the other windows take the store
+	page    *page            // 本地 in the dock
 	filter  localFilter
 	counted *slot // whose play was counted last: another plays before it counts again
 	picking bool  // the folder dialog is open
@@ -200,6 +202,11 @@ func (a *app) loadLocalVideos() {
 			}
 		}
 	}
+	l.saved = func(s localStore) {
+		for _, w := range a.allWindows() {
+			w.lv.store = s
+		}
+	}
 	l.covers = newImages(l.cover, a.post)
 	l.covers.slots = make(chan struct{}, 2) // the rest wait for a later frame, where they still show
 	l.covers.releasePixels = true
@@ -214,6 +221,9 @@ func (a *app) loadLocalVideos() {
 }
 
 func (l *localVideos) save() {
+	if l.saved != nil {
+		l.saved(l.store)
+	}
 	if l.file == "" {
 		return
 	}
@@ -349,7 +359,7 @@ func orderLocal(files []localFile, stats map[string]localStat, filter localFilte
 // counted watched, and again once another played or it looped.
 func (a *app) watchLocal(s *slot, at time.Duration, looped bool) {
 	l := &a.lv
-	if a.historyPaused() {
+	if a.incognitoFor(hub.Douyin) {
 		return
 	}
 	if looped && l.counted == s {
@@ -641,7 +651,7 @@ func localTab(c *ui.Context, key, label string, on bool) bool {
 		case b.Hovered():
 			color = pal.text
 		}
-		ui.Text(c, tl(label)).FontSize(15).FontWeight(onOff(on, 700, 500)).TextColor(color).SingleLine()
+		ui.Text(c, tl(label)).FontSize(15).FontWeight(boldWeight(onOff(on, 700, 500))).TextColor(color).SingleLine()
 		bar := ui.Box(c).Width(16).Height(3).Radius(2)
 		if on {
 			bar.Background(pal.accent)
@@ -777,7 +787,7 @@ func (a *app) localCard(c *ui.Context, p *page, i int, s *slot) ui.Element {
 				ui.Icon(c, iconPlay).Size(30, 30).TextColor(white).Opacity(onOff[float32](b.Hovered(), 0.95, 0.6))
 			})
 			ui.Text(c, tl(strings.ToUpper(strings.TrimPrefix(filepath.Ext(path), ".")))).Absolute().Top(8).Left(10).
-				FontSize(11).FontWeight(700).TextColor(ui.RGBA(255, 255, 255, 0.7)).TextShadow(0, 1, 2, ui.RGBA(0, 0, 0, 0.4))
+				FontSize(11).FontWeight(boldWeight(700)).TextColor(ui.RGBA(255, 255, 255, 0.7)).TextShadow(0, 1, 2, ui.RGBA(0, 0, 0, 0.4))
 			ui.Row(c).Absolute().Left(0).Right(0).Bottom(0).Padding(18, 10, 7, 10).Gap(6).AlignItems(ui.Center).
 				Gradient(ui.RGBA(0, 0, 0, 0), ui.RGBA(0, 0, 0, 0.55), 180).Children(func() {
 				ui.Text(c, tl(fmt.Sprintf("播放 %d 次", st.Plays))).FontSize(12).FontWeight(500).TextColor(white).Grow(1)
@@ -819,7 +829,7 @@ func (a *app) localCaption(c *ui.Context, s *slot, stageH, alpha float32, active
 	col.Children(func() {
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 			ui.Icon(c, iconFolder).Size(15, 15).TextColor(white)
-			ui.Text(c, tl(filepath.Base(filepath.Dir(path)))).FontSize(16).FontWeight(700).TextColor(white).TextShadow(0, 1, 2, shadow).SingleLine().Shrink(1).MinWidth(0)
+			ui.Text(c, tl(filepath.Base(filepath.Dir(path)))).FontSize(16).FontWeight(boldWeight(700)).TextColor(white).TextShadow(0, 1, 2, shadow).SingleLine().Shrink(1).MinWidth(0)
 			ui.Text(c, tl(fmt.Sprintf("· 播放 %d 次", st.Plays))).FontSize(12.5).TextColor(ui.RGBA(255, 255, 255, 0.6))
 		})
 		if len(st.Categories) > 0 {
@@ -893,7 +903,7 @@ func (a *app) localCategoryMenu(c *ui.Context, anchor ui.Element, s *slot) {
 			Border(1, vid.hairline).Shadow(0, 8, 24, -4, ui.RGBA(0, 0, 0, 0.35)).
 			Role(ui.RoleDialog).Label(tl("设置分类"))
 		ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
-			ui.Text(c, tl("放进分类")).Grow(1).FontSize(14).FontWeight(600).TextColor(vid.text)
+			ui.Text(c, tl("放进分类")).Grow(1).FontSize(14).FontWeight(boldWeight(600)).TextColor(vid.text)
 			if menuItem(c, iconSettings, "管理").Clicked() {
 				l.catOpen, l.manageOpen = false, true
 			}
@@ -905,7 +915,7 @@ func (a *app) localCategoryMenu(c *ui.Context, anchor ui.Element, s *slot) {
 			checked := slices.Contains(in, name)
 			row := ui.CheckboxBase(c.Key("local-cat:"+name), &checked).Label(tl(name)).Height(34).PaddingX(8).Gap(8).Radius(7).AlignItems(ui.Center)
 			row.Background(onOff(row.Hovered() || row.FocusVisible(), vid.press, vid.raised)).Children(func() {
-				ui.Text(c, tl(onOff(i < 9, fmt.Sprint(i+1), ""))).FontSize(11.5).FontWeight(600).TextColor(vid.muted).Width(12)
+				ui.Text(c, tl(onOff(i < 9, fmt.Sprint(i+1), ""))).FontSize(11.5).FontWeight(boldWeight(600)).TextColor(vid.muted).Width(12)
 				ui.Text(c, tl(name)).FontSize(13).TextColor(vid.text).SingleLine().Grow(1).Shrink(1).MinWidth(0)
 				ink := onOff(checked, vid.accent, vid.muted)
 				ui.Box(c).Size(17, 17).Radius(4).Center().Border(1, ink).Background(onOff(checked, ink, ui.Transparent)).Children(func() {
@@ -945,7 +955,7 @@ func (a *app) localDialogs(c *ui.Context) {
 		ui.DialogBase(c.Key("local-trash"), &open, func(back, panel ui.Element) {
 			back.Background(ui.RGBA(0, 0, 0, 0.5))
 			panel.Width(min(440, w-32)).Radius(16).Padding(20).Gap(10).Background(pal.popover).Label(tl(title))
-			ui.Text(c, tl(title)).FontSize(17).FontWeight(700).TextColor(pal.strong)
+			ui.Text(c, tl(title)).FontSize(17).FontWeight(boldWeight(700)).TextColor(pal.strong)
 			ui.Text(c, tl(filepath.Base(localVideoPath(s.v)))).FontSize(13.5).TextColor(pal.text).MaxLines(3)
 			ui.Text(c, tl(onOff(runtime.GOOS == "darwin", "可以在废纸篓里恢复。再按一次删除快捷键也会移入。", "可以在回收站里恢复。再按一次删除快捷键也会移入。"))).FontSize(12.5).TextColor(pal.muted)
 			ui.Row(c).Gap(8).Justify(ui.End).Margin(8, 0, 0, 0).Children(func() {
@@ -981,7 +991,7 @@ func (a *app) localDialogs(c *ui.Context) {
 		back.Background(ui.RGBA(0, 0, 0, 0.5))
 		panel.Width(min(480, w-32)).MaxHeight(h - 32).Radius(16).Padding(20).Gap(10).Background(pal.popover).Label(tl("管理分类"))
 		ui.Row(c).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, tl("管理分类")).FontSize(17).FontWeight(700).TextColor(pal.strong).Grow(1)
+			ui.Text(c, tl("管理分类")).FontSize(17).FontWeight(boldWeight(700)).TextColor(pal.strong).Grow(1)
 			if iconButton(c.Key("local-manage-close"), iconClose, 16, pal.muted, "关闭").Clicked() {
 				l.manageOpen = false
 			}

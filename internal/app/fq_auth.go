@@ -12,6 +12,7 @@ import (
 	"maps"
 	"net/url"
 	"os"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -1900,7 +1901,8 @@ func (a *app) fqExportShelfAction() {
 	}()
 }
 
-func (a *app) fqImportTXT() {
+// fqImportLocalBooks picks TXT and EPUB novels and copies them onto the shelf.
+func (a *app) fqImportLocalBooks() {
 	f := a.ensureFQ()
 	if f.svc == nil || f.authUI.shelfBusy {
 		return
@@ -1908,27 +1910,27 @@ func (a *app) fqImportTXT() {
 	f.authUI.shelfBusy = true
 	win, open, svc := a.win, fqOpenDialogFn, f.svc
 	go func() {
-		paths, err := open(mygo.OpenDialogOptions{Parent: win, Title: tl("导入 TXT"), Filters: []mygo.FileFilter{{Name: "TXT", Extensions: []string{"txt"}}}})
-		if err == nil && len(paths) > 0 {
-			var data []byte
-			data, err = fqReadFileBounded(paths[0], 64<<20)
-			if err == nil {
-				_, err = svc.ImportTXT(paths[0], data)
+		paths, err := open(mygo.OpenDialogOptions{Parent: win, Title: tl("导入本地书"), Multiple: true, Filters: []mygo.FileFilter{{Name: tl("TXT 与 EPUB"), Extensions: []string{"txt", "epub"}}}})
+		done := 0
+		for _, path := range paths {
+			if _, ierr := svc.ImportLocalBook(path, path); ierr != nil {
+				err = fmt.Errorf("%s：%w", filepath.Base(path), ierr)
+				continue
 			}
+			done++
 		}
 		a.post(func() {
 			if a.fq != f {
 				return
 			}
 			f.authUI.shelfBusy = false
-			if err != nil {
-				a.toast = "导入书架失败：" + err.Error()
-				return
-			}
-			if len(paths) > 0 {
+			if done > 0 {
 				f.reloadLocal()
 				f.selectShelfGroup("")
-				a.toast = "已加入书架"
+				a.toast = onOff(done == 1, "已加入书架", fmt.Sprintf("已导入 %d 本书", done))
+			}
+			if err != nil {
+				a.toast = "导入书架失败：" + err.Error()
 			}
 		})
 	}()
@@ -2009,7 +2011,7 @@ func fqModalBanner(c *ui.Context, col ui.Color, msg, detail string) {
 func fqModalTextField(c *ui.Context, key string, value *string, h *ui.Handle, label, placeholder string, secret bool) {
 	focused := c.Focused(*h)
 	ui.Column(c.Key(key + "-field")).FillWidth().Gap(5).Children(func() {
-		ui.Text(c, tl(label)).FontSize(12).FontWeight(600).TextColor(pal.text)
+		ui.Text(c, tl(label)).FontSize(12).FontWeight(boldWeight(600)).TextColor(pal.text)
 		ui.Row(c.Key(key+"-box")).FillWidth().Height(36).PaddingX(11).Radius(9).AlignItems(ui.Center).
 			Background(onOff(focused, pal.searchFocus, pal.searchTint)).
 			Border(1, onOff(focused, pal.focusBorder, pal.searchBorder)).Children(func() {
@@ -2034,7 +2036,7 @@ func fqPrimaryBtn(c *ui.Context, key, label string, disabled bool) bool {
 		b.Background(pal.accent)
 	}
 	b.Children(func() {
-		ui.Text(c, tl(label)).FontSize(12.5).FontWeight(600).TextColor(white).SingleLine()
+		ui.Text(c, tl(label)).FontSize(12.5).FontWeight(boldWeight(600)).TextColor(white).SingleLine()
 	})
 	return !disabled && b.Clicked()
 }
@@ -2068,7 +2070,7 @@ func (a *app) fqAuthDialog(c *ui.Context) {
 				if fanqieLogo != nil {
 					ui.Image(c, fanqieLogo).Size(22, 22).Radius(6).Fit(ui.Cover)
 				}
-				ui.Text(c, tl("番茄小说网页账号")).FontSize(15.5).FontWeight(700).TextColor(pal.strong).SingleLine()
+				ui.Text(c, tl("番茄小说网页账号")).FontSize(15.5).FontWeight(boldWeight(700)).TextColor(pal.strong).SingleLine()
 			})
 			if iconButton(c.Key("fq-auth-close"), iconClose, 16, pal.muted, "关闭").Clicked() {
 				a.fqCloseAuthDialog()
@@ -2095,14 +2097,14 @@ func (a *app) fqAuthDialog(c *ui.Context) {
 					ui.Column(c).Gap(3).Grow(1).Shrink(1).MinWidth(0).Children(func() {
 						ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 							if strings.TrimSpace(st.Nickname) != "" {
-								rawText(c, st.Nickname).FontSize(14).FontWeight(700).TextColor(pal.strong).SingleLine()
+								rawText(c, st.Nickname).FontSize(14).FontWeight(boldWeight(700)).TextColor(pal.strong).SingleLine()
 							} else {
-								ui.Text(c, tl("已保存网页凭证")).FontSize(14).FontWeight(700).TextColor(pal.strong).SingleLine()
+								ui.Text(c, tl("已保存网页凭证")).FontSize(14).FontWeight(boldWeight(700)).TextColor(pal.strong).SingleLine()
 							}
 							if st.IsVIP {
 								ui.Row(c).Height(19).PaddingX(6).Radius(5).AlignItems(ui.Center).
 									Background(fqWarnColor.Alpha(0.18)).Children(func() {
-									ui.Text(c, "SVIP").FontSize(10.5).FontWeight(700).TextColor(fqWarnColor).SingleLine()
+									ui.Text(c, "SVIP").FontSize(10.5).FontWeight(boldWeight(700)).TextColor(fqWarnColor).SingleLine()
 								})
 							} else if st.Authenticated {
 								ui.Row(c).Height(19).PaddingX(6).Radius(5).AlignItems(ui.Center).
@@ -2172,7 +2174,7 @@ func (a *app) fqAuthDialog(c *ui.Context) {
 						btn.Background(pal.press)
 					}
 					btn.Children(func() {
-						ui.Text(c, tl(label)).FontSize(12.5).FontWeight(onOff(active, 600, 500)).
+						ui.Text(c, tl(label)).FontSize(12.5).FontWeight(boldWeight(onOff(active, 600, 500))).
 							TextColor(onOff(active, pal.accent, pal.muted)).SingleLine()
 					})
 					if btn.Clicked() {
@@ -2228,7 +2230,7 @@ func (a *app) fqAuthWebBody(c *ui.Context, au *fqAuthUIState) {
 
 func (a *app) fqAuthCookieBody(c *ui.Context, au *fqAuthUIState) {
 	ui.Column(c.Key("fq-cookie-form")).FillWidth().Gap(8).Children(func() {
-		ui.Text(c, tl("浏览器 Cookie")).FontSize(12).FontWeight(600).TextColor(pal.text)
+		ui.Text(c, tl("浏览器 Cookie")).FontSize(12).FontWeight(boldWeight(600)).TextColor(pal.text)
 		focused := c.Focused(au.cookieBox)
 		ui.Row(c.Key("fq-cookie-box")).FillWidth().MinHeight(82).Padding(9, 11).Radius(10).
 			Background(onOff(focused, pal.searchFocus, pal.searchTint)).
@@ -2274,7 +2276,7 @@ func (a *app) fqSourcesDialog(c *ui.Context) {
 			ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Shrink(0).Children(func() {
 				ui.Row(c).Gap(8).AlignItems(ui.Center).Grow(1).Shrink(1).MinWidth(0).Children(func() {
 					ui.Icon(c, iconLayers).Size(17, 17).TextColor(pal.accent)
-					ui.Text(c, tl("书源与外部解析")).FontSize(16).FontWeight(700).TextColor(pal.strong).SingleLine()
+					ui.Text(c, tl("书源与外部解析")).FontSize(16).FontWeight(boldWeight(700)).TextColor(pal.strong).SingleLine()
 				})
 				if iconButton(c.Key("fq-sources-close"), iconClose, 16, pal.muted, "关闭").Clicked() {
 					a.fqCloseSourcesDialog()
@@ -2297,12 +2299,12 @@ func (a *app) fqSourcesDialog(c *ui.Context) {
 						btn.Background(pal.press)
 					}
 					btn.Children(func() {
-						ui.Text(c, tl(label)).FontSize(12.5).FontWeight(onOff(active, 600, 500)).
+						ui.Text(c, tl(label)).FontSize(12.5).FontWeight(boldWeight(onOff(active, 600, 500))).
 							TextColor(onOff(active, pal.accent, pal.muted)).SingleLine()
 						if badge != "" {
 							ui.Row(c).Height(18).PaddingX(5).Radius(9).AlignItems(ui.Center).
 								Background(onOff(active, pal.accent.Alpha(0.14), pal.pillBg)).Children(func() {
-								rawText(c, badge).FontSize(10.5).FontWeight(600).TextColor(onOff(active, pal.accent, pal.muted)).SingleLine()
+								rawText(c, badge).FontSize(10.5).FontWeight(boldWeight(600)).TextColor(onOff(active, pal.accent, pal.muted)).SingleLine()
 							})
 						}
 					})
@@ -2353,9 +2355,9 @@ func (a *app) fqSidecarTabBody(c *ui.Context, f *fqApp, au *fqAuthUIState) {
 	// Masked bearer token field + 清除令牌 button if saved in Keychain
 	ui.Column(c.Key("fq-sidecar-token-field")).FillWidth().Gap(5).Children(func() {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-			ui.Text(c, tl("访问令牌（仅存系统钥匙串）")).FontSize(12).FontWeight(600).TextColor(pal.text).Grow(1)
+			ui.Text(c, tl("访问令牌（仅存系统钥匙串）")).FontSize(12).FontWeight(boldWeight(600)).TextColor(pal.text).Grow(1)
 			if au.sidecarHasToken {
-				ui.Text(c, tl("已保存")).FontSize(11).FontWeight(600).TextColor(fqOKColor)
+				ui.Text(c, tl("已保存")).FontSize(11).FontWeight(boldWeight(600)).TextColor(fqOKColor)
 			}
 		})
 		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
@@ -2569,7 +2571,7 @@ func (a *app) fqCustomSourcesTabBody(c *ui.Context, f *fqApp, au *fqAuthUIState)
 		ui.Column(c.Key("fq-src-empty")).FillWidth().Padding(28, 16).Gap(6).Radius(12).Center().
 			Background(pal.hover).Border(1, pal.hairline).Children(func() {
 			ui.Icon(c, iconLayers).Size(24, 24).TextColor(pal.faint)
-			ui.Text(c, tl("还没有自定义书源")).FontSize(13.5).FontWeight(600).TextColor(pal.text)
+			ui.Text(c, tl("还没有自定义书源")).FontSize(13.5).FontWeight(boldWeight(600)).TextColor(pal.text)
 			ui.Text(c, tl("点击上方按钮从文件、链接或剪贴板导入 JSON 书源规则")).FontSize(12).TextColor(pal.muted)
 		})
 		return
@@ -2582,12 +2584,12 @@ func (a *app) fqCustomSourcesTabBody(c *ui.Context, f *fqApp, au *fqAuthUIState)
 				AlignItems(ui.Center).Background(pal.hover).Border(1, pal.hairline).Children(func() {
 				ui.Column(c).Gap(3).Grow(1).Shrink(1).MinWidth(0).Children(func() {
 					ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-						rawText(c, fqFirstNonEmpty(src.Name, src.ID)).FontSize(13).FontWeight(600).
+						rawText(c, fqFirstNonEmpty(src.Name, src.ID)).FontSize(13).FontWeight(boldWeight(600)).
 							TextColor(onOff(src.Enabled, pal.strong, pal.muted)).SingleLine()
 						if src.AllowLocal {
 							ui.Row(c).Height(18).PaddingX(5).Radius(4).AlignItems(ui.Center).
 								Background(fqWarnColor.Alpha(0.16)).Children(func() {
-								ui.Text(c, tl("允许本地")).FontSize(10).FontWeight(600).TextColor(fqWarnColor).SingleLine()
+								ui.Text(c, tl("允许本地")).FontSize(10).FontWeight(boldWeight(600)).TextColor(fqWarnColor).SingleLine()
 							})
 						}
 					})

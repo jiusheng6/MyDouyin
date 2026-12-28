@@ -17,6 +17,7 @@ import (
 )
 
 func TestWebDouyinPastedLoginReachesBothDouyinHosts(t *testing.T) {
+	t.Parallel()
 	e := &env{profileDir: t.TempDir()}
 	tr := &http.Transport{}
 	tr.RegisterProtocol("https", roundTripFunc(func(r *http.Request) (*http.Response, error) {
@@ -70,6 +71,7 @@ func (d *desktopLogin) WebEval(_ context.Context, _, op, _, _ string) (WebResult
 }
 
 func TestPairedDouyinUsesTheWebViewThatLoggedIn(t *testing.T) {
+	t.Parallel()
 	desktop := &desktopLogin{session: "other"}
 	e := &env{profileDir: t.TempDir(), bridge: &bridge{}, offload: desktop, paired: func() bool { return true }}
 	w := e.Web("douyin")

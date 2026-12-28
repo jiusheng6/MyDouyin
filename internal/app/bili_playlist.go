@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math/rand/v2"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -60,6 +61,7 @@ type biliPlaylist struct {
 	order biliPlayOrder
 	queue []int // indices into items in current playback order
 	pos   int   // active position in queue
+	gone  bool  // the video playing was removed from the list: pos is the one after it (#1530)
 
 	list ui.ListState
 	seed uint64
@@ -150,7 +152,7 @@ func (pl *biliPlaylist) rebuildQueue(keepItemIdx int) {
 }
 
 func (pl *biliPlaylist) currentItemIndex() int {
-	if pl == nil || pl.pos < 0 || pl.pos >= len(pl.queue) {
+	if pl == nil || pl.gone || pl.pos < 0 || pl.pos >= len(pl.queue) {
 		return -1
 	}
 	return pl.queue[pl.pos]
@@ -180,14 +182,42 @@ func (pl *biliPlaylist) hasPrev() bool {
 }
 
 func (pl *biliPlaylist) hasNext() bool {
-	return pl != nil && pl.pos+1 < len(pl.queue)
+	return pl != nil && pl.nextPos() < len(pl.queue)
+}
+
+// nextPos is the position in queue after the video playing.
+func (pl *biliPlaylist) nextPos() int {
+	return pl.pos + onOff(pl.gone, 0, 1)
+}
+
+// remove takes a video off the list. The one playing plays on without a place
+// in it, 上一条 and 下一条 still those either side of where it was.
+func (pl *biliPlaylist) remove(bvid string) {
+	item := slices.IndexFunc(pl.items, func(v bili.Video) bool { return v.BVID == bvid })
+	if item < 0 {
+		return
+	}
+	at := slices.Index(pl.queue, item)
+	pl.items = slices.Delete(pl.items, item, item+1)
+	pl.queue = slices.Delete(pl.queue, at, at+1)
+	for i, idx := range pl.queue {
+		if idx > item {
+			pl.queue[i]--
+		}
+	}
+	switch {
+	case at < pl.pos:
+		pl.pos--
+	case at == pl.pos:
+		pl.gone = true
+	}
 }
 
 func (pl *biliPlaylist) jump(qIdx int) (bili.Video, bool) {
 	if pl == nil || qIdx < 0 || qIdx >= len(pl.queue) {
 		return bili.Video{}, false
 	}
-	pl.pos = qIdx
+	pl.pos, pl.gone = qIdx, false
 	return pl.current()
 }
 
@@ -195,7 +225,10 @@ func (pl *biliPlaylist) setOrder(order biliPlayOrder) bool {
 	if pl == nil || pl.order == order {
 		return false
 	}
-	cur := pl.currentItemIndex()
+	cur := -1
+	if pl.pos < len(pl.queue) {
+		cur = pl.queue[pl.pos] // the one playing, or the next if that is gone
+	}
 	pl.order = order
 	if order == biliPlayOrderShuffle {
 		pl.seed++
@@ -272,9 +305,9 @@ func (pl *biliPlaylist) progressText() string {
 		return "0 / 0"
 	}
 	if pl.hasMore {
-		return fmt.Sprintf("%d / %d+", pl.pos+1, len(pl.queue))
+		return fmt.Sprintf("%d / %d+", pl.nextPos(), len(pl.queue))
 	}
-	return fmt.Sprintf("%d / %d", pl.pos+1, len(pl.queue))
+	return fmt.Sprintf("%d / %d", pl.nextPos(), len(pl.queue))
 }
 
 func (a *app) biliOpenWatchLaterPlaylist(items []bili.Video, startIdx int, order biliPlayOrder) {
@@ -363,6 +396,9 @@ func (a *app) biliStepPlaylistFor(bp *biliPlayer, delta int) bool {
 	}
 	pl := bp.playlist
 	nextPos := pl.pos + delta
+	if delta > 0 {
+		nextPos = pl.nextPos() + delta - 1
+	}
 	if nextPos < 0 || nextPos >= len(pl.queue) {
 		return false
 	}
@@ -418,12 +454,8 @@ func (a *app) biliLoadPlaylistMore(pl *biliPlaylist) {
 	}()
 }
 
-// biliPlaylistActionBar renders the "播放全部 / 倒序播放 / 随机播放" bar at the
-// top of MyBili Watch Later and favorite folder views (#397).
-func (a *app) biliPlaylistActionBar(c *ui.Context, key string, inset float32, total int, onPlay func(order biliPlayOrder)) {
-	a.biliPlaylistActionBarWithExtra(c, key, inset, total, onPlay, nil)
-}
-
+// biliPlaylistActionBarWithExtra renders the "播放全部 / 倒序播放 / 随机播放"
+// bar at the top of MyBili Watch Later and favorite folder views (#397).
 func (a *app) biliPlaylistActionBarWithExtra(c *ui.Context, key string, inset float32, total int, onPlay func(order biliPlayOrder), extra func()) {
 	ui.Row(c.Key("bili-pl-bar:"+key)).Padding(8, inset+barGutter, 4, inset).Gap(8).AlignItems(ui.Center).Children(func() {
 		playAll := ui.ButtonBase(c.Key("bili-pl-all:" + key)).Row().Height(32).PaddingX(14).Gap(6).Radius(16).
@@ -431,7 +463,7 @@ func (a *app) biliPlaylistActionBarWithExtra(c *ui.Context, key string, inset fl
 		playAll.Background(onOff(playAll.Hovered(), pal.accent.Alpha(0.9), pal.accent))
 		playAll.Children(func() {
 			ui.Icon(c, iconPlay).Size(12, 12).TextColor(white)
-			ui.Text(c, tl("播放全部")).FontSize(13).FontWeight(600).TextColor(white).SingleLine()
+			ui.Text(c, tl("播放全部")).FontSize(13).FontWeight(boldWeight(600)).TextColor(white).SingleLine()
 		})
 		if playAll.Clicked() {
 			onPlay(biliPlayOrderSeq)
@@ -468,6 +500,24 @@ func (a *app) biliPlaylistActionBarWithExtra(c *ui.Context, key string, inset fl
 	})
 }
 
+// biliPlaylistRemoveButton is 删除 on a video of 稍后再看's 播放列表 (#1530).
+func (a *app) biliPlaylistRemoveButton(c *ui.Context, b *biliApp, bp *biliPlayer, v bili.Video) {
+	btn := ui.ButtonBase(c.Key("bili-pl-del")).Row().Height(24).PaddingX(7).Gap(4).Radius(6).Shrink(0).
+		AlignItems(ui.Center).FocusRing(false).Label(tl("从稍后再看移除")).Tooltip(tl("从稍后再看移除"))
+	busy := b.watchLaterBusy[v.AID]
+	col := onOff(btn.Hovered() && !busy, pal.accent, pal.muted)
+	btn.Background(onOff(btn.Hovered() && !busy, pal.pillHoverBg, ui.Transparent)).Children(func() {
+		ui.Icon(c, iconTrash).Size(13, 13).TextColor(col)
+		ui.Text(c, tl("删除")).FontSize(11.5).TextColor(col).SingleLine()
+	})
+	if busy {
+		btn.Opacity(0.5)
+	}
+	if btn.Clicked() {
+		a.biliRemoveWatchLater(bp, v)
+	}
+}
+
 // biliPlaylistDrawerBody renders the in-player playlist tab in MyBili's right
 // drawer with source header, order selector (顺序/倒序/随机), prev/next controls,
 // and virtualized video entries (#397).
@@ -479,9 +529,9 @@ func (a *app) biliPlaylistDrawerBody(c *ui.Context, b *biliApp, bp *biliPlayer) 
 
 	ui.Column(c.Key("bili-pl-drawer-head")).Padding(10, 14, 8, 14).Gap(8).Children(func() {
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, tl(pl.headerTitle())).FontSize(13).FontWeight(600).TextColor(pal.strong).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+			ui.Text(c, tl(pl.headerTitle())).FontSize(13).FontWeight(boldWeight(600)).TextColor(pal.strong).SingleLine().Grow(1).Shrink(1).MinWidth(0)
 			ui.Row(c).Height(20).PaddingX(7).Radius(10).AlignItems(ui.Center).Background(pal.pillBg).Children(func() {
-				ui.Text(c, tl(pl.progressText())).FontSize(11).FontWeight(600).TextColor(pal.muted).FontFeatures("tnum").SingleLine()
+				ui.Text(c, tl(pl.progressText())).FontSize(11).FontWeight(boldWeight(600)).TextColor(pal.muted).FontFeatures(digitFeatures(c)).SingleLine()
 			})
 		})
 
@@ -496,7 +546,7 @@ func (a *app) biliPlaylistDrawerBody(c *ui.Context, b *biliApp, bp *biliPlayer) 
 					btn.Background(onOff(btn.Hovered(), pal.pillHoverBg, pal.pillBg)).Border(1, pal.cardBorder)
 				}
 				btn.Children(func() {
-					ui.Text(c, tl(ord.label())).FontSize(11.5).FontWeight(onOff(active, 600, 500)).
+					ui.Text(c, tl(ord.label())).FontSize(11.5).FontWeight(boldWeight(onOff(active, 600, 500))).
 						TextColor(onOff(active, white, pal.text)).SingleLine()
 				})
 				if btn.Clicked() {
@@ -508,7 +558,7 @@ func (a *app) biliPlaylistDrawerBody(c *ui.Context, b *biliApp, bp *biliPlayer) 
 
 			ui.Spacer(c)
 
-			if pl.pos > 0 {
+			if pl.pos > 0 && !pl.gone {
 				loc := ui.ButtonBase(c.Key("bili-pl-locate")).Height(24).PaddingX(7).Radius(6).Center().FocusRing(false).Label(tl("定位当前视频"))
 				loc.Background(onOff(loc.Hovered(), pal.pillHoverBg, pal.pillBg)).Children(func() {
 					ui.Text(c, tl("定位")).FontSize(11).TextColor(pal.muted).SingleLine()
@@ -537,13 +587,16 @@ func (a *app) biliPlaylistDrawerBody(c *ui.Context, b *biliApp, bp *biliPlayer) 
 	ui.Box(c).FillWidth().Height(1).Background(pal.hairline)
 
 	nRows := len(pl.queue)
+	if cur, ok := pl.current(); ok { // by its BVID: a removal above moves its row, not what is in view
+		bp.locate(&pl.list, fmt.Sprintf("playlist:%d:%s", pl.order, cur.BVID), pl.pos)
+	}
 	pl.list.KeepOffset = true
 	pl.list.Key = func(row int) any {
 		if row == nRows {
 			return "bili-pl-foot"
 		}
 		v, _ := pl.entryAt(row)
-		return fmt.Sprintf("%d:%s", row, v.BVID)
+		return v.BVID
 	}
 	totalRows := nRows
 	if pl.hasMore || pl.loading {
@@ -565,8 +618,8 @@ func (a *app) biliPlaylistDrawerBody(c *ui.Context, b *biliApp, bp *biliPlayer) 
 		if !ok {
 			return
 		}
-		active := row == pl.pos
-		if a.biliSideRow(c, b, bp, fmt.Sprintf("bpl:%d:%s", row, v.BVID), biliFirstNonEmpty(v.Title, v.BVID), v.Cover, v.Duration, active, func() {
+		active := row == pl.pos && !pl.gone
+		note := func() {
 			if active {
 				ui.Text(c, tl("正在播放")).FontSize(12).TextColor(pal.accent).SingleLine()
 			} else if v.Owner.Name != "" {
@@ -574,6 +627,16 @@ func (a *app) biliPlaylistDrawerBody(c *ui.Context, b *biliApp, bp *biliPlayer) 
 			} else if v.Duration > 0 && v.Cover == "" {
 				ui.Text(c, tl(biliClock(v.Duration))).FontSize(11.5).TextColor(pal.faint).SingleLine()
 			}
+		}
+		if a.biliSideRow(c, b, bp, "bpl:"+v.BVID, biliFirstNonEmpty(v.Title, v.BVID), v.Cover, v.Duration, active, func() {
+			if pl.source != biliPlaylistWatchLater {
+				note()
+				return
+			}
+			ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
+				ui.Row(c).Grow(1).Shrink(1).MinWidth(0).Children(note)
+				a.biliPlaylistRemoveButton(c, b, bp, v)
+			})
 		}) && !active {
 			a.biliPlayPlaylistAtFor(bp, pl, row)
 		}

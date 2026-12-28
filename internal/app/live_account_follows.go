@@ -169,7 +169,7 @@ func (a *app) liveResyncAccounts() {
 // Keep the selected account's sync state visible instead of describing a
 // failed request as a filter with no matching subscriptions.
 func (a *app) liveYouTubeEmptyFollowsText(l *liveApp, keyword string) (title, sub string, ok bool) {
-	if a.liveAnonymous || l.platformFilter != livepkg.PlatformYouTube || keyword != "" || l.groupFilter != "" && l.groupFilter != "全部" {
+	if a.liveAnonymous || l.platformFilter != livepkg.PlatformYouTube || keyword != "" {
 		return "", "", false
 	}
 	if !a.livePlatformLoggedIn(l, livepkg.PlatformYouTube) {

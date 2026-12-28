@@ -37,7 +37,7 @@ func (a *app) ytProxySessionPath() string {
 }
 
 func (a *app) ytUsesProxySession() bool {
-	if a.overseas.ytConfirmed {
+	if a.hostApp().overseas.ytConfirmed {
 		return true
 	}
 	if path := a.ytProxySessionPath(); path != "" {
@@ -48,7 +48,7 @@ func (a *app) ytUsesProxySession() bool {
 }
 
 func (a *app) markYTProxySession() error {
-	a.overseas.ytConfirmed = true
+	a.hostApp().overseas.ytConfirmed = true
 	if path := a.ytProxySessionPath(); path != "" {
 		return writeFileAtomicSynced(path, []byte("overseas\n"), 0o600)
 	}
@@ -66,7 +66,7 @@ func (a *app) rememberYTWebSession(s *mygo.Session) error {
 }
 
 func (a *app) forgetYTWebSession() error {
-	a.overseas.ytConfirmed = false
+	a.hostApp().overseas.ytConfirmed = false
 	if path := a.ytProxySessionPath(); path != "" {
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
@@ -76,7 +76,7 @@ func (a *app) forgetYTWebSession() error {
 }
 
 func (a *app) changeWebProxy(u *url.URL) {
-	o := &a.overseas
+	o := &a.hostApp().overseas
 	a.ttWeb.layout, a.ttWeb.login, a.ttWeb.importOpen = false, false, false
 	a.ttWeb.title = ""
 	a.ttWeb.destroy()
@@ -177,7 +177,7 @@ func (o *overseasWeb) pageOptions() (mygo.PageOptions, error) {
 // Only an explicit visit to the website can seed a completely new proxy
 // browser. An existing profile is shown as-is for the user to confirm.
 func (a *app) ytLoginPageOptions() (mygo.PageOptions, error) {
-	opts, err := a.overseas.proxyOptions()
+	opts, err := a.hostApp().overseas.proxyOptions()
 	if err != nil || opts.Session == nil || a.ytUsesProxySession() {
 		return opts, err
 	}
@@ -208,10 +208,10 @@ func (a *app) ytCookieSession() (*mygo.Session, error) {
 		if !a.ytUsesProxySession() {
 			return
 		}
-		if err = a.overseas.openProxyStore(); err != nil {
+		if err = a.hostApp().overseas.openProxyStore(); err != nil {
 			return
 		}
-		s = a.overseas.session
+		s = a.hostApp().overseas.session
 	}
 	if a.win != nil {
 		a.call(selectSession)
@@ -234,7 +234,7 @@ func (o *overseasWeb) fallback(err error) {
 func (a *app) overseasCookieSession() (*mygo.Session, error) {
 	var opts mygo.PageOptions
 	var err error
-	selectSession := func() { opts, err = a.overseas.pageOptions() }
+	selectSession := func() { opts, err = a.hostApp().overseas.pageOptions() }
 	if a.win != nil {
 		a.call(selectSession)
 	} else {

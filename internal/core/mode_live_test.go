@@ -64,6 +64,8 @@ func (f *fakeLiveBili) LiveRoomInfo(_ context.Context, roomID int64) (bili.LiveR
 	return bili.LiveRoom{RoomID: roomID, Title: "B站直播间", UName: "B站主播", LiveStatus: 1}, nil
 }
 
+func (f *fakeLiveBili) LiveFaces(context.Context, []int64) (map[int64]string, error) { return nil, nil }
+
 func (f *fakeLiveBili) LiveRoomStatusesBatch(_ context.Context, ids []int64) (map[int64]bili.LiveRoomBaseInfo, error) {
 	out := map[int64]bili.LiveRoomBaseInfo{}
 	for _, id := range ids {

@@ -20,7 +20,7 @@ func pandaReplayBadge(c *ui.Context, title string, recorded bool) {
 
 func pandaReplayPill(c *ui.Context, recorded bool) {
 	ui.Box(c).Height(18).PaddingX(5).Radius(5).Center().Background(ui.Hex("#573610")).Shrink(0).Children(func() {
-		ui.Text(c, tl(onOff(recorded, "录播", "疑似录播"))).FontSize(10.5).FontWeight(600).TextColor(ui.Hex("#ffdd9e")).SingleLine()
+		ui.Text(c, tl(onOff(recorded, "录播", "疑似录播"))).FontSize(10.5).FontWeight(boldWeight(600)).TextColor(ui.Hex("#ffdd9e")).SingleLine()
 	})
 }
 
@@ -51,7 +51,7 @@ func pandaRoomBadge(c *ui.Context, kind livepkg.PandaRoomType, pw, overlay bool)
 	}
 	ui.Row(c).AlignItems(ui.Center).Gap(3).Height(18).PaddingX(5).Radius(5).Background(bg).Shrink(0).Children(func() {
 		ui.Icon(c, icon).Size(12, 12).TextColor(fg)
-		ui.Text(c, tl(text)).FontSize(10.5).FontWeight(600).TextColor(fg).SingleLine()
+		ui.Text(c, tl(text)).FontSize(10.5).FontWeight(boldWeight(600)).TextColor(fg).SingleLine()
 	})
 }
 
@@ -68,7 +68,7 @@ func (a *app) livePandaGate(l *liveApp, kind livepkg.PandaRoomType, pw bool) boo
 // follows a subscription, account change or remote-server switch.
 func (a *app) livePandaPasswordForm(c *ui.Context, l *liveApp, cell *liveCell, key string) {
 	ui.Column(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Center().Gap(10).Padding(12).Children(func() {
-		ui.Text(c, tl("PandaLive 密码房")).FontSize(15).FontWeight(650).TextColor(white)
+		ui.Text(c, tl("PandaLive 密码房")).FontSize(15).FontWeight(boldWeight(650)).TextColor(white)
 		ui.Text(c, tl(cell.errMsg)).FontSize(12).TextColor(ui.RGBA(255, 255, 255, 0.82)).TextAlign(ui.Center).MaxLines(2)
 		in := ui.TextInput(c.Key(key+"-room-key"), &cell.pandaDraft).Bind(&cell.pandaKeyBox).Password().Label(tl("房间密码")).Placeholder(tl("房间密码")).Width(224).Height(34)
 		ui.Text(c, tl(onOff(l.pandaRemote.enabled, "通过已配置的远程服务器验证", "仅用于本次观看"))).FontSize(11).TextColor(ui.RGBA(255, 255, 255, 0.72))

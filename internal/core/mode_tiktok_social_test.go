@@ -70,6 +70,7 @@ func TestTikTokSocialHTTP(t *testing.T) {
 	fake := &socialTTAPI{}
 	m.testAPI = fake
 	c := &Core{env: e, modes: map[Mode]*lazyMode{ModeTikTok: {mode: ModeTikTok, a: m}}}
+	c.sync = newWebDAVSync(c)
 	handler := c.routes()
 	const secret = "fixture-session-only"
 	call := func(method, path, body string, status int, want string) {

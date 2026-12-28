@@ -292,6 +292,26 @@ final class DouyinFeedLayoutAndSwitcher1269Tests: XCTestCase {
         XCTAssertTrue(nav.topViewController is CreatorProfileViewController, "right-side left swipe must push creator profile")
     }
 
+    /// 大家都在搜 over the comments closes them and searches its word on 抖音 (#1683).
+    func testTheSuggestedWordOverTheCommentsIsSearched() throws {
+        let (shell, _, _) = makeCompactShell(mode: .douyin)
+        let browseVC = try XCTUnwrap(shell.activeNavigationController.topViewController as? BrowseViewController)
+        let feed = try XCTUnwrap(browseVC.children.compactMap { $0 as? ShortFeedViewController }.first)
+        let comment = try XCTUnwrap(feed.view.shown(UIButton.self).first { button in
+            button.allTargets.contains { button.actions(forTarget: $0, forControlEvent: .touchUpInside)?.contains("didTapComment") == true }
+        })
+        comment.sendActions(for: .touchUpInside)
+        settle(shell)
+        let sheet = try XCTUnwrap(feed.presentedViewController as? CommentsSheetController)
+        try XCTUnwrap(sheet.view.shown(UIButton.self).first {
+            $0.attributedTitle(for: .normal)?.string.hasPrefix("大家都在搜：贵阳漂流攻略") == true
+        }).sendActions(for: .touchUpInside)
+        settle(shell)
+        XCTAssertNil(shell.presentedViewController)
+        let search = try XCTUnwrap(shell.activeNavigationController.topViewController as? SearchViewController)
+        XCTAssertEqual(search.view.shown(UITextField.self).first?.text, "贵阳漂流攻略")
+    }
+
     func testHorizontalSwipeZoneClassifierCoversAllRegions() {
         let width: CGFloat = 393
         XCTAssertEqual(

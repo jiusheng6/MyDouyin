@@ -32,7 +32,7 @@ func TestMyLivePandaLiveGallery(t *testing.T) {
 		l.img.m[cover] = &picture{bmp: ui.NewBitmap(img)}
 		l.img.m[avatar] = &picture{bmp: platPandaLiveLogo}
 		if i == 1 {
-			l.img.m[avatar] = &picture{failed: true, failedURL: avatar}
+			l.img.m[avatar] = &picture{failed: true, url: avatar}
 		}
 		l.discoverResults = append(l.discoverResults, livepkg.SearchRoom{
 			Platform: livepkg.PlatformPandaLive, RoomID: id, Anchor: fmt.Sprintf("Stage %d", i+1),

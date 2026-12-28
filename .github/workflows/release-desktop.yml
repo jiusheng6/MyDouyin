@@ -1,25 +1,22 @@
 name: Desktop release
 
+# 只在确定发版后运行：推送正式 vX.Y.Z 标签，或手动运行并填写要发布的标签（WHIR-60）。
 on:
   push:
     tags: ['v[0-9]+.[0-9]+.[0-9]+']
-    # A change to this workflow on main only checks signing readiness.
-    branches: [main]
-    paths: [.github/workflows/release-desktop.yml]
   workflow_dispatch:
     inputs:
-      publish:
-        description: Publish the version in mygo.json from main (off only checks the secret)
-        type: boolean
-        required: true
-        default: false
+      tag:
+        description: Release tag to publish, vX.Y.Z as in mygo.json on main (empty only checks the signing secret)
+        type: string
+        default: ''
 
 permissions:
   contents: read
 
 jobs:
   readiness:
-    if: github.repository == 'jiusheng6/MyDouyin' && github.ref == 'refs/heads/main' && !inputs.publish
+    if: github.repository == 'jiusheng6/MyDouyin' && github.event_name == 'workflow_dispatch' && inputs.tag == ''
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
@@ -36,7 +33,7 @@ jobs:
     if: >-
       github.repository == 'jiusheng6/MyDouyin' &&
       ((github.event_name == 'push' && github.ref_type == 'tag') ||
-       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish))
+       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.tag != ''))
     concurrency:
       group: puffin-desktop-release
       cancel-in-progress: false
@@ -57,12 +54,13 @@ jobs:
         id: plan
         env:
           GH_TOKEN: ${{ github.token }}
+          CONFIRMED_TAG: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag }}
         run: |
           set -euo pipefail
           tag="v$(python3 -c 'import json; print(json.load(open("mygo.json"))["version"])')"
           [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'Invalid desktop version' >&2; exit 1; }
-          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "$tag" ]]; then
-            echo 'Tag differs from mygo.json' >&2
+          if [[ "$CONFIRMED_TAG" != "$tag" ]]; then
+            echo "Confirmed tag '$CONFIRMED_TAG' differs from mygo.json ($tag)" >&2
             exit 1
           fi
           [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]] || { echo 'Expected the tip of main' >&2; exit 1; }

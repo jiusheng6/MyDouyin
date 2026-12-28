@@ -43,17 +43,22 @@ func (a *app) canRestoreModeStage() bool {
 	}
 }
 
+// playerStage is how large the user has the main window's player now.
+func (a *app) playerStage() modeMemory {
+	switch {
+	case a.videoFull():
+		return modeMemory{stage: modeStageFullScreen, theaterPrev: a.theaterPrev}
+	case a.theater && !a.autoTheater:
+		return modeMemory{stage: modeStageTheater}
+	}
+	return modeMemory{}
+}
+
 func (a *app) rememberModeStage() {
 	if a.split.on {
 		return
 	}
-	var m modeMemory
-	switch {
-	case a.fullScreen():
-		m.stage, m.theaterPrev = modeStageFullScreen, a.theaterPrev
-	case a.theater && !a.autoTheater:
-		m.stage = modeStageTheater
-	}
+	m := a.playerStage()
 	if m.stage == modeStageNormal || !a.canRestoreModeStage() {
 		delete(a.modeMemory, a.mode)
 		return
@@ -85,9 +90,7 @@ func (a *app) resumeMainMode(next appMode, returning bool) {
 
 func (a *app) applyModeStage(m modeMemory) {
 	// Avoid an OS exit/enter animation between two fullscreen players.
-	if full := m.stage == modeStageFullScreen; full != a.fullScreen() {
-		a.setFullScreen(full)
-	}
+	a.takeScreen(m.stage == modeStageFullScreen)
 	a.theater = m.stage != modeStageNormal
 	a.theaterPrev, a.autoTheater = m.theaterPrev, false
 }

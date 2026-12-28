@@ -71,12 +71,12 @@ func (a *app) pandaAvatarLink(c *ui.Context, l *liveApp, key, id, avatar, cover 
 
 func (a *app) pandaNameLink(c *ui.Context, l *liveApp, key, id, name string, enabled bool, ink ui.Color) {
 	if !enabled {
-		rawText(c, name).FontSize(13).FontWeight(650).TextColor(ink).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+		rawText(c, name).FontSize(13).FontWeight(boldWeight(650)).TextColor(ink).SingleLine().Grow(1).Shrink(1).MinWidth(0)
 		return
 	}
 	b := ui.ButtonBase(c.Key(key + "-profile-name")).Row().AlignItems(ui.Center).Justify(ui.Start).Grow(1).MinWidth(0).Shrink(1).Label(tl("查看主播资料")).Tooltip(tl("查看主播资料"))
 	b.Children(func() {
-		rawText(c, name).FontSize(13).FontWeight(650).TextColor(onOff(b.Hovered(), pal.accent, ink)).SingleLine().Shrink(1).MinWidth(0)
+		rawText(c, name).FontSize(13).FontWeight(boldWeight(650)).TextColor(onOff(b.Hovered(), pal.accent, ink)).SingleLine().Shrink(1).MinWidth(0)
 	})
 	if b.Clicked() {
 		a.openPandaProfile(l, id)
@@ -98,7 +98,7 @@ func (a *app) livePandaProfileDialog(c *ui.Context, l *liveApp) {
 		ui.Column(c).Padding(18).Gap(14).Children(func() {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 				pandaLogo(c, 18)
-				ui.Text(c, "PandaLive").TextColor(pal.muted).FontSize(12).FontWeight(600).Grow(1)
+				ui.Text(c, "PandaLive").TextColor(pal.muted).FontSize(12).FontWeight(boldWeight(600)).Grow(1)
 				if iconButton(c.Key("panda-profile-close"), iconClose, 15, pal.muted, "关闭").Clicked() {
 					open = false
 				}
@@ -117,7 +117,7 @@ func (a *app) livePandaProfileDialog(c *ui.Context, l *liveApp) {
 			ui.Row(c).AlignItems(ui.Center).Gap(12).Children(func() {
 				l.pandaAvatar(c, q.Avatar, "", 56)
 				ui.Column(c).Gap(4).Grow(1).MinWidth(0).Children(func() {
-					rawText(c, firstNonEmptyStr(q.Nick, p.id)).FontSize(18).FontWeight(700).SingleLine().TextColor(pal.strong)
+					rawText(c, firstNonEmptyStr(q.Nick, p.id)).FontSize(18).FontWeight(boldWeight(700)).SingleLine().TextColor(pal.strong)
 					rawText(c, "@"+p.id).FontSize(12).TextColor(pal.muted).SingleLine()
 				})
 				ch, _ := l.isChannelSubscribed(livepkg.PlatformPandaLive, p.id)
@@ -132,7 +132,7 @@ func (a *app) livePandaProfileDialog(c *ui.Context, l *liveApp) {
 					stat := func(n *int64, label string) {
 						if n != nil {
 							ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
-								rawText(c, strconv.FormatInt(*n, 10)).FontSize(15).FontWeight(650).TextColor(pal.strong)
+								rawText(c, strconv.FormatInt(*n, 10)).FontSize(15).FontWeight(boldWeight(650)).TextColor(pal.strong)
 								ui.Text(c, tl(label)).FontSize(12).TextColor(pal.muted)
 							})
 						}
@@ -142,7 +142,7 @@ func (a *app) livePandaProfileDialog(c *ui.Context, l *liveApp) {
 				})
 			}
 			if q.Headline != "" && q.Headline != q.Nick {
-				rawText(c, q.Headline).FontSize(13).FontWeight(600).TextColor(pal.strong).MaxLines(2)
+				rawText(c, q.Headline).FontSize(13).FontWeight(boldWeight(600)).TextColor(pal.strong).MaxLines(2)
 			}
 			if q.About != "" && q.About != q.Headline {
 				rawText(c, q.About).FontSize(13).TextColor(pal.muted).MaxLines(5).Tooltip(rawStr(q.About))
@@ -156,7 +156,7 @@ func (a *app) livePandaProfileDialog(c *ui.Context, l *liveApp) {
 				if q.Replay || q.Hint != "" {
 					pandaReplayBadge(c, q.Title, q.Replay)
 				} else {
-					ui.Text(c, tl("直播中")).FontSize(12).FontWeight(650).TextColor(liveRailInk())
+					ui.Text(c, tl("直播中")).FontSize(12).FontWeight(boldWeight(650)).TextColor(liveRailInk())
 				}
 				pandaRoomBadge(c, q.Kind, q.Password, false)
 				if q.Viewers > 0 {

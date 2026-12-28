@@ -108,7 +108,7 @@ func (a *app) ytCheckSavedWebSession(y *ytApp) {
 	y.webAuth.checking = true
 	y.webAuth.checkGen++
 	gen := y.webAuth.checkGen
-	upstream := a.overseas.upstream
+	upstream := a.hostApp().overseas.upstream
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
@@ -118,7 +118,7 @@ func (a *app) ytCheckSavedWebSession(y *ytApp) {
 				return
 			}
 			y.webAuth.checking = false
-			if y.logoutBusy || !y.webPlaybackEnabled() || upstream != a.overseas.upstream {
+			if y.logoutBusy || !y.webPlaybackEnabled() || upstream != a.hostApp().overseas.upstream {
 				return
 			}
 			switch {
@@ -152,12 +152,12 @@ func (a *app) ytWebAccountControls(c *ui.Context, y *ytApp) {
 		AlignItems(ui.Stretch).Background(pal.hover).Border(1, pal.hairline).Children(func() {
 		ui.Row(c).AlignItems(ui.Center).Gap(7).Children(func() {
 			ui.Icon(c, iconGlobe).Size(15, 15).TextColor(onOff(on, pal.accent, pal.muted))
-			ui.Text(c, tl("网页播放")).FontSize(14).FontWeight(600).TextColor(pal.strong).Grow(1)
+			ui.Text(c, tl("网页播放")).FontSize(14).FontWeight(boldWeight(600)).TextColor(pal.strong).Grow(1)
 			ui.Text(c, tl(onOff(on, "已启用", "未启用"))).FontSize(12).FontWeight(500).TextColor(onOff(on, pal.accent, pal.muted))
 		})
 		if on {
 			if name := ytFirstNonEmpty(y.webAuth.account.Handle, y.webAuth.account.Name, y.webAuth.account.ChannelID); name != "" {
-				ui.Text(c, rawStr(name)).FontSize(13).FontWeight(600).TextColor(pal.text).SingleLine()
+				ui.Text(c, rawStr(name)).FontSize(13).FontWeight(boldWeight(600)).TextColor(pal.text).SingleLine()
 			}
 		}
 		ui.Text(c, tl("使用在 YouTube 官网确认的账号播放。推荐、订阅和互动由账号同步管理。")).
@@ -241,7 +241,7 @@ func (a *app) ytLogoutWeb() {
 	y.webAuth.confirmLogout = false
 	y.prefetch.close()
 	disabled := a.ytDisableWebPlayback(y)
-	proxy := a.overseas.session
+	proxy := a.hostApp().overseas.session
 	forgot := a.forgetYTWebSession()
 	go func() {
 		var proxyErr error
@@ -525,7 +525,7 @@ func (a *app) ytVerifyDialog(c *ui.Context) {
 			Shadow(0, 10, 30, -6, pal.cardShadow).Label(tl("登录 YouTube 完成验证"))
 		ui.Row(c).Padding(12, 16).Gap(12).AlignItems(ui.Center).Children(func() {
 			ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(3).Children(func() {
-				ui.Text(c, tl("确认 YouTube 网页账号")).FontSize(14).FontWeight(600).TextColor(pal.strong)
+				ui.Text(c, tl("确认 YouTube 网页账号")).FontSize(14).FontWeight(boldWeight(600)).TextColor(pal.strong)
 				switch {
 				case flow.errMsg != "":
 					ui.Text(c, tl(flow.errMsg)).FontSize(12).TextColor(pal.accent).MaxLines(3)

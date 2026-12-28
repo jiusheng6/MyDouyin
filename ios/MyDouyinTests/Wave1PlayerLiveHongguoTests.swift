@@ -1,3 +1,4 @@
+import AVFoundation
 import XCTest
 @testable import MyDouyin
 
@@ -114,6 +115,43 @@ final class Wave1PlayerLiveHongguoTests: XCTestCase {
             let presentedNav = vc.presentedViewController as? UINavigationController
             XCTAssertTrue(presentedNav?.topViewController is DanmakuSubtitleSettingsViewController)
         }
+    }
+
+    /// #1711: 清屏 takes the progress bar too, where a tap on the picture leaves it faint; 隐藏进度条 takes it while playing.
+    func testCleanScreenHidesTheProgressBar() async throws {
+        let harness = try DouyinHarness()
+        let clip = try await DouyinHarness.clip()
+        defer { try? FileManager.default.removeItem(at: clip) }
+        MockURLProtocol.route("/api/v1/play", 200, Data(#"{"sessionId":"s","source":"hongguo","id":"s1","streamUrl":"\#(clip.absoluteString)","streamType":"progressive","danmaku":{},"actions":{}}"#.utf8))
+        let drama = harness.repository.card(CoreMediaCard(source: .hongguo, id: "s1", title: "追光", aspect: "3:4", durationSec: 90, totalEpisodes: 45))
+        let feed = ShortFeedViewController(items: [drama], kind: .dramaRecommend, embedded: true, store: harness.store, router: harness.router)
+        let window = harness.show(feed)
+        defer { window.isHidden = true }
+        func progress() -> CGFloat? { findView(id: "shortFeed.progress", in: feed.view)?.alpha }
+        await waitFor("the drama to play", in: window) {
+            feed.view.shown(UIView.self).contains { (($0.layer as? AVPlayerLayer)?.player?.rate ?? 0) > 0 }
+        }
+        XCTAssertEqual(progress(), 1)
+
+        feed.handleStageSingleTapForTesting()
+        XCTAssertEqual(try XCTUnwrap(progress()), 0.28, accuracy: 0.01)
+        feed.handleStageSingleTapForTesting()
+        try XCTUnwrap(findButton(id: "shortFeed.dramaClean", in: feed.view)).sendActions(for: .touchUpInside)
+        XCTAssertTrue(feed.isCleanScreen)
+        XCTAssertEqual(progress(), 0)
+        feed.handleStageSingleTapForTesting()
+        XCTAssertFalse(feed.isCleanScreen, "a tap leaves 清屏")
+        XCTAssertEqual(progress(), 1)
+
+        harness.store.settings.hidesHongguoProgress = true
+        XCTAssertEqual(progress(), 0)
+        let playPause = try XCTUnwrap(findButton(id: "shortFeed.dramaPlayPause", in: feed.view))
+        playPause.sendActions(for: .touchUpInside)
+        await waitFor("the bar, to seek with while paused", in: window) { progress() == 1 }
+        playPause.sendActions(for: .touchUpInside)
+        await waitFor("the bar gone again", in: window) { progress() == 0 }
+        let relaunched = AppStore(repository: MockMediaRepository.shared, defaults: try XCTUnwrap(UserDefaults(suiteName: "DouyinHarness")))
+        XCTAssertTrue(relaunched.settings.hidesHongguoProgress)
     }
 
     func testDouyinShortVideoKeepsSingleTapPauseAndHidesDramaControlBar() throws {

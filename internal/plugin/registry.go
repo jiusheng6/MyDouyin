@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -206,7 +207,8 @@ func readManifestFromFS(fsys fs.FS, builtin bool, sourceDir string) (Manifest, e
 	}
 	if pngPath := strings.TrimSpace(m.IconPNG); pngPath != "" {
 		if clean, err := cleanPluginRelPath(pngPath); err == nil {
-			m.PNGBytes, _ = fs.ReadFile(fsys, clean)
+			rawPNG, _ := fs.ReadFile(fsys, clean)
+			m.PNGBytes = NormalizeIconPNG(rawPNG)
 		}
 	}
 	for _, ch := range m.Channels {
@@ -716,6 +718,9 @@ func (r *Registry) Install(b Bundle) (Manifest, error) {
 	if bid := strings.TrimSpace(b.ID); bid != "" && bid != m.ID {
 		return Manifest{}, fmt.Errorf("plugin: bundle id %q does not match manifest id %q", bid, m.ID)
 	}
+	if err := m.CheckHost(); err != nil {
+		return Manifest{}, err
+	}
 
 	// Validate file paths and compile/link the TypeScript or JavaScript module graph
 	// in memory before touching PluginsDir/<id>/.
@@ -1021,6 +1026,19 @@ func (r *Registry) SetProxy(proxyURL string) error {
 		}
 	}
 	return firstErr
+}
+
+// NetworkChanged tells the open plugins that connections made so far may be
+// dead: the app was suspended, or the device's network, VPN or proxy changed.
+func (r *Registry) NetworkChanged() {
+	r.mu.Lock()
+	loaded := slices.Collect(maps.Values(r.loaded))
+	r.mu.Unlock()
+	for _, inst := range loaded {
+		if n, ok := inst.(interface{ networkChanged() }); ok {
+			n.networkChanged()
+		}
+	}
 }
 
 func (r *Registry) Close() error {

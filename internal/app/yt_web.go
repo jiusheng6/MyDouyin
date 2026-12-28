@@ -51,8 +51,8 @@ type ytSigningView struct {
 
 // ytWeb is an on-demand lightweight hidden WebView (WKWebView / WebView2) that
 // executes two official YouTube JS workloads without bundling Node/Deno/yt-dlp:
-//  1. BotGuard WebPO minter (12h integrityToken cached in page -> <2ms offline poToken minting)
-//  2. player_es6 base.js URL signer (cached per jsUrl -> <1ms n-parameter solving)
+// 1. BotGuard WebPO minter (12h integrityToken cached in page -> <2ms offline poToken minting)
+// 2. player_es6 base.js URL signer (cached per jsUrl -> <1ms n-parameter solving)
 //
 // All HTTP fetches (watch HTML, base.js, BotGuard interpreter, WAA Create &
 // GenerateIT) run in pure Go through yt.Service's netproxy so manual in-app
@@ -225,7 +225,7 @@ func (w *ytWeb) open() error {
 	if w.a == nil {
 		return errors.New("窗口还没打开")
 	}
-	pageOpts, err := w.a.overseas.proxyOptions()
+	pageOpts, err := w.a.hostApp().overseas.proxyOptions()
 	if err != nil {
 		log.Printf("youtube: signing with default session: %v", err)
 	}

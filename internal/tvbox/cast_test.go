@@ -111,6 +111,23 @@ func TestDiscoverCastDevices(t *testing.T) {
 	}
 }
 
+// iOS has no multicast: a device found by a search sent to it alone.
+func TestSweepMSearchReachesADevice(t *testing.T) {
+	fakeSSDP(t, "http://127.0.0.1/desc.xml")
+	conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	go sweepMSearch(conn, []net.IP{net.IPv4(127, 0, 0, 1)}, ssdpAddr.Port)
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	buf := make([]byte, 2048)
+	n, from, err := conn.ReadFromUDP(buf)
+	if err != nil || ssdpLocation(buf[:n], from) != "http://127.0.0.1/desc.xml" {
+		t.Fatalf("answer %q, %v", buf[:n], err)
+	}
+}
+
 func TestDiscoverCastDevicesNoneAnswer(t *testing.T) {
 	fakeSSDP(t) // receives searches, answers nothing
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)

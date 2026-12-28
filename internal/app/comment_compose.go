@@ -632,7 +632,7 @@ func (a *app) commentComposer(c *ui.Context, sh *sheet) {
 				if d.sending {
 					label = "发送中…"
 				}
-				ui.Text(c, tl(label)).FontSize(12.5).FontWeight(600).TextColor(onOff(canSend, white, pal.faint))
+				ui.Text(c, tl(label)).FontSize(12.5).FontWeight(boldWeight(600)).TextColor(onOff(canSend, white, pal.faint))
 			})
 			if sendBtn.Clicked() {
 				a.sendComment(sh)
@@ -757,7 +757,7 @@ func (a *app) commentComposer(c *ui.Context, sh *sheet) {
 							b.Background(pal.hover)
 						}
 						b.Children(func() {
-							ui.Text(c, tl(label)).FontSize(12.5).FontWeight(600).TextColor(onOff(selected, pal.accent, pal.muted))
+							ui.Text(c, tl(label)).FontSize(12.5).FontWeight(boldWeight(600)).TextColor(onOff(selected, pal.accent, pal.muted))
 						})
 						if b.Clicked() {
 							d.favorites = i == 1
@@ -1065,8 +1065,9 @@ func (a *app) sendComment(sh *sheet) {
 				a.post(func() {
 					sh.draft.sending = false
 					if errors.Is(err, dy.ErrNeedLogin) {
-						a.signedIn = false
-						a.openLogin()
+						sh.draft.err = "评论未发送，请稍后重试"
+						a.recheckLogin("发送评论")
+						return
 					}
 					sh.draft.err = err.Error()
 				})
@@ -1171,9 +1172,8 @@ func (a *app) sendComment(sh *sheet) {
 						sh.draft.err = "验证已完成，请再点发送"
 					})
 				case errors.Is(err, dy.ErrNeedLogin):
-					a.signedIn = false
-					a.openLogin()
-					sh.draft.err = err.Error()
+					sh.draft.err = "评论未发送，请稍后重试"
+					a.recheckLogin("发送评论")
 				case errors.Is(err, dy.ErrVerify):
 					sh.draft.err = "需要完成验证，验证后请再点发送"
 					a.verify("/aweme/v1/web/comment/list/?device_platform=webapp&aid=6383&channel=channel_pc_web&aweme_id="+videoID+

@@ -47,13 +47,25 @@ func liveGroupPicker(c *ui.Context, selected *string, groups []string) ui.Elemen
 }
 
 func (l *liveApp) cancelGroupEdit() {
-	l.addingGroup, l.focusGroup = false, false
-	l.newGroupName, l.renamingGroup, l.renameGroupValue, l.deletingGroup = "", "", "", ""
+	l.addingGroup = false
+	l.newGroupName, l.renamingGroup, l.renameGroupValue = "", "", ""
 }
 
 func (a *app) liveAddCustomGroup(name string)   { a.liveChangeGroup("", name, false) }
 func (a *app) liveRenameGroup(old, name string) { a.liveChangeGroup(old, name, false) }
 func (a *app) liveDeleteGroup(old string)       { a.liveChangeGroup(old, "", true) }
+
+func (a *app) liveRestoreDefaultGroups() {
+	l := a.ensureLive()
+	if l.follows == nil {
+		return
+	}
+	if err := l.follows.RestoreDefaultGroups(); err != nil {
+		a.toast = "无法保存分组，请重试"
+		return
+	}
+	a.toast = "已恢复默认分组"
+}
 
 func (a *app) liveChangeGroup(old, name string, remove bool) {
 	l := a.ensureLive()
@@ -83,9 +95,6 @@ func (a *app) liveChangeGroup(old, name string, remove bool) {
 	}
 	l.cancelGroupEdit()
 	groups := l.follows.Groups()
-	if old == "" || l.groupFilter == old {
-		l.groupFilter = firstNonEmptyStr(name, "全部")
-	}
 	if old != "" {
 		if l.inputGroup == old {
 			l.inputGroup = firstNonEmptyStr(name, liveAutoGroupValue)
@@ -114,106 +123,6 @@ func liveRailAction(c *ui.Context, key, label string, primary, destructive, disa
 	} else if b.Hovered() {
 		bg = bg.Mix(ink, 0.12)
 	}
-	b.Background(bg).Children(func() { ui.Text(c, tl(label)).TextColor(ink).FontSize(11.5).FontWeight(600).SingleLine() })
+	b.Background(bg).Children(func() { ui.Text(c, tl(label)).TextColor(ink).FontSize(11.5).FontWeight(boldWeight(600)).SingleLine() })
 	return b.Clicked()
-}
-
-func (a *app) liveGroupBar(c *ui.Context, l *liveApp) {
-	if l.follows == nil {
-		return
-	}
-	groups := l.follows.Groups()
-	if !slices.Contains(groups, l.groupFilter) {
-		l.groupFilter = "全部"
-		l.cancelGroupEdit()
-	}
-	group := l.groupFilter
-	ui.Row(c.Key("group-heading")).Height(22).Gap(4).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, tl("订阅分组")).FontSize(11.5).FontWeight(600).TextColor(pal.muted)
-		ui.Spacer(c)
-		if l.addingGroup || l.renamingGroup != "" || l.deletingGroup != "" {
-			return
-		}
-		if len(l.follows.HiddenDefaultGroups()) > 0 {
-			liveIconActionBtn(c, "grp-restore", iconRefresh, "恢复默认分组", false, func() {
-				if err := l.follows.RestoreDefaultGroups(); err != nil {
-					a.toast = "无法保存分组，请重试"
-					return
-				}
-				a.toast = "已恢复默认分组"
-			})
-		}
-		if group != "全部" {
-			liveIconActionBtn(c, "grp-edit", iconLiveEdit, "重命名分组", false, func() {
-				l.renamingGroup, l.renameGroupValue, l.focusGroup = group, group, true
-			})
-			liveIconActionBtn(c, "grp-delete", iconTrash, "删除分组", false, func() { l.deletingGroup = group })
-		}
-		add := ui.ButtonBase(c.Key("grp-add")).Row().Gap(3).AlignItems(ui.Center).PaddingX(6).Height(22).Radius(6).Label(tl("新建分组")).Tooltip(tl("新建自定义分组"))
-		if add.Hovered() {
-			add.Background(liveSelectedSurface())
-		}
-		add.Children(func() {
-			ui.Icon(c, iconPlus).Size(12, 12).TextColor(liveRailInk())
-			ui.Text(c, tl("新建")).FontSize(11).FontWeight(550).TextColor(liveRailInk())
-		})
-		if add.Clicked() {
-			l.addingGroup, l.focusGroup = true, true
-		}
-	})
-	if l.deletingGroup != "" {
-		ui.Column(c.Key("group-delete")).Gap(6).Children(func() {
-			ui.Text(c, tl("仅删除分组，保留订阅")).FontSize(11.5).TextColor(pal.text)
-			ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
-				rawText(c, liveGroupTitle(l.deletingGroup)).Grow(1).MinWidth(0).SingleLine().FontSize(12).FontWeight(600).TextColor(pal.strong)
-				if liveRailAction(c, "group-no", "取消", false, false, false) {
-					l.cancelGroupEdit()
-					return
-				}
-				if liveRailAction(c, "group-yes", "确认删除", true, true, false) {
-					a.liveDeleteGroup(l.deletingGroup)
-				}
-			})
-		})
-		return
-	}
-	if l.addingGroup || l.renamingGroup != "" {
-		name, handle, label, action := &l.newGroupName, &l.newGroupBox, "新建分组名称", "添加"
-		if !l.addingGroup {
-			name, handle, label, action = &l.renameGroupValue, &l.renameGroupBox, "重命名分组", "保存"
-		}
-		ui.Row(c.Key("group-editor")).Height(28).Gap(5).AlignItems(ui.Center).Children(func() {
-			submit := false
-			ui.Row(c).Grow(1).MinWidth(0).Height(28).PaddingX(7).Radius(7).Background(pal.searchFocus).Border(1, pal.focusBorder).AlignItems(ui.Center).Children(func() {
-				in := ui.TextInputBase(c.Key(label), name).Bind(handle).Grow(1).MinWidth(0).FontSize(12).Placeholder(tl("新分组")).Label(tl(label))
-				if l.focusGroup {
-					in.Focus()
-					l.focusGroup = false
-				}
-				submit = in.Submitted()
-			})
-			if liveRailAction(c, "group-cancel", "取消", false, false, false) {
-				l.cancelGroupEdit()
-				return
-			}
-			if liveRailAction(c, "group-save", action, true, false, strings.TrimSpace(*name) == "") || submit {
-				if l.addingGroup {
-					a.liveAddCustomGroup(*name)
-				} else {
-					a.liveRenameGroup(l.renamingGroup, *name)
-				}
-			}
-		})
-		return
-	}
-	// Keep large libraries from pushing the room list below the window.
-	if len(groups) > 8 {
-		liveGroupPicker(c.Key("group-picker"), &l.groupFilter, groups).Height(28).FontSize(12)
-		return
-	}
-	ui.Row(c.Key("live-group-pills")).Gap(4).Wrap().AlignItems(ui.Center).Children(func() {
-		for _, g := range groups {
-			liveFilterChip(c, "grp-sel:"+g, "", g, group == g, liveRailInk(), func() { l.groupFilter = g })
-		}
-	})
 }

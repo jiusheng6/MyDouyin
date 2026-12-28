@@ -41,7 +41,7 @@ func (a *app) platformMore(c *ui.Context, g modeGroup, height float32, hidden in
 		Label(rawStr(title)).Tooltip(rawStr(title))
 	b.Background(onOff(b.Hovered() || b.FocusVisible(), pal.press, pal.hover))
 	b.Children(func() {
-		ui.Text(c, tl("更多")).FontSize(12).FontWeight(600).TextColor(pal.text).SingleLine()
+		ui.Text(c, tl("更多")).FontSize(12).FontWeight(boldWeight(600)).TextColor(pal.text).SingleLine()
 		rawText(c, "+"+strconv.Itoa(hidden)).FontSize(11).TextColor(pal.muted).SingleLine()
 	})
 	if b.Clicked() {
@@ -68,7 +68,7 @@ func (a *app) renderPlatformFolder(c *ui.Context, g modeGroup, f *platformFolder
 		if iconButton(c.Key("back"), iconBack, 16, pal.text, "返回").Size(30, 30).Clicked() {
 			a.brandFolder = nil
 		}
-		ui.Text(c, tl(g.name)).FontSize(14).FontWeight(700).TextColor(pal.strong).Grow(1).SingleLine()
+		ui.Text(c, tl(g.name)).FontSize(14).FontWeight(boldWeight(700)).TextColor(pal.strong).Grow(1).SingleLine()
 		rawText(c, strconv.Itoa(count)).FontSize(12).TextColor(pal.muted)
 	})
 	if count > 6 {

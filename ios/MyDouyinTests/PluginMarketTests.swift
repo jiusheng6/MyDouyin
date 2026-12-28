@@ -6,6 +6,7 @@ import XCTest
 final class PluginMarketTests: XCTestCase {
 
     override func tearDown() {
+        ModeRegistry.shared.reset()
         MockURLProtocol.reset()
         super.tearDown()
     }
@@ -44,6 +45,40 @@ final class PluginMarketTests: XCTestCase {
         try await client.removePlugin(id: "dongpian")
         XCTAssertEqual(MockURLProtocol.last?.request.httpMethod, "DELETE")
         XCTAssertEqual(MockURLProtocol.last?.request.url?.path, "/api/v1/plugins/dongpian")
+    }
+
+    @MainActor
+    func testAPackageInstallsFromAFileAndSaysWhyNot() async throws {
+        let harness = try DouyinHarness()
+        MockURLProtocol.route("/api/v1/plugins", 200, try fixtureData("pluginInstallResult"))
+        MockURLProtocol.route("/api/v1/plugins/market", 200, Data(#"{"plugins":[]}"#.utf8))
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("mine.zip")
+        try Data("PK-package".utf8).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let market = PluginMarketViewController(store: harness.store, router: harness.router)
+        let window = harness.show(market)
+        defer { window.isHidden = true }
+
+        await waitFor("the market", in: window) { MockURLProtocol.captured(path: "/api/v1/plugins/market").count == 1 }
+
+        market.install(packageAt: file)
+        await waitFor("the market again", in: window) { MockURLProtocol.captured(path: "/api/v1/plugins/market").count == 2 }
+        let upload = try XCTUnwrap(MockURLProtocol.captured(path: "/api/v1/plugins").last)
+        XCTAssertEqual(upload.request.httpMethod, "POST")
+        XCTAssertEqual(upload.body, Data("PK-package".utf8))
+        XCTAssertFalse(MockURLProtocol.captured(path: "/api/v1/modes").isEmpty, "its mode joins the deck")
+
+        let reason = "插件「站点」需要插件接口 v99"
+        MockURLProtocol.route("/api/v1/plugins", 400, Data(#"{"error":{"code":"bad_request","message":"\#(reason)"}}"#.utf8))
+        market.install(packageAt: file)
+        await waitFor("the reason", in: window) { (market.presentedViewController as? UIAlertController)?.message == reason }
+    }
+
+    func testSyncNamesThePluginsLeftOut() throws {
+        let synced = try CoreJSON.decoder().decode(CoreCompanionSyncResult.self, from: fixtureData("companionSyncResult"))
+        XCTAssertEqual(synced.skippedPlugins, [])
+        let skipped = try CoreJSON.decoder().decode(CoreCompanionSyncResult.self, from: fixtureData("companionSyncSkipped"))
+        XCTAssertEqual(skipped.skippedPlugins, ["mine（脚本有错）"])
     }
 
     func testAISearchPostsPromptAndDecodesAnswerAndCards() async throws {

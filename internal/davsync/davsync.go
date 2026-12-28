@@ -263,7 +263,7 @@ func (d Client) GetOptional(ctx context.Context, u *url.URL, maxBytes int64) ([]
 	case http.StatusNotFound:
 		return nil, false, nil
 	default:
-		return nil, false, statusError("下载", resp.StatusCode)
+		return nil, false, throttled(resp, statusError("下载", resp.StatusCode))
 	}
 	b, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
 	if err != nil {

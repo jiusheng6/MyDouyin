@@ -343,6 +343,7 @@ var machineLocalSettingsKeys = []string{
 	"fqSidecarChapterPath",
 	"hgSignerToken",
 	"hgSourceReader",
+	"pluginSoftDecode",
 }
 
 // encoding/json also accepts differently cased spellings of struct keys.

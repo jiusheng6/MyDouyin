@@ -1,5 +1,8 @@
 package dev.margbug.mydouyin.tv.ui
 
+import androidx.compose.ui.test.swipeDown
+import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -134,7 +137,7 @@ class DouyinRecommendGrid936Test {
         compose.onNodeWithText("抖音短片0").assertDoesNotExist()
 
         val loads = feedCursors().size
-        compose.onNodeWithContentDescription("刷新").performClick()
+        compose.onNode(hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange)).performScrollToIndex(0).performTouchInput { swipeDown() }
         core.await { feedCursors().size > loads && vm.feeds["douyin/recommend"]?.load is Load.Ready }
         assertTrue("refresh reloads the first page", "" in feedCursors().drop(loads))
     }

@@ -216,7 +216,7 @@ func Discover(ctx context.Context, wait time.Duration) ([]Peer, error) {
 		return []Peer{}, nil
 	}
 	ifs := LocalInterfaces()
-	return discoverWith(ctx, wait, DiscoveryPort, broadcastAddrs(ifs), func() []net.IP { return lanUnicastTargets(ifs) }, true)
+	return discoverWith(ctx, wait, DiscoveryPort, broadcastAddrs(ifs), func() []net.IP { return UnicastTargets(ifs) }, true)
 }
 
 func listenProbeUDP() (*net.UDPConn, error) {
@@ -640,7 +640,9 @@ func rankLANIPs(ips []net.IP) []string {
 	return out
 }
 
-func lanUnicastTargets(ifs []LANInterface) []net.IP {
+// UnicastTargets are the other hosts of the LAN's /24s, for a sweep where
+// multicast and broadcast do not go through.
+func UnicastTargets(ifs []LANInterface) []net.IP {
 	var nets []*net.IPNet
 	for _, ifc := range ifs {
 		nets = append(nets, ifc.IPv4...)

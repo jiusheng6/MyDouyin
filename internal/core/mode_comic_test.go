@@ -479,6 +479,34 @@ class BetaComicSource extends ComicSource {
 		t.Fatalf("expected HasUpdate=true and TotalChapters=4, got %+v", updatedShelf.Items)
 	}
 
+	// A downloaded chapter reads, pictures descrambled, with its site gone (#1652).
+	req := DownloadRequest{Source: "comic", ID: "alpha::c-1", Title: "测试漫画", EpisodeIndex: 1, EpisodeID: det.Routes[0].Episodes[1].ID}
+	var job DownloadItem
+	if st := call(t, c, "POST", "/api/v1/downloads", req, &job); st != http.StatusOK || job.MediaType != "comic" {
+		t.Fatalf("download HTTP %d %+v", st, job)
+	}
+	for deadline := time.Now().Add(10 * time.Second); job.Status != DownloadCompleted; time.Sleep(20 * time.Millisecond) {
+		var list DownloadList
+		if call(t, c, "GET", "/api/v1/downloads", nil, &list); len(list.Items) != 1 || list.Items[0].Status == DownloadFailed || time.Now().After(deadline) {
+			t.Fatalf("downloads = %+v", list.Items)
+		}
+		job = list.Items[0]
+	}
+	srv.Close()
+	var saved ComicChapterWire
+	if st := call(t, c, "GET", chPath, nil, &saved); st != http.StatusOK || len(saved.Pages) != 1 {
+		t.Fatalf("saved chapter HTTP %d %+v", st, saved)
+	}
+	if resp, err := http.Get(saved.Pages[0].URL); err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("saved picture = %v, %v", resp, err)
+	}
+	if st := call(t, c, "DELETE", "/api/v1/downloads/"+job.JobID, nil, nil); st != http.StatusOK {
+		t.Fatalf("delete HTTP %d", st)
+	}
+	if resp, err := http.Get(saved.Pages[0].URL); err != nil || resp.StatusCode == http.StatusOK {
+		t.Fatalf("a deleted picture still came without its site: %v, %v", resp, err)
+	}
+
 	// 6. Cleanly uninstall "comic" via DELETE /api/v1/plugins/comic.
 	if st := call(t, c, "DELETE", "/api/v1/plugins/comic", nil, nil); st != http.StatusOK {
 		t.Fatalf("DELETE /api/v1/plugins/comic status = %d", st)

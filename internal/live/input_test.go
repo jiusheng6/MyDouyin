@@ -507,3 +507,28 @@ func TestYouTubeNonRoomLinksAndLookalikesStayWeb(t *testing.T) {
 		}
 	}
 }
+
+func TestParseInputKick(t *testing.T) {
+	for _, tc := range []struct {
+		raw  string
+		room string
+	}{
+		{"https://kick.com/Some_Channel", "some_channel"},
+		{"www.kick.com/NonstopGaming/videos", "nonstopgaming"},
+		{"https://player.kick.com/Creator", "creator"},
+		{"kick:Some_Channel", "some_channel"},
+	} {
+		got := ParseInput(tc.raw, "")
+		if !got.OK || got.Platform != PlatformKick || got.RoomID != tc.room || got.URL != "https://kick.com/"+tc.room {
+			t.Fatalf("ParseInput(%q) = %+v", tc.raw, got)
+		}
+	}
+	for _, raw := range []string{"https://kick.com/categories", "https://notkick.com/creator", "https://kick.com.example/creator"} {
+		if got := ParseInput(raw, ""); !got.OK || got.Platform != PlatformWeb {
+			t.Fatalf("ParseInput(%q) = %+v, want web", raw, got)
+		}
+	}
+	if !IsDirectLinkOrCommand("kick:creator") || !IsLivePlatform(PlatformKick) {
+		t.Fatal("Kick command or platform was not registered")
+	}
+}

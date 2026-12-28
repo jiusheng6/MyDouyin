@@ -87,13 +87,14 @@ const vodStuckKick = 3 * time.Second
 type stuckClock struct {
 	pos   time.Duration
 	since time.Time
+	from  time.Time // when the playhead came to pos; since starts over at each kick
 }
 
 // due notes the playhead at pos and reports whether it has stood there for
 // vodStuckKick, starting the count again when it has.
 func (s *stuckClock) due(pos time.Duration, now time.Time) bool {
 	if s.since.IsZero() || pos != s.pos {
-		s.pos, s.since = pos, now
+		s.pos, s.since, s.from = pos, now, now
 		return false
 	}
 	if now.Sub(s.since) < vodStuckKick {
@@ -105,6 +106,14 @@ func (s *stuckClock) due(pos time.Duration, now time.Time) bool {
 
 // reset forgets the playhead: it is not asked to move.
 func (s *stuckClock) reset() { s.since = time.Time{} }
+
+// stood is how long the playhead has not moved, kicks and all.
+func (s *stuckClock) stood(now time.Time) time.Duration {
+	if s.since.IsZero() {
+		return 0
+	}
+	return now.Sub(s.from)
+}
 
 // maxRateUnready is the fastest rate played before AVPlayer can show it.
 // Past 2× AVPlayer must wait until the item is ready and a video layer or
@@ -238,7 +247,7 @@ func urlNeedsDarwinProxy(rawURL string, vod bool) bool {
 }
 
 func streamNeedsDarwinProxy(rawURL string, opts StreamOptions, vod bool) bool {
-	return len(opts.DecryptKey) != 0 || opts.Client != nil || opts.DASH != nil || opts.SABR != nil || opts.FilterAds || opts.LiveDelay > 0 || urlNeedsDarwinProxy(rawURL, vod)
+	return len(opts.DecryptKey) != 0 || opts.ResponseTransform != nil || opts.Client != nil || opts.DASH != nil || opts.SABR != nil || opts.FilterAds || opts.LiveDelay > 0 || urlNeedsDarwinProxy(rawURL, vod)
 }
 
 func openStreamOptions(ctx context.Context, url string, opts StreamOptions, vod, pixels bool) (*Live, error) {
@@ -859,6 +868,18 @@ func (l *Live) kickStuckLocked(status int, at cmTime) {
 		empty, objc.Send[bool](l.item, sel("isPlaybackLikelyToKeepUp")))
 	l.player.Send(sel("pause"))
 	l.setRateLocked()
+}
+
+// StoodStill is how long an on-demand video asked to play has not moved, as
+// Frame last saw it: 0 while paused, seeking or live. An AVPlayerLayer keeps
+// its last picture through a stall, so only the playhead tells of one.
+func (l *Live) StoodStill() time.Duration {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.closed {
+		return 0
+	}
+	return l.stuck.stood(time.Now())
 }
 
 // WaitReady waits until the item can play and returns its picture size, for

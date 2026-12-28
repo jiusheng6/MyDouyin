@@ -34,6 +34,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.margbug.mydouyin.tv.core.isComic
+import dev.margbug.mydouyin.tv.core.unit
 import dev.margbug.mydouyin.tv.core.DownloadItem
 import dev.margbug.mydouyin.tv.core.Mode
 import dev.margbug.mydouyin.tv.ui.AppViewModel
@@ -46,6 +48,7 @@ import dev.margbug.mydouyin.tv.ui.designsystem.PhoneSegmentedControl
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneText
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneTypography
 import dev.margbug.mydouyin.tv.ui.designsystem.modeAccentFor
+import dev.margbug.mydouyin.tv.ui.formatTime
 
 private enum class DownloadSort(val label: String) { RECENT("最近更新"), SIZE("占用空间"), TITLE("剧名") }
 
@@ -56,24 +59,33 @@ internal val DownloadItem.diskBytes: Long
         DownloadPhase.FAILED -> 0L // The core removes partial files but retains the transfer counters.
     }
 
+/** How far a finished download was watched, or null when it was not. */
+internal val DownloadItem.watchLabel: String?
+    get() = when {
+        positionSec > 0 -> "看至 ${formatTime(positionSec.toLong())}"
+        watched -> "已看完"
+        else -> null
+    }
+
 internal data class DownloadGroup(val key: String, val items: List<DownloadItem>, val drama: Boolean) {
-    val title = items.first().title.ifBlank { "短剧" }
+    val title = items.firstOrNull { it.title.isNotBlank() }?.title ?: if (items.first().source == Mode.HONGGUO) "短剧" else "未命名剧集"
     val bytes = items.sumOf { it.diskBytes }
-    val subtitle: String get() = "已下载 ${items.count { it.phase == DownloadPhase.COMPLETED }} 集 · 共 ${formatBytes(bytes)}"
+    private val unit = items.first().unit
+    val subtitle: String get() = "已下载 ${items.count { it.phase == DownloadPhase.COMPLETED }} $unit · 共 ${formatBytes(bytes)}"
     val pending: String get() = buildList {
         val active = items.count { it.phase == DownloadPhase.ACTIVE }
         val failed = items.count { it.status == "failed" }
         val canceled = items.count { it.status == "canceled" }
-        if (active > 0) add("下载中 $active 集")
-        if (failed > 0) add("失败 $failed 集")
-        if (canceled > 0) add("已取消 $canceled 集")
+        if (active > 0) add("下载中 $active $unit")
+        if (failed > 0) add("失败 $failed $unit")
+        if (canceled > 0) add("已取消 $canceled $unit")
     }.joinToString(" · ")
 }
 
 internal fun downloadGroups(items: List<DownloadItem>): List<DownloadGroup> = buildList {
     items.groupBy { it.source to it.id }.forEach { (identity, jobs) ->
         val (source, id) = identity
-        val episodic = id.isNotBlank() && (source == Mode.HONGGUO || jobs.any { it.episodeIndex > 0 } ||
+        val episodic = id.isNotBlank() && (source == Mode.HONGGUO || jobs.first().isComic || jobs.any { it.episodeIndex > 0 } ||
             (source == Mode.TVBOX && jobs.any { it.subtitle.matches(Regex("第\\s*\\d+\\s*集")) }))
         if (episodic) {
             add(DownloadGroup("drama:${source.id}/$id", jobs.sortedBy { it.episodeIndex }, true))
@@ -135,7 +147,7 @@ internal fun PhoneDownloadsTab(vm: AppViewModel, bottom: Dp, onDelete: (List<Dow
                 if (visible.isEmpty()) item("downloads-empty") {
                     if (groups.isEmpty()) {
                         LibraryEmpty(if (store.loading) "正在读取离线下载…" else store.error ?: "暂无离线下载",
-                            "在详情页、播放器或短视频的「下载」里加入，下载完成后没有网络也能在这里播放")
+                            "在详情页、播放器或短视频的「下载」里加入，下载完成后没有网络也能在这里播放；漫画下载后打开就读本机的")
                     } else LibraryEmpty("暂无匹配的下载", "试试其他筛选条件")
                 }
                 visible.forEach { (group, rows) ->
@@ -186,7 +198,7 @@ private fun DramaCard(
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 PhoneText(group.title, modifier = Modifier.weight(1f), style = PhoneTypography.cardTitleCompact, maxLines = 2)
                 if (ids == null) {
-                    if (retryable.isNotEmpty()) RowAction(PhoneIcons.Refresh, "继续下载没下完的集") { vm.downloads.perform(DownloadAction.RETRY, retryable) }
+                    if (retryable.isNotEmpty()) RowAction(PhoneIcons.Refresh, "继续下载没下完的") { vm.downloads.perform(DownloadAction.RETRY, retryable) }
                     if (completed.isNotEmpty()) RowAction(PhoneIcons.Trash, DELETE_DRAMA_LABEL) { onDelete(completed) }
                 }
                 RowAction(if (expanded) PhoneIcons.ChevronUp else PhoneIcons.ChevronDown, if (expanded) "收起" else "展开", toggle)
@@ -207,8 +219,9 @@ internal fun downloadDeletePrompt(items: List<DownloadItem>): Pair<String, Strin
     if (items.size == 1) {
         return "删除「${first.title}」？" to if (first.phase == DownloadPhase.COMPLETED) "下载的文件会从本机删除" else ""
     }
-    return "删除整部剧「${first.title.ifBlank { "短剧" }}」？" to
-        "已下载的 ${items.size} 集（共 ${bytesOf(items)}）会从本机删除，正在下载的集不受影响"
+    val whole = if (first.isComic) "漫画" else "剧"
+    return "删除整部$whole「${first.title.ifBlank { "短剧" }}」？" to
+        "已下载的 ${items.size} ${first.unit}（共 ${bytesOf(items)}）会从本机删除，正在下载的${first.unit}不受影响"
 }
 
 internal const val DELETE_DRAMA_LABEL = "删除整部剧"
@@ -253,7 +266,7 @@ internal fun DownloadRow(
             modifier = Modifier.size(width = 96.dp, height = 54.dp),
         )
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            PhoneText(if (episodeTitle) "第 ${item.episodeIndex + 1} 集" else item.title, style = PhoneTypography.cardTitleCompact, maxLines = 2)
+            PhoneText(if (episodeTitle) item.subtitle.takeIf { item.isComic && it.isNotBlank() } ?: "第 ${item.episodeIndex + 1} ${item.unit}" else item.title.ifBlank { "未命名视频" }, style = PhoneTypography.cardTitleCompact, maxLines = 2)
             if (meta.isNotEmpty()) PhoneText(meta, style = PhoneTypography.meta, color = tokens.textTertiary, maxLines = 1)
             when (phase) {
                 DownloadPhase.ACTIVE -> {
@@ -272,7 +285,10 @@ internal fun DownloadRow(
                     color = tokens.danger,
                     maxLines = 2,
                 )
-                DownloadPhase.COMPLETED -> PhoneText("已下载 · ${formatBytes(item.diskBytes)}", style = PhoneTypography.meta, color = tokens.textSecondary)
+                DownloadPhase.COMPLETED -> Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PhoneText("已下载 · ${formatBytes(item.diskBytes)}", style = PhoneTypography.meta, color = tokens.textSecondary)
+                    item.watchLabel?.let { PhoneText(it, style = PhoneTypography.meta, color = accent) }
+                }
             }
         }
         if (ids == null) when (phase) {

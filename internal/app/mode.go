@@ -277,8 +277,13 @@ func (a *app) ensureHG() *hgApp {
 	if a.hg != nil {
 		return a.hg
 	}
+	if a.host != nil {
+		a.hg = a.browserNewHGInstance()
+		return a.hg
+	}
 	cfg := a.hgConfig()
 	h := newHGApp(cfg)
+	a.startInstance(h)
 	newSvc := a.newHGService
 	if newSvc == nil {
 		newSvc = func(c hg.Config) (hg.Service, error) {
@@ -456,11 +461,13 @@ func (a *app) ensureBili() *biliApp {
 	if a.bili != nil {
 		return a.bili
 	}
+	if a.host != nil {
+		a.bili = a.browserNewBiliInstance()
+		return a.bili
+	}
 	cfg := a.biliConfig()
 	b := newBiliApp(cfg)
-	if a.biliSidebar.hidden["home"] {
-		b.root = a.firstBiliRoot()
-	}
+	b.root = a.biliStartRoot()
 	newSvc := a.newBiliService
 	if newSvc == nil {
 		newSvc = func(c bili.Config) bili.Service {
@@ -534,8 +541,14 @@ func (a *app) ensureYT() *ytApp {
 	if a.yt != nil {
 		return a.yt
 	}
+	if a.host != nil {
+		a.yt = a.browserNewYTInstance()
+		a.ytWeb.seedSigning(a.yt.svc)
+		return a.yt
+	}
 	cfg := a.ytConfig()
 	y := newYTApp(cfg)
+	a.startInstance(y)
 	if api := a.nativeTransport(remoteYouTube); api != nil {
 		y.cfg.ProfileDir, y.cfg.ProxyURL, y.cfg.WebCookies = "", "", nil
 		y.svc = &serverYT{serverVideoClient{api: api, mode: "youtube"}}
@@ -625,8 +638,13 @@ func (a *app) ensureRR() *rrApp {
 	if a.rr != nil {
 		return a.rr
 	}
+	if a.host != nil {
+		a.rr = a.browserNewRRInstance()
+		return a.rr
+	}
 	cfg := a.rrConfig()
 	r := newRRApp(cfg)
+	a.startInstance(r)
 	newSvc := a.newRRService
 	if newSvc == nil {
 		newSvc = func(c rr.Config) rr.Service {
@@ -685,12 +703,17 @@ func (a *app) ensureTV() *tvApp {
 	if a.tv != nil {
 		return a.tv
 	}
+	if a.host != nil {
+		a.tv = a.browserNewTVInstance()
+		return a.tv
+	}
 	cfg := a.tvConfig()
 	newSvc := a.newTVService
 	if newSvc == nil {
 		newSvc = func(c tvbox.Config) tvbox.Service { return tvbox.New(c) }
 	}
 	t := newTVApp(cfg, newSvc(cfg), tvbox.NewStore(cfg.ProfileDir))
+	a.startInstance(t)
 	t.initImages(a)
 	a.tv = t
 	return t
@@ -744,7 +767,7 @@ func (a *app) fqConfig() fq.Config {
 	cfg := fq.DefaultConfig(a.fqDir())
 	cfg.CacheLimitMB = a.fqCacheLimitMBValue()
 	cfg.Secrets = a.fqNewSecretStore()
-	cfg.Paused = func() bool { return a.hub.Paused() }
+	cfg.Paused = func(sourceID string) bool { return a.hub.Pause().For(fqHubSource(sourceID)) }
 	cfg.Sidecar = fq.SidecarConfig{
 		BaseURL:     strings.TrimSpace(a.fqSidecarURL),
 		AllowRemote: a.fqSidecarAllowRemote,
@@ -759,8 +782,13 @@ func (a *app) ensureFQ() *fqApp {
 	if a.fq != nil {
 		return a.fq
 	}
+	if a.host != nil {
+		a.fq = a.browserNewFQInstance()
+		return a.fq
+	}
 	cfg := a.fqConfig()
 	f := newFQApp(cfg)
+	a.startInstance(f)
 	// Publish a.fq before newSvc(cfg) because reading OS secrets via
 	// mygo.Secrets pumps the native event loop on the main thread and may
 	// trigger a reentrant fqView() frame before newSvc returns.
@@ -786,11 +814,19 @@ func (a *app) ensureFQ() *fqApp {
 // fqSuspend checkpoints reading progress and releases decoded cover bitmaps
 // when leaving MyFanqie mode, keeping the page stack intact to resume cleanly.
 func (a *app) fqSuspend() {
+	a.fqSuspendKeepTTS(false)
+}
+
+func (a *app) fqSuspendKeepTTS(keep bool) {
 	if a.fqReaderPip() {
 		a.dismissPip()
 	}
 	if a.fq != nil {
-		a.fqTTSStop()
+		if keep {
+			a.fq.tts.toneMenuOpen, a.fq.tts.volumeOpen = false, false
+		} else {
+			a.fqTTSStop()
+		}
 		a.fqCloseDialogs()
 		a.fqReaderCheckpoint()
 		a.fq.img.clear()
@@ -823,12 +859,17 @@ func (a *app) ensureXM() *xmApp {
 	if a.xm != nil {
 		return a.xm
 	}
+	if a.host != nil {
+		a.xm = a.browserNewXMInstance()
+		return a.xm
+	}
 	cfg := a.xmConfig()
 	newSvc := a.newXMService
 	if newSvc == nil {
 		newSvc = func(c xm.Config) xm.Service { return xm.New(c) }
 	}
 	x := newXMApp(cfg, newSvc(cfg))
+	a.startInstance(x)
 	x.initImages(a)
 	a.xm = x
 	return x
@@ -897,6 +938,7 @@ func (a *app) switchMainMode(next appMode) {
 }
 
 func (a *app) changeMainMode(next appMode, returning bool) {
+	a.stopHoverPreview()
 	a.brandMenuOpen = false
 	if a.browserHandleModeSwitch(next, returning) {
 		return
@@ -925,12 +967,16 @@ func (a *app) changeMainMode(next appMode, returning bool) {
 
 	out := a.mode
 	if a.split.on && next == a.split.side { // 分屏: the side's mode comes here, this one goes beside it
-		a.split.setSide(onOff(sideable(out), out, modeNone))
+		a.moveMainToSide(next)
 		a.muted, a.split.sideMuted = a.split.sideMuted, a.muted // each pane's sound goes with what it plays
 		a.volume, a.split.sideVolume, a.split.sideVolumeSet = a.sideVolume(), a.volume, true
 	}
 	if !a.split.on || out != a.split.side {
-		a.suspendMode(out)
+		if out == modeFanqie {
+			a.fqSuspendKeepTTS(a.fqTTSGoing())
+		} else {
+			a.suspendMode(out)
+		}
 	} else if out == modeLive {
 		a.liveDetachCellSurfaces()
 	}
@@ -950,6 +996,7 @@ func (a *app) changeMainMode(next appMode, returning bool) {
 	a.recordGroupMode(out)
 	a.split.prev = a.mode
 	a.mode = next
+	a.restorePlatformVolume(next)
 	if next.isPlugin() {
 		a.activePluginID = a.resolvePluginID(next)
 	} else {
@@ -961,7 +1008,7 @@ func (a *app) changeMainMode(next appMode, returning bool) {
 		a.ytWeb.touch() // shorten idle timeout after leaving YouTube
 	}
 	if a.win != nil {
-		a.win.SetTitle(a.desktopTitle())
+		a.win.SetTitle(a.osWindowTitle(a.desktopTitle()))
 	}
 	a.syncSplitWindowTitle()
 	fresh := a.refreshOnEnter && refreshesOnEnter(next)
@@ -981,13 +1028,16 @@ func (a *app) changeMainMode(next appMode, returning bool) {
 		a.fill()
 	}
 	if a.mode != modeXimalaya && a.xmBgActive() {
-		if modeAutoPlaysOnEnter(a.mode) || a.otherModeAudioPlaying() {
+		if a.bookYields(modeXimalaya) {
 			a.xmSetPaused(true)
 		} else {
 			a.xmSyncBgLoop()
 		}
 	} else if a.mode == modeXimalaya {
 		a.xmSyncBgLoop()
+	}
+	if a.fqTTSBehind() && a.fqTTSGoing() && a.bookYields(modeFanqie) {
+		a.fqTTSPause()
 	}
 	a.applyRate() // a.pages may now be the other short mode's, at its own speed (#217)
 	if a.split.on {
@@ -1081,7 +1131,7 @@ type modeGroupDef struct {
 
 var modeGroupDefs = [modeGroupCount]modeGroupDef{
 	modeGroupShort:   {modeGroupShort, "短视频", "短视频", []appMode{modeDouyin, modeTikTok}},
-	modeGroupHongguo: {modeGroupHongguo, "红果短剧", "红果", []appMode{modeHongguo}},
+	modeGroupHongguo: {modeGroupHongguo, "红果", "红果", []appMode{modeHongguo}},
 	modeGroupVideo:   {modeGroupVideo, "视频社区", "长视频", []appMode{modeBili, modeYouTube}},
 	modeGroupVOD:     {modeGroupVOD, "影视剧集", "影视", []appMode{modeRenren, modeTVBox}},
 	modeGroupLive:    {modeGroupLive, "聚合直播", "聚合直播", []appMode{modeLive}},
@@ -1666,7 +1716,7 @@ func (a *app) brandSwitcher(c *ui.Context) {
 		}
 		b.Children(func() {
 			ui.Image(c, puffinLogo).Size(23, 23).Shrink(0)
-			ui.Text(c, tl("海雀")).FontSize(16).FontWeight(700).TextColor(pal.strong).SingleLine()
+			ui.Text(c, tl("海雀")).FontSize(16).FontWeight(boldWeight(700)).TextColor(pal.strong).SingleLine()
 			ui.Box(c).Size(1, 14).Background(pal.hairline)
 			ui.Text(c, tl(a.modeAboutOf(a.mode).short)).FontSize(13).FontWeight(500).TextColor(pal.muted).MaxWidth(96).Shrink(1).MinWidth(0).SingleLine()
 			ui.Icon(c, iconChevronDown).Size(13, 13).TextColor(onOff(a.brandMenuOpen || b.Hovered(), pal.text, pal.muted))
@@ -1699,6 +1749,7 @@ func (a *app) brandSwitcher(c *ui.Context) {
 		if a.split.on && a.split.detached {
 			a.brandSplitWindowBadge(c)
 		}
+		a.backgroundBookBadge(c)
 
 		if showSibs {
 			w, _ := a.roomSize(c)
@@ -1718,7 +1769,7 @@ func (a *app) brandSwitcher(c *ui.Context) {
 			}
 			limit := 0
 			for _, sib := range sibs[:min(len(sibs), onOff(w >= 900, 2, 1))] {
-				tw, _ := c.MeasureText(0, ui.Span{Text: tl(a.modeAboutOf(sib).short), Size: 12.5, Weight: 600})
+				tw, _ := c.MeasureText(0, ui.Span{Text: tl(a.modeAboutOf(sib).short), Size: 12.5, Weight: boldWeight(600)})
 				cost := tw + 46
 				if room < cost {
 					break
@@ -1732,7 +1783,7 @@ func (a *app) brandSwitcher(c *ui.Context) {
 				sb.Background(onOff(sb.Hovered(), pal.press, pal.hover))
 				sb.Children(func() {
 					ui.Image(c, a.modeLogo(sib)).Size(16, 16)
-					ui.Text(c, tl(a.modeAboutOf(sib).short)).FontSize(12.5).FontWeight(600).
+					ui.Text(c, tl(a.modeAboutOf(sib).short)).FontSize(12.5).FontWeight(boldWeight(600)).
 						TextColor(onOff(sb.Hovered(), pal.strong, pal.text)).SingleLine()
 				})
 				if sb.Hovered() {
@@ -1763,7 +1814,7 @@ func (a *app) brandSplitWindowBadge(c *ui.Context) {
 		} else {
 			ui.Icon(c, iconExternalWindow).Size(13, 13).TextColor(pal.accent)
 		}
-		ui.Text(c, tl("副窗")).FontSize(12).FontWeight(700).TextColor(pal.accent).SingleLine()
+		ui.Text(c, tl("副窗")).FontSize(12).FontWeight(boldWeight(700)).TextColor(pal.accent).SingleLine()
 	})
 	if badge.Clicked() {
 		a.focusSplitWindow()
@@ -1781,7 +1832,7 @@ func (a *app) brandSplitWindowBadge(c *ui.Context) {
 			}
 			b.Children(func() {
 				ui.Icon(c, icon).Size(14, 14).TextColor(pal.text)
-				ui.Text(c, tl(text)).FontSize(12.5).FontWeight(600).TextColor(pal.text).SingleLine()
+				ui.Text(c, tl(text)).FontSize(12.5).FontWeight(boldWeight(600)).TextColor(pal.text).SingleLine()
 			})
 			return b.Clicked()
 		}
@@ -1819,7 +1870,7 @@ var builtinModeAbout = [int(modePlugin)]modeAboutInfo{
 	modeRenren:   {"人人", "人人视频 · 美剧韩剧 · 弹幕"},
 	modeTVBox:    {"MyTV", "TVBox 订阅 · T4 / CMS · 直播"},
 	modeFanqie:   {"番茄", "番茄小说 · 书架 · 阅读"},
-	modeLive:     {"聚合直播", "聚合直播 · 虎牙 · 斗鱼 · B站 · 抖音 · PandaLive · Twitch"},
+	modeLive:     {"聚合直播", "聚合直播 · 虎牙 · 斗鱼 · B站 · 抖音 · PandaLive · Twitch · Kick · SOOP"},
 	modeXimalaya: {"喜马拉雅", "喜马拉雅 · 有声书 · 播客 · 榜单"},
 }
 
@@ -1932,7 +1983,7 @@ func (a *app) brandMenu(c *ui.Context, x float32) {
 			a.brandFolder = nil
 		}
 		ui.Row(c.Key("mode-tools")).Height(32).PaddingX(6).Gap(4).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, tl("切换平台")).FontSize(14).FontWeight(700).TextColor(pal.strong).Grow(1).Shrink(1).SingleLine()
+			ui.Text(c, tl("切换平台")).FontSize(14).FontWeight(boldWeight(700)).TextColor(pal.strong).Grow(1).Shrink(1).SingleLine()
 			tool := func(key string, icon *ui.SVG, label string, page settingsPage) {
 				b := ui.ButtonBase(c.Key(key)).Row().Height(28).PaddingX(7).Gap(5).Radius(7).
 					AlignItems(ui.Center).Label(tl(label)).Tooltip(tl(label))
@@ -2054,7 +2105,7 @@ func (a *app) quitConfirmDialog(c *ui.Context) {
 	ui.DialogBase(c.Key("quit-confirm"), &a.quitConfirmOpen, func(back, panel ui.Element) {
 		back.Background(ui.RGBA(0, 0, 0, 0.5))
 		panel.Width(min(360, width-32)).Radius(16).Padding(20).Gap(12).Background(pal.popover).Label(tl("确定退出海雀？"))
-		ui.Text(c, tl("确定退出海雀？")).FontSize(17).FontWeight(700).TextColor(pal.strong)
+		ui.Text(c, tl("确定退出海雀？")).FontSize(17).FontWeight(boldWeight(700)).TextColor(pal.strong)
 		ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
 			if ui.Button(c.Key("cancel"), tl("取消")).Clicked() {
 				a.quitConfirmOpen = false
@@ -2086,7 +2137,7 @@ func (a *app) brandMenuGroupRow(c *ui.Context, g modeGroup, groupIdx, cols int) 
 			if count == 1 && len(modeGroupDefs[g.id].modes) > 1 {
 				name = a.modeAboutOf(g.modes[0]).short
 			}
-			ui.Text(c, tl(name)).FontSize(12).FontWeight(600).TextColor(pal.muted).SingleLine()
+			ui.Text(c, tl(name)).FontSize(12).FontWeight(boldWeight(600)).TextColor(pal.muted).SingleLine()
 			if key := modeGroupKeyName(groupIdx); key != "" {
 				ui.Text(c, tl(key)).FontSize(11).TextColor(pal.muted).SingleLine()
 			}
@@ -2154,7 +2205,7 @@ func (a *app) brandMenuTile(c *ui.Context, m appMode, panda, active, solo bool) 
 	}
 	b.Children(func() {
 		ui.Image(c, logo).Size(20, 20).Shrink(0)
-		ui.Text(c, tl(name)).FontSize(12.5).FontWeight(onOff(active, 700, 550)).
+		ui.Text(c, tl(name)).FontSize(12.5).FontWeight(boldWeight(onOff(active, 700, 550))).
 			TextColor(onOff(active, pal.strong, pal.text)).Shrink(1).MinWidth(0).SingleLine()
 		if solo && !side {
 			ui.Text(c, tl(info.sub)).FontSize(11).TextColor(pal.muted).Shrink(2).MinWidth(0).SingleLine()
@@ -2191,7 +2242,7 @@ func (a *app) brandMenuPluginGrid(c *ui.Context, g modeGroup, keyText string) {
 	ui.Column(c.Key("mode-group:"+g.id.String())).Padding(6, 6, 6, 6).Gap(4).Radius(10).
 		Background(onOff(groupActive, pal.press, ui.RGBA(0, 0, 0, 0))).Children(func() {
 		ui.Row(c).Height(20).Padding(0, 4, 0, 4).Gap(4).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, tl(g.name)).FontSize(11.5).FontWeight(600).TextColor(pal.muted).SingleLine()
+			ui.Text(c, tl(g.name)).FontSize(11.5).FontWeight(boldWeight(600)).TextColor(pal.muted).SingleLine()
 			ui.Box(c).Grow(1)
 			if keyText != "" {
 				ui.Text(c, tl(keyText)).FontSize(11).TextColor(pal.faint).SingleLine()
@@ -2234,7 +2285,7 @@ func (a *app) brandMenuPluginTile(c *ui.Context, m appMode) {
 	}
 	b.Children(func() {
 		ui.Image(c, a.modeLogo(m)).Size(28, 28)
-		ui.Text(c, tl(name)).FontSize(11.5).FontWeight(onOff(active, 700, 500)).
+		ui.Text(c, tl(name)).FontSize(11.5).FontWeight(boldWeight(onOff(active, 700, 500))).
 			TextColor(onOff(active, pal.strong, pal.text)).SingleLine().MaxWidth(60)
 	})
 	if b.Clicked() {
@@ -2419,7 +2470,7 @@ func (a *app) edgeDock(c *ui.Context, px, py float32, over, offered bool) {
 			}
 			tb.Children(func() {
 				ui.Image(c, a.modeLogo(m)).Size(20, 20)
-				ui.Text(c, tl(name)).FontSize(12.5).FontWeight(onOff(active, 600, 500)).
+				ui.Text(c, tl(name)).FontSize(12.5).FontWeight(boldWeight(onOff(active, 600, 500))).
 					TextColor(onOff(active, pal.strong, pal.text)).SingleLine()
 			})
 			if tb.Clicked() {
@@ -2478,7 +2529,7 @@ func (a *app) dockItem(c *ui.Context, g modeGroup, groupIdx int) (centerY float3
 		} else {
 			ui.Image(c, a.modeLogo(primary)).Size(26, 26)
 		}
-		ui.Text(c, tl(name)).FontSize(11).FontWeight(onOff(active, 600, 400)).TextColor(onOff(active, pal.strong, pal.text)).SingleLine()
+		ui.Text(c, tl(name)).FontSize(11).FontWeight(boldWeight(onOff(active, 600, 400))).TextColor(onOff(active, pal.strong, pal.text)).SingleLine()
 	})
 	if b.Clicked() {
 		a.edge = modeDock{}
@@ -2490,8 +2541,7 @@ func (a *app) dockItem(c *ui.Context, g modeGroup, groupIdx int) (centerY float3
 	return centerY, hovered
 }
 
-// modeSettings is 设置 → 频道与账号's mode ordering, visibility, launch page
-// and edge dock controls (#197).
+// modeSettings is 设置 → 频道与账号's mode ordering and visibility (#197).
 func (a *app) modeSettings(c *ui.Context, group func(string, func()), row func(string, string, func()), seg func(string, string, string, []string, func(string))) {
 	a.ensurePluginRegistry()
 	group("频道顺序与显示", func() {
@@ -2537,12 +2587,15 @@ func (a *app) modeSettings(c *ui.Context, group func(string, func()), row func(s
 			}
 		})
 	})
-	group("启动与快捷切换", func() {
-		row("左边缘呼出频道浮窗", "播放时把鼠标停在窗口最左边，弹出频道列表", func() {
-			on := !a.dockOff
-			if ui.Switch(c.Key("edgeDock"), &on).Label(tl("左边缘模式浮窗开关")).Changed() {
-				a.dockOff = !on
-			}
-		})
+}
+
+// edgeDockRow is 设置 → 外观与窗口's switch for the mode dock at the window's
+// left edge (#197, #1465).
+func (a *app) edgeDockRow(s *settingsUI) {
+	s.row("左边缘弹出平台菜单", "鼠标停在窗口最左边时，弹出抖音、红果、长视频等平台图标。关闭后不再弹出，仍可用左上角的平台菜单或快捷键切换", func() {
+		on := !a.dockOff
+		if ui.Switch(s.c.Key("edgeDock"), &on).Label(tl("左边缘弹出平台菜单开关")).Changed() {
+			a.dockOff = !on
+		}
 	})
 }

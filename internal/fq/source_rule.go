@@ -89,6 +89,11 @@ type DetailRule struct {
 
 // DirectoryRule fetches and extracts chapter entries.
 // URL supports {book_id}.
+//
+// A directory the site splits over several pages is read whole. NextPage
+// finds the link to the next page, and nothing on the last; without it, a
+// regex rule still follows links that number the pages 7/index_2.html or
+// 7_2.html, and links that read 下一页.
 type DirectoryRule struct {
 	URL        string `json:"url"`
 	Mode       string `json:"mode"` // "json" | "regex"
@@ -97,10 +102,16 @@ type DirectoryRule struct {
 	Title      string `json:"title,omitempty"`
 	VolumeName string `json:"volume_name,omitempty"`
 	ChapterURL string `json:"chapter_url,omitempty"`
+	NextPage   string `json:"next_page,omitempty"`
 }
 
 // ChapterRule fetches and extracts chapter body text.
 // URL supports {book_id} and {item_id}.
+//
+// A chapter the site splits over several pages is read whole. NextPage finds
+// the link to the chapter's next page, and nothing on its last page; without
+// it, a regex rule still follows links that number the pages 5.html,
+// 5_2.html, 5_3.html.
 type ChapterRule struct {
 	URL        string `json:"url"`
 	Mode       string `json:"mode"` // "json" | "regex"
@@ -110,6 +121,7 @@ type ChapterRule struct {
 	PrevItemID string `json:"prev_item_id,omitempty"`
 	NextItemID string `json:"next_item_id,omitempty"`
 	Locked     string `json:"locked,omitempty"`
+	NextPage   string `json:"next_page,omitempty"`
 }
 
 func validateSourceURL(raw string, allowLocal bool) (*url.URL, error) {
@@ -297,7 +309,7 @@ func ValidateBookSource(src BookSource) error {
 	if !isSafeToken(id) {
 		return &SourceImportError{Kind: SourceErrField, Index: -1, Field: "id", Reason: "invalid_token", Sentinel: ErrInvalidSource}
 	}
-	if strings.EqualFold(id, BuiltinSourceID) || strings.EqualFold(id, LocalTXTSourceID) || IsExternalSource(strings.ToLower(id)) {
+	if strings.EqualFold(id, BuiltinSourceID) || strings.EqualFold(id, LocalSourceID) || IsExternalSource(strings.ToLower(id)) {
 		return &SourceImportError{Kind: SourceErrField, Index: -1, Field: "id", Reason: "reserved", Sentinel: ErrInvalidSource}
 	}
 	if strings.TrimSpace(src.Name) == "" {
@@ -398,6 +410,7 @@ func ValidateBookSource(src BookSource) error {
 				{"title", src.Directory.Title},
 				{"volume_name", src.Directory.VolumeName},
 				{"chapter_url", src.Directory.ChapterURL},
+				{"next_page", src.Directory.NextPage},
 			}); err != nil {
 				return err
 			}
@@ -419,6 +432,7 @@ func ValidateBookSource(src BookSource) error {
 				{"prev_item_id", src.Chapter.PrevItemID},
 				{"next_item_id", src.Chapter.NextItemID},
 				{"locked", src.Chapter.Locked},
+				{"next_page", src.Chapter.NextPage},
 			}); err != nil {
 				return err
 			}

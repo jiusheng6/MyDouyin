@@ -1200,10 +1200,12 @@ func (c *Client) watchDetail(ctx context.Context, videoID, channelID, playlistID
 		detail.Liked = tvLiked(tvDoc, id)
 		detail.Subscribed = tvSubscribed(tvDoc, detail.ChannelID)
 	}
-	if pageDoc == nil && tvDoc == nil && pageErr != nil {
+	if pageErr != nil && tvDoc == nil {
 		return VideoDetail{}, pageErr
 	}
-	return detail, nil
+	// Without the page there are no comments or related videos, whatever the
+	// TV answered: detail then holds only the account's part.
+	return detail, pageErr
 }
 
 func (c *Client) Comments(ctx context.Context, token string) (CommentPage, error) {
@@ -1397,9 +1399,6 @@ func (c *Client) FetchSubtitles(ctx context.Context, track SubtitleTrack) ([]Sub
 						break
 					}
 				}
-			}
-			if picked == nil && len(iosTracks) > 0 {
-				picked = &iosTracks[0]
 			}
 			if picked != nil {
 				if cues := c.tryFetchSubtitleURL(ctx, picked.BaseURL, iosUA); len(cues) > 0 {

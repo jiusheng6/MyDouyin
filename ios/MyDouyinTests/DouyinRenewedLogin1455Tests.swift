@@ -84,20 +84,20 @@ final class DouyinRenewedLogin1455Tests: XCTestCase {
 
     func testARenewedLoginOutlivesARestart() async throws {
         let first = try await launch().bridge
-        let isNew = await first.seed(login("saved"), for: page)
+        let isNew = try await first.seed(login("saved"), for: page)
         XCTAssertTrue(isNew)
         try await pageSets("renewed")
         XCTAssertFalse(defaults.dictionaryRepresentation().values.contains { "\($0)".contains("saved") }, "only a digest is kept")
 
         let restarted = try await launch().bridge
-        let reloads = await restarted.seed(login("saved"), for: page)
+        let reloads = try await restarted.seed(login("saved"), for: page)
         XCTAssertFalse(reloads, "the page already has the login it renewed")
         var held = try await readBack(restarted)
         XCTAssertEqual(held, all("renewed"), "the core reads the renewed login back")
 
         // The core has saved it; then another account comes in by a switch or a sync.
-        _ = await restarted.seed(login("renewed"), for: page)
-        let switched = await restarted.seed(login("another"), for: page)
+        _ = try await restarted.seed(login("renewed"), for: page)
+        let switched = try await restarted.seed(login("another"), for: page)
         XCTAssertTrue(switched)
         held = try await readBack(restarted)
         XCTAssertEqual(held, all("another"))
@@ -106,19 +106,19 @@ final class DouyinRenewedLogin1455Tests: XCTestCase {
     func testAPastedLoginTakesOverWhatThePageHolds() async throws {
         MockURLProtocol.route("/api/v1/auth/douyin/import", 200, Data(#"{"signedIn":true}"#.utf8))
         let (store, bridge) = try await launch()
-        _ = await bridge.seed(login("saved"), for: page)
+        _ = try await bridge.seed(login("saved"), for: page)
 
         // A pasted header says nothing of HttpOnly, which the page's own cookies are.
         let pasted = AuthLoginFlow.parseCookies("sessionid=pasted; sid_tt=pasted; sid_guard=pasted", domain: "douyin.com")
         try await store.importCookies(pasted, for: .douyin)
-        _ = await bridge.seed(pasted, for: page)
+        _ = try await bridge.seed(pasted, for: page)
         var held = try await readBack(bridge)
         XCTAssertEqual(held, all("pasted"))
 
         // Pasting the older login again is still the user's word against the page's.
         try await pageSets("renewed")
         try await store.importCookies(pasted, for: .douyin)
-        _ = await bridge.seed(pasted, for: page)
+        _ = try await bridge.seed(pasted, for: page)
         held = try await readBack(bridge)
         XCTAssertEqual(held, all("pasted"))
     }
@@ -129,17 +129,17 @@ final class DouyinRenewedLogin1455Tests: XCTestCase {
         try await pageSets("web")
         try await store.importCookies(login("web"), for: .douyin)
         try await pageSets("renewed")
-        _ = await bridge.seed(login("web"), for: page)
+        _ = try await bridge.seed(login("web"), for: page)
         let held = try await readBack(bridge)
         XCTAssertEqual(held, all("renewed"))
     }
 
     func testSigningOutForgetsTheAgreedLogin() async throws {
         let (store, bridge) = try await launch()
-        _ = await bridge.seed(login("saved"), for: page)
+        _ = try await bridge.seed(login("saved"), for: page)
         try await store.logout(.douyin)
         try await pageSets("left over")
-        _ = await bridge.seed(login("saved"), for: page)
+        _ = try await bridge.seed(login("saved"), for: page)
         let held = try await readBack(bridge)
         XCTAssertEqual(held, all("saved"))
     }
@@ -147,19 +147,24 @@ final class DouyinRenewedLogin1455Tests: XCTestCase {
     func testALoginUnderWayIsNotARenewedOne() async throws {
         MockURLProtocol.route("/api/v1/auth/douyin/qr/start", 200, Data(#"{"sessionId":"q","qrUrl":"https://example.com/q","expiresInSec":60,"pollIntervalSec":30}"#.utf8))
         let (store, bridge) = try await launch()
-        _ = await bridge.seed(login("saved"), for: page)
+        _ = try await bridge.seed(login("saved"), for: page)
 
         let signIn = QRLoginViewController(mode: .douyin, store: store)
         signIn.loadViewIfNeeded()
-        try await pageSets("unfinished")
-        _ = await bridge.seed(login("saved"), for: page)
+        try await pageSets("signed in")
+        do {
+            _ = try await bridge.seed(login("saved"), for: page)
+            XCTFail("wrote the login before over the one being made")
+        } catch NativeBridgeError.signingIn {}
         var held = try await readBack(bridge)
-        XCTAssertEqual(held, all("saved"))
+        XCTAssertEqual(held, all("signed in"), "the login just made waits for the app to read it (#1590)")
 
         store.endSignIn(on: signIn)
-        _ = await bridge.seed(login("saved"), for: page)
+        _ = try await bridge.seed(login("saved"), for: page)
+        held = try await readBack(bridge)
+        XCTAssertEqual(held, all("saved"), "one given up is not a renewed one")
         try await pageSets("renewed")
-        _ = await bridge.seed(login("saved"), for: page)
+        _ = try await bridge.seed(login("saved"), for: page)
         held = try await readBack(bridge)
         XCTAssertEqual(held, all("renewed"), "with the page closed, a new session is a renewed one again")
     }

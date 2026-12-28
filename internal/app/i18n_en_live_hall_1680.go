@@ -1,0 +1,31 @@
+package app
+
+func init() {
+	enText["订阅分组"] = "Groups"
+	enText["未分组"] = "No group"
+	enText["展开分组"] = "Unfold group"
+	enText["收起分组"] = "Fold group"
+	enText["展开全部分组"] = "Unfold all groups"
+	enText["收起全部分组"] = "Fold all groups"
+	enText["直播大厅"] = "Live hall"
+	enText["打开直播大厅"] = "Open the live hall"
+	enText["搜索直播大厅"] = "Search the live hall"
+	enText["刷新直播大厅"] = "Refresh the live hall"
+	enText["返回大厅"] = "Back to the hall"
+	enText["返回播放"] = "Back to playing"
+	enText["关闭大厅"] = "Close the hall"
+	enText["搜索主播、房间或粘贴链接"] = "Search streamers, or paste a link"
+	enText["「%s」的搜索结果"] = "Results for “%s”"
+	enText["这里暂时没有直播"] = "Nothing is on air here now"
+	// Huya's and Douyu's headings.
+	enText["网游竞技"] = "PC games"
+	enText["单机热游"] = "Single-player"
+	enText["手游休闲"] = "Mobile games"
+	enText["娱乐天地"] = "Entertainment"
+	enText["颜值"] = "Beauty"
+	enText["科技文化"] = "Tech & culture"
+	enText["语音互动"] = "Voice chat"
+	enText["语音直播"] = "Voice"
+	enText["正能量"] = "Positive energy"
+	enText["赛车竞技"] = "Racing"
+}

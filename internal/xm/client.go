@@ -316,6 +316,26 @@ func (c *Client) saveSubsLocked() error {
 	return writeAtomic0600(subP, raw)
 }
 
+// RewriteSubs has edit change the subscriptions as their file has them. Nil
+// from edit leaves them alone.
+func (c *Client) RewriteSubs(edit func([]byte) []byte) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	raw, err := json.Marshal(c.subs)
+	if err != nil {
+		return err
+	}
+	if raw = edit(raw); raw == nil {
+		return nil
+	}
+	var subs []Album
+	if err := json.Unmarshal(raw, &subs); err != nil {
+		return err
+	}
+	c.subs = sanitizeAlbums(subs)
+	return c.saveSubsLocked()
+}
+
 func (c *Client) saveHistoryLocked() error {
 	hp := c.historyPath()
 	if hp == "" {

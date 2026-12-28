@@ -17,13 +17,12 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaStyleNotificationHelper
-import dev.margbug.mydouyin.tv.MainActivity
-import dev.margbug.mydouyin.tv.R
+import dev.margbug.mydouyin.tv.AppActivity
 import java.lang.ref.WeakReference
 
 /**
  * Foreground service keeping pure-audio Ximalaya playback (#463), or a phone video under
- * 后台播放 (#752), alive when the screen turns off or the user switches away from [MainActivity].
+ * 后台播放 (#752), alive when the screen turns off or the user switches away from [AppActivity].
  * When the phone hands it a [Player] ([sessionPlayer]: the audio lane, or Ximalaya on the video
  * player) it also hosts a media3 [MediaSession] on it, so the lock screen, the media notification
  * and headset / Bluetooth buttons reach play/pause, seek, ±15/30s and previous/next with the
@@ -116,7 +115,7 @@ class AudioPlaybackService : Service() {
     }
 
     private fun contentIntent(): PendingIntent {
-        val intent = Intent(this, MainActivity::class.java).apply {
+        val intent = Intent(this, AppActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
         return PendingIntent.getActivity(this, REQ_CONTENT, intent, pendingFlags())
@@ -151,17 +150,12 @@ class AudioPlaybackService : Service() {
         val togglePending = serviceAction(ACTION_TOGGLE_PLAY_PAUSE, REQ_TOGGLE)
         val stopPending = serviceAction(ACTION_STOP, REQ_STOP)
 
-        // API 22 SystemUI cannot reliably inflate vector drawables as status bar small icons.
-        val smallIcon = when {
-            Build.VERSION.SDK_INT < Build.VERSION_CODES.N -> R.mipmap.ic_launcher
-            canSkip -> android.R.drawable.ic_media_play
-            else -> R.drawable.mode_ximalaya
-        }
         val playPauseIcon = if (isPlaying) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play
         val playPauseLabel = if (isPlaying) "暂停" else "播放"
 
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(smallIcon)
+            // The status bar tints an icon by its alpha alone: a filled app or mode icon shows as a white block (#1607).
+            .setSmallIcon(android.R.drawable.ic_media_play)
             .setContentTitle(title)
             .setContentText(subtitle)
             .setContentIntent(contentIntent())

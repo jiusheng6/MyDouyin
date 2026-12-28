@@ -547,7 +547,8 @@ func (a *app) syncClip() {
 		}
 	case (a.albumPlaying(s) || c.replay) != c.pl.vp.Playing():
 		if a.albumPlaying(s) || c.replay {
-			c.pl.play(s.v.Album.MusicURL == "")
+			gain, _ := a.sound(a.mode)
+			c.pl.play(gain, s.v.Album.MusicURL == "")
 		} else {
 			c.pl.pause()
 		}
@@ -725,7 +726,7 @@ func (a *app) livePhotoBadge(c *ui.Context, s *slot) {
 	b.Background(ui.RGBA(0, 0, 0, onOff[float32](b.Hovered(), 0.65, 0.45)))
 	b.Children(func() {
 		ui.Icon(c, iconLivePhoto).Size(14, 14).TextColor(white)
-		ui.Text(c, tl(onOff(done || b.Hovered(), "实况 · 再播一遍", "实况"))).FontSize(12).FontWeight(600).TextColor(white)
+		ui.Text(c, tl(onOff(done || b.Hovered(), "实况 · 再播一遍", "实况"))).FontSize(12).FontWeight(boldWeight(600)).TextColor(white)
 	})
 	if b.Clicked() {
 		a.replayClip()
@@ -843,7 +844,7 @@ func (a *app) albumProgress(c *ui.Context, s *slot) {
 // comments or captions.
 func (a *app) albumControls(c *ui.Context, s *slot, w, alpha float32, active bool) {
 	ph, _ := s.photoAt()
-	const base = 20 + 32 + 120 + 33 + 32 + 32 + 4*6 + 24
+	const base = 20 + 32 + 120 + 33 + 32 + 32 + 4*6 + 24 + barFolderNeed
 	fit := a.fitSize(c, ph.W, ph.H, w, base, a.commentsPanel(c))
 	room := w - base - fit.width()
 	fits := func(need float32) bool {
@@ -885,12 +886,13 @@ func (a *app) albumControls(c *ui.Context, s *slot, w, alpha float32, active boo
 			if fits(39) && iconButton(c.Key("pip"), iconPip, 17, onOff(a.pipOn, vid.accent, white), onOff(a.pipOn, "关闭小窗", "小窗")).Clicked() {
 				a.setPip(!a.pipOn)
 			}
+			a.barFolderButton(c, s)
 			a.volumeButton(c)
 			a.fitButton(c, "fit", fit)
 			if iconButton(c.Key("theater"), onOff(a.theater && !a.fullScreen(), iconUnfill, iconFillWindow), 16, white, onOff(a.theater && !a.fullScreen(), "退出网页全屏", "网页全屏")).Clicked() {
 				a.toggleTheater()
 			}
-			full := a.fullScreen()
+			full := a.videoFull()
 			if iconButton(c.Key("full"), onOff(full, iconShrink, iconExpand), 16, white, onOff(full, "退出全屏", "全屏")).Clicked() {
 				a.toggleFullScreen()
 			}
@@ -914,8 +916,7 @@ func (a *app) openPhotoViewer(s *slot) {
 	ps := s.photos()
 	pics := make([]dy.CommentPic, len(ps))
 	for i, ph := range ps {
-		// No Thumb: the viewer would keep it at 256 px under the key the stage reads.
-		pics[i] = dy.CommentPic{Origin: firstNonEmptyURL(ph.FallbackURL, ph.URL)}
+		pics[i] = dy.CommentPic{Thumb: ph.URL, Origin: firstNonEmptyURL(ph.FallbackURL, ph.URL)}
 	}
 	_, i := s.photoAt()
 	if !a.paused {

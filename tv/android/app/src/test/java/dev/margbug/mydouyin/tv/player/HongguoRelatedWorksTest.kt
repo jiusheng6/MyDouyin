@@ -1,12 +1,18 @@
 package dev.margbug.mydouyin.tv.player
 
+import dev.margbug.mydouyin.tv.core.Detail
 import dev.margbug.mydouyin.tv.core.Episode
 import dev.margbug.mydouyin.tv.core.Mode
 import dev.margbug.mydouyin.tv.core.PlayActions
 import dev.margbug.mydouyin.tv.core.PlaySession
+import dev.margbug.mydouyin.tv.core.Route
+import dev.margbug.mydouyin.tv.core.CoreJson
+import dev.margbug.mydouyin.tv.core.hongguoUpdateBadge
+import dev.margbug.mydouyin.tv.ui.hongguoUpdateStartIndex
 import dev.margbug.mydouyin.tv.ui.ShortDrawerTab
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -41,6 +47,34 @@ class HongguoRelatedWorksTest {
 
         val dyDefault = shortFeedButtons(douyinSession(), clean = false, speed = 1f, relatedCount = 0)
         assertFalse("Douyin without related works should not add 相关作品", dyDefault.any { it.action == DockAction.RelatedWorks })
+    }
+
+    @Test
+    fun followedHongguoUpdateStartsAtTheFirstUnseenEpisode() {
+        val card = dev.margbug.mydouyin.tv.core.MediaCard(
+            Mode.HONGGUO,
+            "7701",
+            episode = 2,
+            extra = CoreJson.parseToJsonElement("""{"update":"更新至5集"}""").jsonObject,
+        )
+        val detail = Detail(
+            resumeRouteId = "main",
+            routes = listOf(Route("main", episodes = List(5) { Episode(it, "ep-$it") })),
+        )
+        assertEquals("更新至5集", card.hongguoUpdateBadge)
+        assertEquals(2, hongguoUpdateStartIndex(card, detail))
+    }
+
+    @Test
+    fun newSeasonUpdateStartsAtItsFirstEpisode() {
+        val card = dev.margbug.mydouyin.tv.core.MediaCard(
+            Mode.HONGGUO,
+            "7701",
+            episode = 5,
+            extra = CoreJson.parseToJsonElement("""{"update":"有新季"}""").jsonObject,
+        )
+        val detail = Detail(routes = listOf(Route("main", episodes = listOf(Episode(0, "ep-0")))))
+        assertEquals(0, hongguoUpdateStartIndex(card, detail))
     }
 
     @Test

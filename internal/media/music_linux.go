@@ -195,6 +195,6 @@ func (m *Music) Close() {
 		rel()
 	}
 	if vp != nil {
-		vp.Close()
+		closePlayer(vp)
 	}
 }

@@ -17,6 +17,7 @@ import (
 // synced. The 历史 card says where the phone got to, and opening it plays
 // from there, not from this desktop's episode 20 or season 2's first.
 func TestHGCompanionSyncedProgressPlaysFromThere1156(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		series string
@@ -56,7 +57,7 @@ func TestHGCompanionSyncedProgressPlaysFromThere1156(t *testing.T) {
 			}
 			played := hub.Item{Source: hub.Hongguo, ID: tc.series, Episode: 40, TotalEpisodes: 60,
 				Title: "凡人百世书", Duration: time.Minute, Progress: 25 * time.Second, WatchedAt: time.Now().Add(time.Minute)}
-			if _, err := phone.SyncHistory(ctx, []hub.Item{played}); err != nil {
+			if _, err := phone.SyncHistory(ctx, companion.HistorySync{Items: []hub.Item{played}}); err != nil {
 				t.Fatal(err)
 			}
 			card, ok := a.hub.Get(hub.Hongguo, tc.series)

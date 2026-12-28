@@ -858,6 +858,7 @@ private fun TouchSearchPane(vm: AppViewModel) {
         keyboard?.hide()
         focus.clearFocus()
     }
+    fun typedOrRelated() = state.text.ifBlank { state.related.firstOrNull().orEmpty() }
     Column(Modifier.fillMaxSize().imePadding(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(
             Modifier
@@ -883,12 +884,12 @@ private fun TouchSearchPane(vm: AppViewModel) {
                 textStyle = MaterialTheme.typography.bodyLarge.copy(color = TvColors.text),
                 cursorBrush = SolidColor(accent),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { submit(state.text) }),
+                keyboardActions = KeyboardActions(onSearch = { submit(typedOrRelated()) }),
                 decorationBox = { field ->
                     Box(contentAlignment = Alignment.CenterStart) {
                         if (state.text.isEmpty()) {
                             Text(
-                                if (lockedInfo != null) "搜索 ${lockedInfo.label}…" else "搜索视频、剧集或作者",
+                                state.related.firstOrNull() ?: if (lockedInfo != null) "搜索 ${lockedInfo.label}…" else "搜索视频、剧集或作者",
                                 color = TvColors.textDim,
                                 style = MaterialTheme.typography.bodyLarge,
                             )
@@ -898,7 +899,7 @@ private fun TouchSearchPane(vm: AppViewModel) {
                 },
             )
             if (state.text.isNotEmpty()) PillButton("清空", vm::clearInput)
-            PillButton("搜索", { submit(state.text) }, selected = true)
+            PillButton("搜索", { submit(typedOrRelated()) }, selected = true)
         }
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
             val listWidth = maxWidth
@@ -929,6 +930,7 @@ private fun TouchSearchPane(vm: AppViewModel) {
                 contentPadding = PaddingValues(bottom = 24.dp),
             ) {
                 if (state.text.isBlank()) {
+                    if (state.related.isNotEmpty()) item { SearchWords("当前视频相关", state.related, ::submit) }
                     if (state.suggest.recent.isNotEmpty()) item {
                         SearchWords("最近搜索", state.suggest.recent, ::submit)
                         PillButton("清空最近搜索", { vm.deleteRecent("") })
@@ -1005,9 +1007,9 @@ fun HistoryPane(vm: AppViewModel) {
         }
         when (val h = records) {
             Load.Loading -> StatusMessage("加载中…")
-            is Load.Failed -> ErrorPane(vm, h.error, retry = if (local) vm::refreshBookmarks else vm::refreshHistory)
+            is Load.Failed -> ErrorPane(vm, h.error, retry = { if (local) vm.refreshBookmarks() else vm.refreshHistory() })
             is Load.Ready -> if (h.value.isEmpty()) {
-                StatusMessage(if (local) "长按卡片或在播放时加入本地收藏" else if (vm.settings.incognito) INCOGNITO_HISTORY_NOTE else "还没有观看记录")
+                StatusMessage(if (local) "长按卡片或在播放时加入本地收藏" else if (vm.settings.hidesHistory) INCOGNITO_HISTORY_NOTE else "还没有观看记录")
             } else {
                 val cards = if (selected == null) h.value else h.value.filter { it.source == selected }
                 BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -1295,6 +1297,7 @@ private fun LazyListScope.generalSettingsItems(
         }
     }
     item { SettingRow("界面模式", vm.interfaceMode.label) { vm.cycleInterfaceMode() } }
+    item(key = "app-icon") { TvAppIconSetting(vm) }
     item {
         if (isTv) {
             SettingRow("播放时间显示", vm.tvPlayerClockMode.label) { vm.cycleTvPlayerClockMode() }
@@ -1303,6 +1306,7 @@ private fun LazyListScope.generalSettingsItems(
         }
     }
     if (isTv) item { SettingRow("短视频底部进度条", if (vm.tvShortProgressHidden) "隐藏" else "显示") { vm.toggleTvShortProgressHidden() } }
+    if (isTv) item { SettingRow("隐藏短视频作者与标题", onOff(vm.tvShortCaptionHidden)) { vm.toggleTvShortCaptionHidden() } }
     item { SettingRow("竖屏氛围光", if (s.oledPureBlack) "OLED 纯黑" else "柔光") { set { it.copy(oledPureBlack = !it.oledPureBlack) } } }
     item {
         SettingRow("短视频画面缩放", s.shortVideoScale.label) {
@@ -1316,6 +1320,7 @@ private fun LazyListScope.generalSettingsItems(
     item {
         SettingRow("无痕模式（停止并隐藏观看记录）", onOff(s.incognito)) { set { it.copy(incognito = !it.incognito) } }
     }
+    item(key = "incognito-sources") { IncognitoSources(vm, s, set) }
     item { SettingRow("导入导出与 WebDAV", "设置与登录会话") { vm.showPage(Page.COMPANION) } }
     item { SettingsHeader("版本与更新") }
     item { SettingRow("当前版本", appVersionLine(LocalContext.current)) { vm.checkUpdate() } }
@@ -1325,6 +1330,24 @@ private fun LazyListScope.generalSettingsItems(
     item { SettingRow("诊断信息", "查看与复制") { vm.openDiagnostics() } }
     vm.update.release?.let { release -> item(key = "update-card") { UpdateCard(vm, vm.update, release) } }
 }
+
+/** 按平台单独设置 under 无痕模式 (#1645). */
+@Composable
+private fun IncognitoSources(vm: AppViewModel, s: TvSettings, set: ((TvSettings) -> TvSettings) -> Unit) {
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        SettingRow("无痕模式按平台单独设置", if (expanded) "收起" else incognitoSourcesSummary(s)) { expanded = !expanded }
+        if (expanded) ModeGroup.allModes(vm.modes).forEach { m ->
+            val on = s.incognitoFor(m)
+            SettingRow("${vm.modeInfo(m).label} 无痕模式", if (m in s.incognitoSources) "${onOff(on)} · 单独设置" else onOff(on)) {
+                set { it.withIncognito(m, !on) }
+            }
+        }
+    }
+}
+
+internal fun incognitoSourcesSummary(s: TvSettings): String =
+    if (s.incognitoSources.isEmpty()) "全部跟随总开关" else "${s.incognitoSources.size} 个单独设置"
 
 private fun LazyListScope.danmakuSubtitleSettingsItems(
     s: TvSettings,
@@ -1442,6 +1465,13 @@ private fun LazyListScope.platformAccountSettingsItems(
                     vm.toggleDouyinChannel(tab.id)
                 }
             }
+            item(key = "douyin-keyword-add") { TvKeywordAdder(vm::addDouyinKeywords) }
+            items(s.douyinFilter.keywords, key = { "douyin-keyword:$it" }) { word ->
+                SettingRow(stringResource(R.string.dy_keyword, word), stringResource(R.string.dy_keyword_remove)) { vm.removeDouyinKeyword(word) }
+            }
+            item {
+                SettingRow(stringResource(R.string.dy_ai_notice), onOff(s.showAINotice)) { set { it.copy(showAINotice = !it.showAINotice) } }
+            }
             item {
                 SettingRow(stringResource(R.string.dy_skip_ads), onOff(s.skipAds)) { set { it.copy(skipAds = !it.skipAds) } }
             }
@@ -1488,7 +1518,7 @@ private fun LazyListScope.platformAccountSettingsItems(
         }
     }
     if (Mode.HONGGUO !in hidden) {
-        item { SettingsHeader("红果短剧") }
+        item { SettingsHeader("红果") }
         item {
             val label = if (s.hongguoResolution == 0) "自动" else "${s.hongguoResolution}p"
             SettingRow("红果偏好分辨率", label) {
@@ -1737,6 +1767,39 @@ private fun SettingsHeader(text: String) {
     Text(text, style = MaterialTheme.typography.titleMedium, color = LocalAccent.current, modifier = Modifier.padding(top = 14.dp, bottom = 2.dp))
 }
 
+/** Adds to 屏蔽关键词 (#1479): OK opens the box and the input method with it, so moving past raises neither. */
+@Composable
+private fun TvKeywordAdder(onAdd: (String) -> Unit) {
+    var typing by remember { mutableStateOf(false) }
+    if (!typing) return SettingRow(stringResource(R.string.dy_keywords), stringResource(R.string.dy_keyword_add)) { typing = true }
+    var draft by remember { mutableStateOf("") }
+    val focus = remember { FocusRequester() }
+    val label = stringResource(R.string.dy_keywords)
+    LaunchedEffect(Unit) { focus.requestFocus() }
+    fun close() {
+        onAdd(draft)
+        typing = false
+    }
+    BackHandler { typing = false }
+    Box(
+        Modifier.fillMaxWidth().height(52.dp).background(TvColors.surfaceHigh, RoundedCornerShape(12.dp))
+            .border(TvDims.focusBorder, TvColors.focusRing, RoundedCornerShape(12.dp)).padding(horizontal = 18.dp),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        if (draft.isEmpty()) Text(stringResource(R.string.dy_keywords_hint), style = MaterialTheme.typography.bodyMedium, color = TvColors.textFaint, maxLines = 1)
+        BasicTextField(
+            value = draft,
+            onValueChange = { draft = it },
+            singleLine = true,
+            textStyle = MaterialTheme.typography.bodyLarge.copy(color = TvColors.text),
+            cursorBrush = SolidColor(LocalAccent.current),
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+            keyboardActions = KeyboardActions(onDone = { close() }),
+            modifier = Modifier.fillMaxWidth().focusRequester(focus).semantics { contentDescription = label },
+        )
+    }
+}
+
 @Composable
 internal fun SettingRow(
     label: String,
@@ -1840,7 +1903,7 @@ fun CompanionPane(vm: AppViewModel) {
                     color = TvColors.text,
                 )
                 if (c.capabilities.isNotEmpty()) Text("能力：" + c.capabilities.joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = TvColors.textDim)
-                if (c.lastSyncAt.isNotEmpty()) Text("上次同步：${c.lastSyncAt}", style = MaterialTheme.typography.bodySmall, color = TvColors.textDim)
+                if (c.lastSyncAt.isNotEmpty()) Text("上次同步：${companionSyncTime(c.lastSyncAt)}", style = MaterialTheme.typography.bodySmall, color = TvColors.textDim)
             }
             if (c.paired && c.saved.isEmpty()) {
                 PillButton("立即同步", vm::syncCompanion, selected = true)
@@ -1964,7 +2027,7 @@ private fun SavedCompanionRow(item: SavedCompanion, vm: AppViewModel) {
     val subtitle = buildString {
         append("${item.host}:${item.port}")
         if (item.lastSyncAt.isNotEmpty()) {
-            append(" · 上次同步：${item.lastSyncAt}")
+            append(" · 上次同步：${companionSyncTime(item.lastSyncAt)}")
         }
         if (item.hasSnapshot) {
             append("（已缓存 ${item.snapshotFiles} 项配置）")

@@ -162,6 +162,12 @@ private fun cardCompactCount(n: Long): String = formatCountCN(n.coerceAtMost(Int
 /** 漫剧 vs 真人剧: Hongguo marks the kind in `contentTypeLabel`. */
 internal fun MediaCard.isComicDrama(): Boolean = extraText("contentTypeLabel").contains("漫") || badge.contains("漫剧")
 
+private val CLOCK = Regex("""\d+(:\d{2}){1,2}""")
+
+/** [MediaCard.badge], unless it is the video's length, which phone cards show at the cover's bottom right (#1664). */
+internal val MediaCard.coverBadge: String
+    get() = if (durationSec > 0 && CLOCK.matches(badge)) "" else badge
+
 private val HongguoLiveCoral = Color(0xFFFF5A4E)
 private val HongguoComicIndigo = Color(0xFF6366F1)
 private val LiveGreen = Color(0xFF22C55E)
@@ -274,10 +280,10 @@ internal fun ShortVideoCard(
             seed = "${card.source.id}/${card.id}",
             title = card.title,
             modifier = Modifier.fillMaxWidth().aspectRatio(coverRatio).testTag(SHORT_CARD_COVER_TAG),
-            topStart = card.badge.takeIf { it.isNotEmpty() }?.let { { ArtworkBadge(it) } },
+            topStart = card.coverBadge.takeIf { it.isNotEmpty() }?.let { { ArtworkBadge(it) } },
             bottomEnd = card.durationSec.takeIf { it > 0 }?.let { { ArtworkBadge(formatTime(it.toLong())) } },
         )
-        TitleText(card.title.ifBlank { card.subtitle }, lines = 2)
+        TitleText(card.title.ifBlank { card.subtitle }, lines = if (card.source.id == "xhs") 3 else 2)
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
             AvatarBadgeView(card.author.ifBlank { card.title }, url = avatar, size = 16.dp)
             MetaText(card.author, Modifier.weight(1f))
@@ -323,7 +329,7 @@ internal fun DramaPosterCard(card: MediaCard, cover: String, modifier: Modifier 
             topEnd = { PosterMetrics(card) },
             bottomEnd = episodeBadge(card)?.let { { ArtworkBadge(it) } },
         )
-        TitleText(card.title, lines = 1)
+        TitleText(card.title, lines = if (card.source.id == "xhs") 3 else 1)
         val meta = listOf(card.extraText("contentTypeLabel").ifEmpty { card.badge.takeIf { card.score.isNotEmpty() }.orEmpty() }, card.subtitle)
             .filter { it.isNotBlank() }
             .joinToString(" · ")
@@ -427,9 +433,9 @@ internal fun LandscapeVideoCard(vm: AppViewModel, card: MediaCard, cover: String
             Column(Modifier.padding(horizontal = 7.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 Box(Modifier.fillMaxWidth().height(38.dp)) { TitleText(card.title, lines = 2) }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                    if (card.badge.isNotEmpty()) {
+                    if (card.coverBadge.isNotEmpty()) {
                         PhoneText(
-                            card.badge,
+                            card.coverBadge,
                             Modifier.border(1.dp, accent.copy(alpha = 0.6f), RoundedCornerShape(3.dp)).padding(horizontal = 3.dp),
                             style = PhoneTypography.badge.copy(fontSize = 9.5.sp),
                             color = accent,

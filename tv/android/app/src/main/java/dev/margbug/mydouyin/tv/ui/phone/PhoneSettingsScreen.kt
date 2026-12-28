@@ -64,6 +64,8 @@ import dev.margbug.mydouyin.tv.ui.RELEASE_PAGE
 import dev.margbug.mydouyin.tv.ui.UpdateUi
 import dev.margbug.mydouyin.tv.ui.releaseSourceLabel
 import dev.margbug.mydouyin.tv.ui.appVersionLine
+import dev.margbug.mydouyin.tv.ui.companionSyncTime
+import dev.margbug.mydouyin.tv.ui.incognitoSourcesSummary
 import dev.margbug.mydouyin.tv.ui.designsystem.MyDouyinColors
 import dev.margbug.mydouyin.tv.ui.designsystem.MyDouyinRadius
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneCard
@@ -185,7 +187,7 @@ private fun settingsDiagnosticsReport(vm: AppViewModel, coreSummary: String, hea
     val signedIn = vm.modes.filter { vm.isSignedIn(it.id) }.joinToString(", ") { it.id.id }.ifEmpty { "无" }
     val c = vm.companion
     val peer = when {
-        c.paired -> "${c.peerName} (${c.host}:${c.port}, ${if (c.online) "在线" else "离线"}, ${c.lastSyncAt.ifEmpty { "未同步" }})"
+        c.paired -> "${c.peerName} (${c.host}:${c.port}, ${if (c.online) "在线" else "离线"}, ${if (c.lastSyncAt.isEmpty()) "未同步" else companionSyncTime(c.lastSyncAt)})"
         else -> "未配对"
     }
     return """
@@ -251,11 +253,13 @@ internal fun PhoneSettingsScreen(vm: AppViewModel) {
             when (current) {
                 SettingsSubpage.DANMAKU -> PhoneDanmakuSettingsPage(vm, pop, openPicker)
                 SettingsSubpage.PLATFORMS -> PhonePlatformManagementPage(vm, pop)
+                SettingsSubpage.TABS -> PhoneTabsSettingsPage(vm, pop)
                 SettingsSubpage.ACCOUNTS -> PhoneAccountsProxyPage(vm, pop, openPicker)
                 SettingsSubpage.PLUGINS -> PhonePluginMarketScreen(vm, pop)
                 SettingsSubpage.OVERLAY -> PhoneOverlaySettingsPage(vm, pop, openPicker)
                 SettingsSubpage.GESTURES -> PhoneQuadrantSettingsPage(vm, pop, openPicker)
                 SettingsSubpage.LOCKS -> PhonePlatformLocksPage(vm, pop)
+                SettingsSubpage.INCOGNITO -> PhoneIncognitoSourcesPage(vm, pop)
             }
         }
     }
@@ -349,6 +353,8 @@ private fun SettingsMainList(
                     )
                 }
                 PhoneHairlineDivider()
+                SettingsValueRow(PhoneIcons.Grid, "应用图标", vm.appIcon.label) { openPicker(appIconPicker(vm)) }
+                PhoneHairlineDivider()
                 SettingsValueRow(PhoneIcons.Discover, "默认启动平台", vm.modeInfo(effectiveDefaultMode(s, hidden, vm.modes)).label) {
                     openPicker(defaultModePicker(vm))
                 }
@@ -417,6 +423,8 @@ private fun SettingsMainList(
                     subtitle = if (s.incognito) "已开启 · 不再记录观看进度，继续观看与观看记录暂时隐藏" else "开启后停止记录并隐藏继续观看，关闭后旧记录恢复显示",
                 ) { on -> set { it.copy(incognito = on) } }
                 PhoneHairlineDivider()
+                SettingsValueRow(PhoneIcons.EyeOff, SettingsSubpage.INCOGNITO.title, incognitoSourcesSummary(s)) { push(SettingsSubpage.INCOGNITO) }
+                PhoneHairlineDivider()
                 SettingsSwitchRow(PhoneIcons.SkipForward, "自动连播下一集", s.autoplayNext) { on -> set { it.copy(autoplayNext = on) } }
                 PhoneHairlineDivider()
                 SettingsSwitchRow(
@@ -469,6 +477,11 @@ private fun SettingsMainList(
             val configurablePlugins = vm.modes.filter { it.id !in hidden && vm.modeSupportsPluginSettings(it.id) }
             PhoneSectionGroup(title = "平台与账号") {
                 SettingsValueRow(PhoneIcons.Grid, SettingsSubpage.PLATFORMS.title, "$visibleModeCount/${allModes.size}") { push(SettingsSubpage.PLATFORMS) }
+                PhoneHairlineDivider()
+                SettingsValueRow(
+                    PhoneIcons.ListIcon, SettingsSubpage.TABS.title, "",
+                    subtitle = "把常看的标签排到前面，不看的关掉",
+                ) { push(SettingsSubpage.TABS) }
                 PhoneHairlineDivider()
                 SettingsValueRow(PhoneIcons.User, SettingsSubpage.ACCOUNTS.title, "$signedInCount 已登录") { push(SettingsSubpage.ACCOUNTS) }
                 PhoneHairlineDivider()
@@ -595,7 +608,7 @@ private fun CompanionSummaryRow(vm: AppViewModel) {
         else -> "未配对 · 去连接"
     }
     val subtitle = when {
-        c.online && c.lastSyncAt.isNotEmpty() -> "上次同步：${c.lastSyncAt}"
+        c.online && c.lastSyncAt.isNotEmpty() -> "上次同步：${companionSyncTime(c.lastSyncAt)}"
         c.online -> "点击管理同步与伴侣能力"
         c.paired && c.peerName.isNotEmpty() -> "${c.peerName} · 离线缓存可用，点击查看"
         c.paired -> "点击查看离线缓存与重连"

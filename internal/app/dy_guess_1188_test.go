@@ -46,6 +46,11 @@ func guessClient(t *testing.T, w *guessWeb) *dy.Client {
 	t.Helper()
 	tr := &http.Transport{}
 	tr.RegisterProtocol("https", w)
+	return guessClientOn(t, tr)
+}
+
+func guessClientOn(t *testing.T, tr *http.Transport) *dy.Client {
+	t.Helper()
 	c, err := dy.NewAt(t.TempDir(), tr)
 	if err != nil {
 		t.Fatal(err)
@@ -60,6 +65,7 @@ func guessClient(t *testing.T, w *guessWeb) *dy.Client {
 // 抖音热搜: asked for once, ten others at 换一换, a press on one searches
 // for it. Its switch and 隐藏抖音热搜 hide each their own list (#1188).
 func TestDouyinGuessSearch1188(t *testing.T) {
+	t.Parallel()
 	web := &guessWeb{}
 	file := filepath.Join(t.TempDir(), "settings.json")
 	a := withRoots(&app{mode: modeDouyin, pages: []*page{stub("推荐", 1)}, posted: make(chan func(), 8)})
@@ -125,6 +131,7 @@ func TestDouyinGuessSearch1188(t *testing.T) {
 // Hidden, 猜你想搜 is neither shown nor asked for, 抖音热搜 stays, and the
 // switch is kept across a restart apart from 隐藏抖音热搜 (#1188).
 func TestHideDouyinGuessPersists1188(t *testing.T) {
+	t.Parallel()
 	web := &guessWeb{}
 	file := filepath.Join(t.TempDir(), "settings.json")
 	a := withRoots(&app{mode: modeDouyin, pages: []*page{stub("推荐", 1)}, posted: make(chan func(), 8)})

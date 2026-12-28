@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -85,7 +86,7 @@ func TestFanqieDiscoverFiltersCategoryRoutingAndSearchTags1308(t *testing.T) {
 			seenLandingCat = u.Query().Get("category_id")
 			seenLandingGender = u.Query().Get("query_gender")
 			seenLandingStatus = u.Query().Get("book_status")
-			return &sdk.Response{StatusCode: 200, Body: []byte(`{"code":0,"message":"SUCCESS","data":{"offset":10,"has_more":true,"category":{"id":7,"name":"玄幻","description":""},"rule":{"book_status":[{"name":"全部","value":"2"},{"name":"完结","value":"0"}]},"book_info":[{"book_id":"9001","book_name":"玄幻分类书","author":"玄幻作者","category":"玄幻","score":"9.5","word_number":"800000","thumb_url":"https://p3-reading-sign.fqnovelpic.com/c.jpg"}]}}`)}, nil
+			return &sdk.Response{StatusCode: 200, Body: fmt.Appendf(nil, `{"code":0,"message":"SUCCESS","data":{"offset":%d,"has_more":true,"category":{"id":7,"name":"玄幻","description":""},"rule":{"book_status":[{"name":"全部","value":"2"},{"name":"完结","value":"0"}]},"book_info":[{"book_id":"9001","book_name":"玄幻分类书","author":"玄幻作者","category":"玄幻","score":"9.5","word_number":"800000","thumb_url":"https://p3-reading-sign.fqnovelpic.com/c.jpg"}]}}`, adaptAtoi(u.Query().Get("offset"))+10)}, nil
 		default:
 			return &sdk.Response{StatusCode: 404, Body: []byte(`{}`)}, nil
 		}
@@ -133,18 +134,19 @@ func TestFanqieDiscoverFiltersCategoryRoutingAndSearchTags1308(t *testing.T) {
 
 	// 3. Picking category + gender + upstream filter routes through CategoryLanding and exposes upstream groups.
 	var catPage FeedPage
-	q := url.QueryEscape("gender=1&category=7&book_status=0")
+	q := url.QueryEscape("gender=1&category=7&status=0")
 	if code := call(t, c, "GET", "/api/v1/modes/fanqie/feed?channel=discover&filter="+q, nil, &catPage); code != http.StatusOK {
 		t.Fatalf("discover category: HTTP %d", code)
 	}
 	if seenLandingCat != "7" || seenLandingGender != "1" || seenLandingStatus != "0" {
 		t.Fatalf("CategoryLanding params cat=%q gender=%q status=%q", seenLandingCat, seenLandingGender, seenLandingStatus)
 	}
-	if len(catPage.Items) != 1 || catPage.Items[0].ID != "9001" || !catPage.HasMore || catPage.NextCursor != "10" {
+	// One book is no screenful, so four more pages were read (#1718).
+	if len(catPage.Items) != 1 || catPage.Items[0].ID != "9001" || !catPage.HasMore || catPage.NextCursor != "50" {
 		t.Fatalf("category page = %+v", catPage)
 	}
-	if !slices.ContainsFunc(catPage.Filters, func(g FilterGroup) bool { return g.Key == "book_status" && g.Label == "状态" }) {
-		t.Fatalf("expected upstream book_status filter group, got %+v", catPage.Filters)
+	if !slices.ContainsFunc(catPage.Filters, func(g FilterGroup) bool { return g.Key == "status" && g.Label == "状态" && g.Options[0].Value == "" }) {
+		t.Fatalf("expected upstream status filter group, got %+v", catPage.Filters)
 	}
 
 	// 4. Search cards populate Score, Badge, Extra["category"], Extra["tags"], and Extra["status"].

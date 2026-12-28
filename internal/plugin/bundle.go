@@ -17,7 +17,54 @@ import (
 const (
 	maxBundleFileBytes    = 8 << 20  // 8 MiB per file inside a plugin bundle
 	maxBundleArchiveBytes = 24 << 20 // 24 MiB max archive size
+	// MaxArchiveBytes is the largest .zip / .mdp package a client may send.
+	MaxArchiveBytes = maxBundleArchiveBytes
 )
+
+// SyncDir is where a companion sync carries plugin packages, one directory a
+// plugin, under the user's config directory.
+const SyncDir = "Douyin/plugins/"
+
+// SyncFiles is every external plugin's package as a companion sync carries
+// it, by path.
+func (r *Registry) SyncFiles() (map[string][]byte, error) {
+	bundles, err := r.ExportExternal()
+	if err != nil {
+		return nil, err
+	}
+	files := map[string][]byte{}
+	for _, b := range bundles {
+		files[SyncDir+b.ID+"/manifest.json"] = b.ManifestJSON
+		for name, data := range b.Files {
+			files[SyncDir+b.ID+"/"+name] = data
+		}
+	}
+	return files, nil
+}
+
+// SyncBundles gathers the plugin packages among a companion sync's files, by
+// plugin ID.
+func SyncBundles(files map[string][]byte) map[string]Bundle {
+	bundles := map[string]Bundle{}
+	for rel, data := range files {
+		rel, ok := strings.CutPrefix(rel, SyncDir)
+		id, name, inDir := strings.Cut(rel, "/")
+		if !ok || !inDir || validatePluginID(id) != nil {
+			continue
+		}
+		b := bundles[id]
+		if b.Files == nil {
+			b = Bundle{ID: id, Files: map[string][]byte{}}
+		}
+		if name == "manifest.json" {
+			b.ManifestJSON = data
+		} else {
+			b.Files[name] = data
+		}
+		bundles[id] = b
+	}
+	return bundles
+}
 
 // BundleFromPath reads a plugin Bundle from a directory path, a direct path to
 // manifest.json, or a .zip / .mdp archive file.

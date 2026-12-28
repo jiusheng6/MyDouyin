@@ -12,6 +12,11 @@ var enTextWave12Tweaks = map[string]string{
 	"弹幕字体大小调节": "Danmaku font size slider",
 	"调整播放画面中弹幕的字号，与播放栏「弹幕设置」中的字号同步": "Adjust danmaku font size on the playback stage, synced with the player bar's Danmaku Settings",
 
+	// #1560 danmaku font weight
+	"弹幕字体粗细":   "Danmaku font weight",
+	"弹幕字体粗细选择": "Danmaku font weight selector",
+	"觉得弹幕偏粗时可以调细，与播放栏「弹幕设置」中的粗细同步。字体没有的粗细会用相近的代替": "Pick a lighter weight if danmaku looks too heavy; synced with the player bar's Danmaku Settings. A weight the font lacks falls back to the nearest one",
+
 	// #1224 per-plugin Up/Down & wheel granularity control
 	"跟随默认":         "Follow default",
 	"↑/↓ 键":        "Up/Down keys",
@@ -20,6 +25,15 @@ var enTextWave12Tweaks = map[string]string{
 	"插件 ↑/↓ 键行为选择": "Plugin Up/Down key action selector",
 	"插件画面滚轮行为选择":   "Plugin stage wheel action selector",
 	"为已安装的插件单独设置播放时的 ↑/↓ 方向键与画面滚轮行为，默认跟随插件与全局设置": "Configure Up/Down key and stage wheel behavior individually per installed plugin; defaults to plugin and global settings",
+
+	// #1449 how a plugin's picture fits its stage
+	"完整显示":     "Show whole",
+	"铺满裁剪":     "Fill and crop",
+	"插件画面适配选择": "Plugin picture fit selector",
+
+	// #1539 the wheel over a timeline post's video
+	"滚动界面": "Scroll the page",
+	"鼠标停在帖子的视频上时，滚轮默认滚动界面，也可以改为调节音量；按住 Alt 滚动临时改为另一种操作": "Over a post's video the wheel scrolls the page by default, or changes the volume if you choose so; hold Alt while turning to do the other for the moment",
 }
 
 func init() {

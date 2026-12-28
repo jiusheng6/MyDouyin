@@ -143,7 +143,8 @@ func TestMyLivePandaLiveFollowing(t *testing.T) {
 	if err := l.follows.AddGroup("Other group"); err != nil {
 		t.Fatal(err)
 	}
-	l.groupFilter, l.onlyLive = "Other group", true
+	l.foldGroup("Other group", true)
+	l.onlyLive = true
 	a.liveFilterPlatform(p)
 	env.settle()
 	click := func(label string) {
@@ -209,7 +210,7 @@ func TestMyLivePandaLiveFollowing(t *testing.T) {
 		t.Fatal("recommendations still reference account follows")
 	}
 	click("虎牙")
-	if l.groupFilter != "Other group" || !l.onlyLive {
+	if !slices.Contains(l.follows.CollapsedGroups(), "Other group") || !l.onlyLive {
 		t.Fatal("PandaLive overwrote filters of other platforms")
 	}
 }
@@ -231,7 +232,8 @@ func TestMyLivePandaLiveFollowingGuestAndRestore(t *testing.T) {
 	if err := l.follows.AddGroup("Other group"); err != nil {
 		t.Fatal(err)
 	}
-	l.groupFilter, l.onlyLive = "Other group", true
+	l.foldGroup("Other group", true)
+	l.onlyLive = true
 	a.liveSubscribeSearchRoom(livepkg.SearchRoom{Platform: p, RoomID: "local", Anchor: "Local", State: livepkg.StateOffline})
 	if err := env.tt.Click("我的关注"); err != nil {
 		t.Fatal(err)

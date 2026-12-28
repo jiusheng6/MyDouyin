@@ -131,7 +131,8 @@ func (s *xhsSite) serve(w http.ResponseWriter, r *http.Request) {
 			io.WriteString(w, `{"success":true,"code":0,"msg":"成功","data":{}}`)
 		}
 	case "/api/sns/web/v2/user/me":
-		if len(sessions) > 0 && sessions[0] == "member" {
+		// "overseas" is an account of the international edition (#1563).
+		if len(sessions) > 0 && sessions[0] == map[bool]string{false: "member", true: "overseas"}[r.Host == "webapi.rednote.com"] {
 			io.WriteString(w, `{"success":true,"code":0,"data":{"user_id":"u1","nickname":"CADxwz"}}`)
 		} else {
 			io.WriteString(w, `{"success":true,"code":0,"data":{"guest":true,"user_id":"g1"}}`)
@@ -150,22 +151,39 @@ func (s *xhsSite) take() []xhsSent {
 	return out
 }
 
+var (
+	xhsCompiledOnce sync.Once
+	xhsCompiled     *compiledPlugin
+	xhsManifest     Manifest
+	xhsCompileErr   error
+)
+
 // open starts an xhs instance on the real hostnames, all routed to the site.
 func (s *xhsSite) open(t *testing.T, profileDir string) *scriptInstance {
 	t.Helper()
-	sub, err := fs.Sub(builtinFS, "builtin/xhs")
-	if err != nil {
-		t.Fatal(err)
+	xhsCompiledOnce.Do(func() {
+		sub, err := fs.Sub(builtinFS, "builtin/xhs")
+		if err != nil {
+			xhsCompileErr = err
+			return
+		}
+		m, err := readManifestFromFS(sub, true, "")
+		if err != nil {
+			xhsCompileErr = err
+			return
+		}
+		cp, err := compilePluginFS(m, sub)
+		if err != nil {
+			xhsCompileErr = err
+			return
+		}
+		xhsManifest = m
+		xhsCompiled = cp
+	})
+	if xhsCompileErr != nil {
+		t.Fatal(xhsCompileErr)
 	}
-	m, err := readManifestFromFS(sub, true, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	cp, err := compilePluginFS(m, sub)
-	if err != nil {
-		t.Fatal(err)
-	}
-	inst, err := newScriptInstance(m, RuntimeConfig{BaseURL: m.Network.BaseURL, ProfileDir: profileDir, Direct: true}, nil, cp)
+	inst, err := newScriptInstance(xhsManifest, RuntimeConfig{BaseURL: xhsManifest.Network.BaseURL, ProfileDir: profileDir, Direct: true}, nil, xhsCompiled)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -214,6 +232,7 @@ func xhsSignedIn(t *testing.T, step string, inst *scriptInstance) {
 // then sends it alone, and so does a restart. #1153: the status reply said
 // success without a code_status, which failed a sign-in that had worked.
 func TestXHSQRLoginKeepsTheAccountSession(t *testing.T) {
+	t.Parallel()
 	for _, confirm := range []xhsConfirm{confirmInBody, confirmInBodyAndCookie, confirmCookieOnly, confirmUserinfoCookie} {
 		t.Run(confirm.String(), func(t *testing.T) {
 			site := newXHSSite(t, confirm)
@@ -295,6 +314,7 @@ func TestXHSQRLoginKeepsTheAccountSession(t *testing.T) {
 // The status endpoint can still say "scanned" right after userinfo says
 // confirmed (live, 2026-12-19): the QR stays valid and the next poll signs in.
 func TestXHSQRLoginWaitsForALaggingStatus(t *testing.T) {
+	t.Parallel()
 	site := newXHSSite(t, confirmInBody)
 	site.statusLag.Store(1)
 	inst := site.open(t, t.TempDir())
@@ -317,6 +337,7 @@ func TestXHSQRLoginWaitsForALaggingStatus(t *testing.T) {
 // the dialog waits a few polls, then says so and offers the Cookie import,
 // and the plugin is not left believing it signed in.
 func TestXHSQRLoginSaysWhenNoSessionArrives(t *testing.T) {
+	t.Parallel()
 	site := newXHSSite(t, confirmNever)
 	inst := site.open(t, t.TempDir())
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -342,6 +363,7 @@ func TestXHSQRLoginSaysWhenNoSessionArrives(t *testing.T) {
 // The code is the web's: one https link that the 小红书 app and WeChat both
 // open, so the dialog offers both.
 func TestXHSQRCodeOffersAppAndWeChat(t *testing.T) {
+	t.Parallel()
 	site := newXHSSite(t, confirmInBody)
 	inst := site.open(t, t.TempDir())
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -358,6 +380,7 @@ func TestXHSQRCodeOffersAppAndWeChat(t *testing.T) {
 // A pasted browser cookie replaces the visitor session the site set on
 // .xiaohongshu.com instead of being sent after it.
 func TestXHSImportedCookieReplacesVisitorSession(t *testing.T) {
+	t.Parallel()
 	site := newXHSSite(t, confirmInBody)
 	inst := site.open(t, t.TempDir())
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -382,6 +405,7 @@ func TestXHSImportedCookieReplacesVisitorSession(t *testing.T) {
 // #1153: the cookie can be pasted as the browser gives it: a Copy as cURL
 // (bash or cmd), a Cookie header, or an exported JSON list.
 func TestXHSImportsCookieAsTheBrowserCopiesIt(t *testing.T) {
+	t.Parallel()
 	a1 := strings.Repeat("a", 52)
 	for name, paste := range map[string]string{
 		"curl bash": "curl 'https://edith.xiaohongshu.com/api/sns/web/v2/user/me' \\\n  -H 'accept: application/json' \\\n  -b 'a1=" + a1 + "; web_session=member; xsecappid=xhs-pc-web' \\\n  -H 'origin: https://www.xiaohongshu.com'",
@@ -402,6 +426,7 @@ func TestXHSImportsCookieAsTheBrowserCopiesIt(t *testing.T) {
 // A cookie that isn't signed in is refused with the reason, and leaves the
 // plugin signed out rather than believing it.
 func TestXHSRefusesACookieThatIsNotSignedIn(t *testing.T) {
+	t.Parallel()
 	for paste, want := range map[string]string{
 		"a1=" + strings.Repeat("a", 52) + "; web_session=visitor-9": "未登录（访客）",
 		"a1=" + strings.Repeat("a", 52) + "; webId=x":               "没有 web_session",
@@ -425,9 +450,11 @@ func TestXHSRefusesACookieThatIsNotSignedIn(t *testing.T) {
 // six times. The QR code never appeared within the dialog's 20 s and 自检's
 // home feed ran past its 12 s, though neither needs that host to answer.
 func TestXHSStalledSecurityHostHoldsNeitherQRNorHomeFeed(t *testing.T) {
+	t.Parallel()
 	site := newXHSSite(t, confirmInBody)
 	site.stall = "as.xiaohongshu.com"
 	inst := site.open(t, t.TempDir())
+	inst.testMaxTimeout = 200 * time.Millisecond
 
 	var wg sync.WaitGroup
 	wg.Go(func() {
@@ -455,6 +482,7 @@ func TestXHSStalledSecurityHostHoldsNeitherQRNorHomeFeed(t *testing.T) {
 // & Headers, multiline Request Headers, Application->Cookies TSV, and minimal
 // web_session-only cookie) must all import and verify cleanly.
 func TestXHSImportsCookieWindowsDevToolsFormats1243(t *testing.T) {
+	t.Parallel()
 	a1 := strings.Repeat("b", 52)
 	cases := map[string]string{
 		"curl cmd escaped percent and inner quote": "curl ^\"https://edith.xiaohongshu.com/api/sns/web/v2/user/me^\" ^\r\n" +
@@ -483,6 +511,7 @@ func TestXHSImportsCookieWindowsDevToolsFormats1243(t *testing.T) {
 	}
 	for name, paste := range cases {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			inst := newXHSSite(t, confirmInBody).open(t, t.TempDir())
 			if err := inst.ImportCookie(paste); err != nil {
 				t.Fatalf("ImportCookie: %v", err)
@@ -497,6 +526,7 @@ func TestXHSImportsCookieWindowsDevToolsFormats1243(t *testing.T) {
 // ensureSession due to a stale in-memory bootedAt), send a1 to as.xiaohongshu.com,
 // and complete login cleanly.
 func TestXHSQRLoginRebootsAfterFailedCookieImport1243(t *testing.T) {
+	t.Parallel()
 	site := newXHSSite(t, confirmInBody)
 	inst := site.open(t, t.TempDir())
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -544,6 +574,7 @@ func TestXHSQRLoginRebootsAfterFailedCookieImport1243(t *testing.T) {
 // surfaces a clear security-verification error promptly so Desktop can fall
 // back to embedded WebView login instead of looping indefinitely.
 func TestXHSQRLoginVerify461SurfacesSecurityError1243(t *testing.T) {
+	t.Parallel()
 	t.Run("qrcode/create 461", func(t *testing.T) {
 		site := newXHSSite(t, confirmInBody)
 		site.verifyPath = "/api/sns/web/v1/login/qrcode/create"
@@ -594,6 +625,7 @@ func TestXHSQRLoginVerify461SurfacesSecurityError1243(t *testing.T) {
 // #1243: XHS manifest must declare the real web login page for embedded WebQR
 // instead of the JSON API endpoint, and clear only auth cookies on logout.
 func TestXHSManifestAuthSpec1243(t *testing.T) {
+	t.Parallel()
 	sub, err := fs.Sub(builtinFS, "builtin/xhs")
 	if err != nil {
 		t.Fatal(err)

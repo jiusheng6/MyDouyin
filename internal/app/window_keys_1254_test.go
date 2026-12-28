@@ -11,6 +11,7 @@ import (
 )
 
 func TestWindowKeysDefaultsAndSettingsGroup1254(t *testing.T) {
+	t.Parallel()
 	want := map[keyActionID][]keyCombo{
 		actModeGroup1:     {{ui.Cmd, ui.Key1}},
 		actModeGroup2:     {{ui.Cmd, ui.Key2}},
@@ -62,6 +63,7 @@ func TestWindowKeysDefaultsAndSettingsGroup1254(t *testing.T) {
 }
 
 func TestWindowKeysClearRebindAndFreeForBrowserActions1254(t *testing.T) {
+	t.Parallel()
 	a := newBrowserChromeTestApp()
 	a.settingsFile = filepath.Join(t.TempDir(), "settings.json")
 	tt := newTester(a)
@@ -101,6 +103,11 @@ func TestWindowKeysClearRebindAndFreeForBrowserActions1254(t *testing.T) {
 	tt.Frame()
 	if a.alwaysOnTop != prevPin {
 		t.Fatal("cleared actWindowPin still toggled alwaysOnTop on Cmd+Shift+T")
+	}
+
+	// The browser's tabs have these keys too (#1649): cleared, they are free.
+	for _, id := range []keyActionID{actBrowserTab1, actBrowserTab7, actBrowserTab8} {
+		a.unbindKey(id, 0)
 	}
 
 	// Freed Cmd+1 also binds cleanly onto an overlapping non-browser action (actClear).

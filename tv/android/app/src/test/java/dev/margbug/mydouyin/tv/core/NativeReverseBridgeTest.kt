@@ -193,10 +193,13 @@ class NativeReverseBridgeTest {
         evalAs(restarted, "another")
         assertEquals("an account switched to in the core still takes over", listOf("sessionid=another"), held())
 
-        manager.setCookie("https://www.douyin.com/", "sessionid=unfinished; Domain=.douyin.com; Path=/")
+        manager.setCookie("https://www.douyin.com/", "sessionid=signedIn; Domain=.douyin.com; Path=/")
         restarted.signingInToDouyin = { true }
         evalAs(restarted, "another")
-        assertEquals("a login under way is not a renewed one", listOf("sessionid=another"), held())
+        assertEquals("the login just made waits for the app to read it (#1590)", listOf("sessionid=signedIn"), held())
+        restarted.signingInToDouyin = { false }
+        evalAs(restarted, "another")
+        assertEquals("one given up is not a renewed one", listOf("sessionid=another"), held())
         restarted.stop()
         shadowOf(Looper.getMainLooper()).idle()
     }
@@ -264,7 +267,7 @@ class NativeReverseBridgeTest {
         assertSame(first, bridge.loadedPage(feed))
         assertEquals("a read runs again in the page already open", listOf(feed), CountingWebView.loads.toList())
 
-        bridge.reloadDouyinPage()
+        bridge.reloadPage(WebLoginSite.DOUYIN)
         assertSame(first, bridge.loadedPage(feed))
         assertEquals(listOf(feed, feed), CountingWebView.loads.toList())
         assertSame(first, bridge.loadedPage(feed))
@@ -307,9 +310,12 @@ class NativeReverseBridgeTest {
         val bridge = NativeReverseBridge(RuntimeEnvironment.getApplication(), CoreClient(CoreEndpoint("http://localhost/", "")), this)
         val tiktok = WebLoginSite.TIKTOK.loginUrl
         bridge.loadedPage(tiktok)
-        bridge.reloadDouyinPage()
+        bridge.reloadPage(WebLoginSite.DOUYIN)
         bridge.loadedPage(tiktok)
         assertEquals(listOf(tiktok), CountingWebView.loads.toList())
+        bridge.reloadPage(WebLoginSite.TIKTOK) // its own verification passed (#1616)
+        bridge.loadedPage(tiktok)
+        assertEquals(listOf(tiktok, tiktok), CountingWebView.loads.toList())
         bridge.stop()
         shadowOf(Looper.getMainLooper()).idle()
     }

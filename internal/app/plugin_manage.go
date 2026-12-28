@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"douyin/internal/hub"
+	"douyin/internal/netproxy"
 	"douyin/internal/plugin"
 )
 
@@ -94,10 +96,13 @@ func (a *app) refreshPluginMarket(showToast bool) {
 		return
 	}
 	a.pluginMarketLoading = true
+	if showToast {
+		netproxy.InvalidateReleaseIndex()
+	}
 	sources := slices.Clone(a.pluginMarketURLs)
 	proxyURL := strings.TrimSpace(a.proxyURL)
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 		hc := plugin.NewMarketHTTPClient(proxyURL)
 		items, err := plugin.FetchMarket(ctx, hc, sources)
@@ -112,13 +117,24 @@ func (a *app) refreshPluginMarket(showToast bool) {
 			}
 			if showToast {
 				if err != nil {
-					a.toast = "刷新市场源部分失败：" + err.Error()
+					a.toast = formatMarketRefreshError(err)
 				} else {
 					a.toast = fmt.Sprintf("插件市场已刷新（共 %d 款插件）", len(a.pluginMarketItems))
 				}
 			}
 		})
 	}()
+}
+
+func formatMarketRefreshError(err error) string {
+	if err == nil {
+		return ""
+	}
+	msg := err.Error()
+	if strings.Contains(strings.ToLower(msg), "proxyconnect") {
+		return "刷新市场失败：代理连接失败，请检查设置 -> 网络 -> 海外网络代理"
+	}
+	return "刷新市场源失败（仅显示本地列表）：" + netproxy.FormatReleaseError(err)
 }
 
 func marketItemLabel(it plugin.MarketItem) string {
@@ -229,42 +245,108 @@ func (a *app) settingsPluginsBody(s *settingsUI) {
 		return
 	}
 
-	updatable := a.updatablePluginItems()
-	updCount := len(updatable)
-	updatingAny := false
-	for _, it := range updatable {
-		if a.pluginInstalling != nil && a.pluginInstalling[strings.TrimSpace(it.ID)] {
-			updatingAny = true
-			break
+	// 1. What the list shows, and where more plugins come from.
+	curFilter := cmp.Or(a.pluginMarketFilter, "all")
+	curLabel := pluginMarketFilterOpts[0].label
+	var filterLabels []string
+	for _, f := range pluginMarketFilterOpts {
+		filterLabels = append(filterLabels, f.label)
+		if f.code == curFilter {
+			curLabel = f.label
 		}
 	}
-
-	// 1. Direct URL / GitHub / Market index pull bar
-	ui.Column(c.Key("plg-mkt-pull-card")).Padding(14, 16, 14, 16).Gap(10).Radius(12).
-		Background(pal.hover).Border(1, pal.hairline).Children(func() {
-		ui.Row(c.Key("plg-mkt-title-row")).AlignItems(ui.Center).Gap(8).Children(func() {
-			ui.Text(c, tl("直链拉取与市场源")).FontSize(13).FontWeight(600).TextColor(pal.strong).Grow(1).SingleLine()
-			if updCount > 0 {
-				marketPill(c, fmt.Sprintf("有 %d 款可更新", updCount), pal.accent.Alpha(0.18), pal.accent)
-				updAllKey := onOff(updatingAny, "更新中…", "全部更新")
-				updAllBtn := ui.ButtonBase(c.Key("plg-mkt-upd-all")).Height(24).PaddingX(10).Radius(6).Center().
-					FocusRing(false).Disabled(updatingAny).Label(tl(updAllKey))
-				if !updatingAny {
-					updAllBtn.Background(onOff(updAllBtn.Hovered() || updAllBtn.FocusVisible(), pal.accent.Alpha(0.88), pal.accent))
-				} else {
-					updAllBtn.Background(pal.press).Border(1, pal.hairline)
-				}
-				updAllBtn.Children(func() {
-					ui.Text(c, tl(updAllKey)).FontSize(11.5).FontWeight(600).
-						TextColor(onOff(updatingAny, pal.muted, ui.Hex("#ffffff"))).SingleLine()
-				})
-				if updAllBtn.Clicked() && !updatingAny {
-					a.updateAllPlugins(false)
+	ui.Row(c.Key("plg-mkt-bar")).AlignItems(ui.Center).Gap(8).Children(func() {
+		s.seg("plg-mkt-filter", "插件分类筛选", curLabel, filterLabels, func(picked string) {
+			for _, f := range pluginMarketFilterOpts {
+				if f.label == picked {
+					a.pluginMarketFilter = f.code
+					break
 				}
 			}
-			ui.Text(c, tl(fmt.Sprintf("已安装 %d 款", len(installedMap)))).FontSize(11.5).TextColor(pal.muted).SingleLine()
 		})
+		ui.Spacer(c)
+		open := a.pluginSourcesOpen
+		b := ui.ButtonBase(c.Key("plg-mkt-sources-toggle")).Row().Height(32).PaddingX(10).Gap(6).Radius(8).Shrink(0).
+			AlignItems(ui.Center).FocusRing(false).Expanded(open).Label(tl("来源与更新"))
+		if open || b.Hovered() || b.FocusVisible() {
+			b.Background(pal.hover)
+		}
+		b.Children(func() {
+			ui.Text(c, tl("来源与更新")).FontSize(12).FontWeight(500).TextColor(onOff(open, pal.strong, pal.muted)).SingleLine()
+			ui.Icon(c, onOff(open, iconChevronUp, iconChevronDown)).Size(13, 13).TextColor(pal.muted)
+		})
+		if b.Clicked() {
+			a.pluginSourcesOpen = !open
+		}
+	})
+	if a.pluginSourcesOpen {
+		a.pluginSourcesPanel(c)
+	}
 
+	// 2. Updates waiting, only while there are some.
+	if updatable := a.updatablePluginItems(); len(updatable) > 0 {
+		updating := slices.ContainsFunc(updatable, func(it plugin.MarketItem) bool {
+			return a.pluginInstalling[strings.TrimSpace(it.ID)]
+		})
+		ui.Row(c.Key("plg-mkt-updates")).Margin(12, 0, 0, 0).Padding(8, 8, 8, 16).Gap(8).Radius(10).AlignItems(ui.Center).
+			Background(pal.accent.Alpha(0.1)).Children(func() {
+			ui.Text(c, tl(fmt.Sprintf("有 %d 款可更新", len(updatable)))).FontSize(12.5).FontWeight(boldWeight(600)).
+				TextColor(pal.strong).Grow(1).Shrink(1).MinWidth(0).SingleLine()
+			if pluginActionButton(c, "plg-mkt-upd-all", onOff(updating, "更新中…", "全部更新"), "", true, !updating) {
+				a.updateAllPlugins(false)
+			}
+		})
+	}
+
+	// 3. The plugins: those installed, then those there are to install.
+	var installed, available []plugin.MarketItem
+	for _, it := range a.mergedMarketItems(installedMap) {
+		_, isInstalled := installedMap[it.ID]
+		if !marketMatchesGroupFilter(it.Group, a.pluginMarketFilter, isInstalled) {
+			continue
+		}
+		if isInstalled {
+			installed = append(installed, it)
+		} else {
+			available = append(available, it)
+		}
+	}
+	if len(a.pluginMarketURLs) > 0 { // what the user's own sources add comes first
+		slices.SortStableFunc(available, func(x, y plugin.MarketItem) int {
+			return onOff(x.Official, 1, 0) - onOff(y.Official, 1, 0)
+		})
+	}
+	if len(installed)+len(available) == 0 {
+		ui.Column(c.Key("plg-mkt-empty")).Margin(14, 0, 0, 0).Padding(28, 16, 28, 16).Radius(12).AlignItems(ui.Center).
+			Background(pal.hover).Border(1, pal.hairline).Children(func() {
+			ui.Text(c, tl("暂无匹配的插件")).FontSize(13).TextColor(pal.muted)
+		})
+		return
+	}
+	section := func(key, title string, items []plugin.MarketItem) {
+		if len(items) == 0 {
+			return
+		}
+		ui.Text(c, tl(fmt.Sprintf(title, len(items)))).FontSize(12).FontWeight(boldWeight(600)).TextColor(pal.muted).Margin(16, 4, 8, 4)
+		ui.Column(c.Key(key)).Radius(12).Background(pal.hover).Border(1, pal.hairline).Clip().Children(func() {
+			for i, it := range items {
+				if i > 0 {
+					ui.Box(c.Key("plg-line-"+it.ID)).Height(1).Margin(0, 16, 0, 68).Background(pal.hairline)
+				}
+				inst, isInstalled := installedMap[it.ID]
+				a.renderMarketCard(c, it, inst, isInstalled)
+			}
+		})
+	}
+	section("plg-mkt-installed", "已安装 %d 款", installed)
+	section("plg-mkt-available", "可安装 %d 款", available)
+}
+
+// pluginSourcesPanel is 来源与更新: a plugin or a market source by its link,
+// the sources added so, and whether updates install themselves.
+func (a *app) pluginSourcesPanel(c *ui.Context) {
+	ui.Column(c.Key("plg-mkt-sources")).Margin(10, 0, 0, 0).Padding(14, 16, 14, 16).Gap(12).Radius(12).
+		Background(pal.hover).Border(1, pal.hairline).Children(func() {
 		ui.Row(c.Key("plg-mkt-url-row")).Gap(8).AlignItems(ui.Center).Children(func() {
 			focused := c.Focused(a.pluginMarketURLBox)
 			ui.Row(c.Key("plg-mkt-url-wrap")).Grow(1).MinWidth(0).Height(34).PaddingX(10).Gap(6).Radius(8).AlignItems(ui.Center).
@@ -293,40 +375,22 @@ func (a *app) settingsPluginsBody(s *settingsUI) {
 				pullBtn.Background(pal.press).Border(1, pal.hairline)
 			}
 			pullBtn.Children(func() {
-				ui.Text(c, tl(pullLabel)).FontSize(12.5).FontWeight(600).
+				ui.Text(c, tl(pullLabel)).FontSize(12.5).FontWeight(boldWeight(600)).
 					TextColor(onOff(canPull, ui.Hex("#ffffff"), pal.muted)).SingleLine()
 			})
 			if pullBtn.Clicked() && canPull {
 				a.pullFromURLInput(a.pluginMarketDraft)
 			}
 		})
-
-		// Filter bar
-		curFilter := a.pluginMarketFilter
-		if curFilter == "" {
-			curFilter = "all"
-		}
-		var filterLabels []string
-		var curLabel string
-		for _, f := range pluginMarketFilterOpts {
-			filterLabels = append(filterLabels, f.label)
-			if f.code == curFilter {
-				curLabel = f.label
-			}
-		}
-		if curLabel == "" {
-			curLabel = pluginMarketFilterOpts[0].label
-		}
-		ui.Row(c.Key("plg-mkt-filter-row")).AlignItems(ui.Center).Gap(8).Children(func() {
-			s.seg("plg-mkt-filter", "插件分类筛选", curLabel, filterLabels, func(picked string) {
-				for _, f := range pluginMarketFilterOpts {
-					if f.label == picked {
-						a.pluginMarketFilter = f.code
-						break
-					}
+		for _, srcURL := range a.pluginMarketURLs {
+			ui.Row(c.Key("plg-mkt-src-" + srcURL)).Gap(10).AlignItems(ui.Center).Children(func() {
+				rawText(c, srcURL).FontSize(12).TextColor(pal.text).Grow(1).Shrink(1).MinWidth(0).SingleLine()
+				if ui.Button(c.Key("plg-mkt-src-rm-"+srcURL), tl("移除源")).Clicked() {
+					a.pluginMarketURLs = slices.DeleteFunc(slices.Clone(a.pluginMarketURLs), func(u string) bool { return u == srcURL })
+					a.refreshPluginMarket(true)
 				}
 			})
-		})
+		}
 
 		ui.Box(c).Height(1).Background(pal.hairline)
 		ui.Row(c.Key("plg-mkt-auto-upd-row")).Gap(12).AlignItems(ui.Center).Children(func() {
@@ -338,67 +402,6 @@ func (a *app) settingsPluginsBody(s *settingsUI) {
 				a.autoInstallUpdatablePlugins()
 			}
 		})
-	})
-
-	// 2. Custom subscribed market URLs (if any added by user)
-	if len(a.pluginMarketURLs) > 0 {
-		ui.Text(c, tl("自定义市场订阅源")).FontSize(12).FontWeight(600).TextColor(pal.muted).Margin(16, 4, 8, 4)
-		ui.Column(c.Key("plg-mkt-sources")).Radius(12).Background(pal.hover).Border(1, pal.hairline).Clip().Children(func() {
-			for i, srcURL := range a.pluginMarketURLs {
-				srcURL := srcURL
-				if i > 0 {
-					ui.Box(c).Height(1).Background(pal.hairline)
-				}
-				ui.Row(c.Key("plg-mkt-src-"+srcURL)).Padding(10, 14, 10, 14).Gap(10).AlignItems(ui.Center).Children(func() {
-					rawText(c, srcURL).FontSize(12).TextColor(pal.text).Grow(1).Shrink(1).MinWidth(0).SingleLine()
-					if ui.Button(c.Key("plg-mkt-src-rm-"+srcURL), tl("移除源")).Clicked() {
-						a.pluginMarketURLs = slices.DeleteFunc(slices.Clone(a.pluginMarketURLs), func(u string) bool { return u == srcURL })
-						a.refreshPluginMarket(true)
-					}
-				})
-			}
-		})
-	}
-
-	// 3. Market plugin cards
-	ui.Text(c, tl("插件列表")).FontSize(12).FontWeight(600).TextColor(pal.muted).Margin(16, 4, 8, 4)
-	allItems := a.mergedMarketItems(installedMap)
-	var visible []plugin.MarketItem
-	for _, it := range allItems {
-		_, isInstalled := installedMap[it.ID]
-		if marketMatchesGroupFilter(it.Group, a.pluginMarketFilter, isInstalled) {
-			visible = append(visible, it)
-		}
-	}
-	if len(a.pluginMarketURLs) > 0 && len(visible) > 1 {
-		rank := func(it plugin.MarketItem) int {
-			if _, ok := installedMap[it.ID]; ok {
-				return 0
-			}
-			if !it.Official {
-				return 1
-			}
-			return 2
-		}
-		slices.SortStableFunc(visible, func(x, y plugin.MarketItem) int {
-			return rank(x) - rank(y)
-		})
-	}
-
-	if len(visible) == 0 {
-		ui.Column(c.Key("plg-mkt-empty")).Padding(28, 16, 28, 16).Radius(12).AlignItems(ui.Center).
-			Background(pal.hover).Border(1, pal.hairline).Children(func() {
-			ui.Text(c, tl("暂无匹配的插件")).FontSize(13).TextColor(pal.muted)
-		})
-		return
-	}
-
-	ui.Column(c.Key("plg-mkt-list")).Gap(10).Children(func() {
-		for _, it := range visible {
-			it := it
-			inst, isInstalled := installedMap[it.ID]
-			a.renderMarketCard(c, it, inst, isInstalled)
-		}
 	})
 }
 
@@ -463,17 +466,16 @@ func (a *app) renderMarketSearchRow(s *settingsUI, it plugin.MarketItem, inst pl
 	})
 }
 
+// renderMarketCard is a plugin's row in 插件市场. One installed is a line with
+// 打开, its 播放偏好 folded below it and the rest under ⋯; one to install says
+// more of what it is.
 func (a *app) renderMarketCard(c *ui.Context, it plugin.MarketItem, inst plugin.Manifest, isInstalled bool) {
-	accentHex := strings.TrimSpace(it.AccentColor)
-	if accentHex == "" {
-		accentHex = "#6366F1"
-	}
-	accent := parsePluginAccent(accentHex)
+	accent := parsePluginAccent(cmp.Or(strings.TrimSpace(it.AccentColor), "#6366F1"))
 	label := marketItemLabel(it)
 	desc := marketItemDesc(it)
-	tags := marketItemTags(it)
-	pulling := a.pluginInstalling != nil && a.pluginInstalling[it.ID]
-	verifying := a.pluginVerifying != nil && a.pluginVerifying[it.ID]
+	pulling := a.pluginInstalling[it.ID]
+	verifying := a.pluginVerifying[it.ID]
+	prefsOpen := isInstalled && a.pluginPrefsOpen == it.ID
 
 	verText := strings.TrimSpace(it.Version)
 	if isInstalled && strings.TrimSpace(inst.Version) != "" {
@@ -484,124 +486,146 @@ func (a *app) renderMarketCard(c *ui.Context, it plugin.MarketItem, inst plugin.
 	}
 	hasUpdate := isInstalled && it.Version != "" && inst.Version != "" && plugin.CompareVersions(it.Version, inst.Version) > 0
 
-	ui.Row(c.Key("plg-card-"+it.ID)).Padding(14, 16, 14, 14).Gap(14).Radius(12).AlignItems(ui.Center).
-		Background(pal.hover).Border(1, onOff(isInstalled, accent.Alpha(0.32), pal.hairline)).Children(func() {
-		// Signature brand accent strip
-		ui.Box(c).Width(3).Height(38).Radius(2).Background(accent)
-
-		// 38x38 Platform Icon or Brand Monogram Tile
-		var iconBytes []byte
+	ui.Row(c.Key("plg-card-"+it.ID)).Padding(12, 14, 12, 16).Gap(12).AlignItems(ui.Center).Children(func() {
+		iconBytes := it.IconPNG
 		if isInstalled && len(inst.PNGBytes) > 0 {
 			iconBytes = inst.PNGBytes
-		} else if len(it.IconPNG) > 0 {
-			iconBytes = it.IconPNG
 		}
-		if len(iconBytes) > 0 {
-			if bmp := decodePluginLogoBitmap(iconBytes); bmp != nil {
-				ui.Image(c, bmp).Size(38, 38).Radius(10)
-			}
+		if bmp := decodePluginLogoBitmap(iconBytes); bmp != nil {
+			ui.Image(c, bmp).Size(40, 40).Radius(10).Shrink(0)
 		} else {
 			firstCh := "P"
 			if r, _ := utf8.DecodeRuneInString(label); r != utf8.RuneError {
 				firstCh = strings.ToUpper(string(r))
 			}
-			ui.Box(c).Size(38, 38).Radius(10).Center().Background(accent.Alpha(0.18)).Border(1, accent.Alpha(0.4)).Children(func() {
-				rawText(c, firstCh).FontSize(16).FontWeight(700).TextColor(accent)
+			ui.Box(c).Size(40, 40).Radius(10).Shrink(0).Center().Background(accent.Alpha(0.18)).Children(func() {
+				rawText(c, firstCh).FontSize(16).FontWeight(boldWeight(700)).TextColor(accent)
 			})
 		}
 
-		// Middle info column
-		ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(5).Children(func() {
+		ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(3).Children(func() {
 			ui.Row(c).AlignItems(ui.Center).Gap(7).Children(func() {
-				rawText(c, label).FontSize(14).FontWeight(650).TextColor(pal.strong).SingleLine()
+				rawText(c, label).FontSize(13.5).FontWeight(boldWeight(600)).TextColor(pal.strong).Shrink(1).MinWidth(0).SingleLine()
 				if verText != "" {
-					rawText(c, verText).FontSize(11.5).TextColor(pal.muted).SingleLine()
-				}
-				if it.Official {
-					marketPill(c, "官方精选", accent.Alpha(0.15), accent)
+					rawText(c, verText).FontSize(11.5).TextColor(pal.muted).Shrink(0).SingleLine()
 				}
 				if hasUpdate {
-					marketPill(c, "有更新", pal.accent.Alpha(0.18), pal.accent)
-				} else if isInstalled {
-					okCol := ui.Hex("#10B981")
-					marketPill(c, "已安装", okCol.Alpha(0.16), okCol)
+					marketPill(c, "有更新", pal.accent.Alpha(0.14), pal.accent)
+				}
+				if !it.Official {
+					marketPill(c, "第三方", pal.press, pal.muted)
+				}
+				if verifying {
+					ui.Text(c, tl("校验中…")).FontSize(11.5).TextColor(pal.muted).SingleLine()
 				}
 			})
-
-			rawText(c, desc).FontSize(12).TextColor(pal.muted).MaxLines(2)
-
-			if len(tags) > 0 {
-				ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
-					for _, tag := range tags {
-						if strings.EqualFold(tag, "官方精选") || strings.EqualFold(tag, "Official") {
-							continue
-						}
-						ui.Box(c).Height(19).PaddingX(7).Radius(5).Center().
-							Background(onOff(pal.dark, ui.RGBA(255, 255, 255, 0.05), ui.RGBA(17, 20, 30, 0.05))).
-							Border(1, pal.hairline).Children(func() {
-							rawText(c, tag).FontSize(10.5).TextColor(pal.muted).SingleLine()
-						})
-					}
-				})
-			}
 			if isInstalled {
-				a.pluginInputControlRow(c, "plg-in-"+it.ID, it.ID)
+				rawText(c, desc).FontSize(12).TextColor(pal.muted).SingleLine().Tooltip(rawStr(desc))
+				return
+			}
+			rawText(c, desc).FontSize(12).TextColor(pal.muted).MaxLines(2)
+			tags := slices.DeleteFunc(slices.Clone(marketItemTags(it)), func(tag string) bool {
+				return strings.EqualFold(tag, "官方精选") || strings.EqualFold(tag, "Official")
+			})
+			if len(tags) > 0 {
+				rawText(c, strings.Join(tags, " · ")).FontSize(11).TextColor(pal.faint).SingleLine()
 			}
 		})
 
-		// Right action buttons
-		ui.Row(c.Key("plg-act-" + it.ID)).Gap(7).AlignItems(ui.Center).Children(func() {
+		ui.Row(c.Key("plg-act-" + it.ID)).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
 			if !isInstalled {
-				btnKey := onOff(pulling, "安装中…", "一键安装")
-				btn := ui.ButtonBase(c.Key("plg-install-" + it.ID)).Height(32).PaddingX(14).Radius(8).Center().
-					FocusRing(false).Disabled(pulling).Label(rawStr(tl(btnKey) + " " + label))
-				if !pulling {
-					btn.Background(onOff(btn.Hovered() || btn.FocusVisible(), accent.Alpha(0.88), accent))
-				} else {
-					btn.Background(pal.press).Border(1, pal.hairline)
-				}
-				btn.Children(func() {
-					ui.Text(c, tl(btnKey)).FontSize(12.5).FontWeight(600).
-						TextColor(onOff(pulling, pal.muted, ui.Hex("#ffffff"))).SingleLine()
-				})
-				if btn.Clicked() && !pulling {
+				if pluginActionButton(c, "plg-install-"+it.ID, onOff(pulling, "安装中…", "一键安装"), label, false, !pulling) {
 					a.pullAndInstallMarketItem(it)
 				}
 				return
 			}
-
-			if hasUpdate {
-				updKey := onOff(pulling, "安装中…", "更新")
-				updBtn := ui.ButtonBase(c.Key("plg-upd-" + it.ID)).Height(30).PaddingX(12).Radius(8).Center().
-					FocusRing(false).Disabled(pulling).Label(tl(updKey))
-				updBtn.Background(onOff(pulling, pal.press, accent))
-				updBtn.Children(func() {
-					ui.Text(c, tl(updKey)).FontSize(12).FontWeight(600).
-						TextColor(onOff(pulling, pal.muted, ui.Hex("#ffffff"))).SingleLine()
-				})
-				if updBtn.Clicked() && !pulling {
-					a.pullAndInstallMarketItem(it)
-				}
+			if hasUpdate && pluginActionButton(c, "plg-upd-"+it.ID, onOff(pulling, "安装中…", "更新"), "", true, !pulling) {
+				a.pullAndInstallMarketItem(it)
 			}
-
 			if ui.Button(c.Key("plg-open-"+it.ID), tl("打开")).Clicked() {
 				a.settingsOpen = false
 				a.switchMode(pluginMode(it.ID))
 			}
-			verifyLbl := onOff(verifying, "校验中…", "自检")
-			if ui.Button(c.Key("plg-verify-"+it.ID), tl(verifyLbl)).Disabled(verifying).Clicked() {
-				a.verifyPluginAsync(it.ID)
+			changed := a.pluginInputPref(it.ID) != pluginInputPrefs{}
+			prefs := iconButton(c.Key("plg-prefs-"+it.ID), iconSliders, 15, onOff(prefsOpen || changed, pal.accent, pal.muted), "播放偏好").
+				Expanded(prefsOpen).Tooltip(tl("播放偏好"))
+			if prefs.Clicked() {
+				a.pluginPrefsOpen = onOff(prefsOpen, "", it.ID)
 			}
-			if ui.Button(c.Key("plg-rm-"+it.ID), tl("卸载")).Disabled(pulling).Clicked() {
-				a.uninstallPlugin(it.ID)
-			}
+			a.pluginCardMenu(c, it.ID, pulling, verifying)
 		})
 	})
+	if prefsOpen {
+		ui.Box(c.Key("plg-prefs-box-"+it.ID)).Padding(0, 16, 14, 68).Children(func() {
+			a.pluginInputControlRow(c, "plg-in-"+it.ID, it.ID)
+		})
+	}
+}
+
+// pluginCardMenu is an installed plugin's ⋯: what is seldom done to it.
+func (a *app) pluginCardMenu(c *ui.Context, id string, pulling, verifying bool) {
+	open := a.pluginMenuOpen == id
+	more := iconButton(c.Key("plg-more-"+id), iconMore, 15, pal.muted, "更多操作").Expanded(open)
+	if more.Clicked() {
+		open = !open
+		a.pluginMenuOpen = onOff(open, id, "")
+	}
+	if !open {
+		return
+	}
+	ui.PopoverBase(c.Key("plg-menu-"+id), more, &open, func(panel ui.Element) {
+		panel.AttachTo(more, ui.AnchorBottomRight, ui.AnchorTopRight).MarginTop(4).Width(132).Padding(5).Gap(1).Radius(10).
+			Background(pal.popover).Border(1, pal.popoverBd).Shadow(0, 10, 28, -6, pal.cardShadow).
+			Role(ui.RoleMenu).FocusGroup(ui.Vertical).Label(tl("更多操作"))
+		item := func(ic *ui.SVG, label string, ink ui.Color, busy bool) bool {
+			b := ui.ButtonBase(c.Key(label)).Role(ui.RoleMenuItem).Row().Height(32).PaddingX(9).Gap(9).Radius(7).
+				AlignItems(ui.Center).Justify(ui.Start).FocusRing(false).Disabled(busy).Label(tl(label))
+			if b.Hovered() || b.FocusVisible() {
+				b.Background(pal.hover)
+			}
+			b.Children(func() {
+				ui.Icon(c, ic).Size(14, 14).TextColor(ink)
+				ui.Text(c, tl(label)).FontSize(12.5).TextColor(ink).SingleLine()
+			})
+			return b.Clicked()
+		}
+		if item(iconCheck, onOff(verifying, "校验中…", "自检"), pal.text, verifying) {
+			open = false
+			a.verifyPluginAsync(id)
+		}
+		if item(iconTrash, "卸载", pal.accent, pulling) {
+			open = false
+			a.uninstallPlugin(id)
+		}
+	})
+	if !open && a.pluginMenuOpen == id {
+		a.pluginMenuOpen = ""
+	}
+}
+
+// pluginActionButton is a main action of 插件市场, reporting a click: solid
+// for an update, tinted for an install, of which there is a whole list. Not
+// live, it shows what is under way.
+// pluginActionButton names the plugin it acts on, if any, to a screen reader.
+func pluginActionButton(c *ui.Context, key, label, plugin string, solid, live bool) bool {
+	b := ui.ButtonBase(c.Key(key)).Height(30).PaddingX(12).Radius(8).Shrink(0).Center().FocusRing(false).Disabled(!live).Label(rawStr(strings.TrimSpace(tl(label) + " " + plugin)))
+	hot := b.Hovered() || b.FocusVisible()
+	bg, ink := pal.accent.Alpha(onOff[float32](hot, 0.2, 0.12)), pal.accent
+	switch {
+	case !live:
+		bg, ink = pal.press, pal.muted
+	case solid:
+		bg, ink = pal.accent.Alpha(onOff[float32](hot, 0.88, 1)), white
+	}
+	b.Background(bg).Children(func() {
+		ui.Text(c, tl(label)).FontSize(12).FontWeight(boldWeight(600)).TextColor(ink).SingleLine()
+	})
+	return b.Clicked() && live
 }
 
 func marketPill(c *ui.Context, key string, bg, fg ui.Color) {
 	ui.Box(c).Height(18).PaddingX(6).Radius(5).Center().Background(bg).Children(func() {
-		ui.Text(c, tl(key)).FontSize(10.5).FontWeight(600).TextColor(fg).SingleLine()
+		ui.Text(c, tl(key)).FontSize(10.5).FontWeight(boldWeight(600)).TextColor(fg).SingleLine()
 	})
 }
 

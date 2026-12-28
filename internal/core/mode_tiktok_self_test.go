@@ -79,6 +79,7 @@ func TestTikTokVerifiedIdentity(t *testing.T) {
 	// verifier must recover the current profile without importing anything.
 	m = open()
 	c := &Core{env: e, modes: map[Mode]*lazyMode{ModeTikTok: {mode: ModeTikTok, a: m}}}
+	c.sync = newWebDAVSync(c)
 	handler := c.routes()
 	call := func(method, path string, status int) []byte {
 		t.Helper()

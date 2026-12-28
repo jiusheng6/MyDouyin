@@ -282,12 +282,12 @@ func TestHongguoTrackFavoritesMergesFanqieWithSourceFilterAndReadOnlyDetail(t *t
 
 	// 1. Default merged favorites exposes 来源 filter and 红果/番茄/两端 badges.
 	allPage := getTrack("track=favorites")
-	if len(allPage.Filters) != 2 || allPage.Filters[1].Key != "source" || allPage.Filters[1].Label != "来源" {
+	if len(allPage.Filters) != 3 || allPage.Filters[2].Key != "source" || allPage.Filters[2].Label != "来源" {
 		t.Fatalf("merged filters = %+v", allPage.Filters)
 	}
 	wantSrcOpts := []FilterOption{{Value: "all", Label: "全部"}, {Value: "hongguo", Label: "红果"}, {Value: "fanqie", Label: "番茄"}}
-	if !slices.Equal(allPage.Filters[1].Options, wantSrcOpts) {
-		t.Fatalf("source options = %+v, want %+v", allPage.Filters[1].Options, wantSrcOpts)
+	if !slices.Equal(allPage.Filters[2].Options, wantSrcOpts) {
+		t.Fatalf("source options = %+v, want %+v", allPage.Filters[2].Options, wantSrcOpts)
 	}
 	if len(allPage.Items) != 3 {
 		t.Fatalf("merged items len = %d, want 3: %+v", len(allPage.Items), allPage.Items)
@@ -345,12 +345,12 @@ func TestHongguoTrackFavoritesMergesFanqieWithSourceFilterAndReadOnlyDetail(t *t
 	if st := call(t, c2, "GET", "/api/v1/modes/hongguo/feed?channel=track&filter="+url.QueryEscape("track=favorites"), nil, &coldPage); st != http.StatusOK {
 		t.Fatalf("cold-start hongguo track HTTP %d", st)
 	}
-	if len(coldPage.Filters) != 2 || len(coldPage.Items) != 3 {
+	if len(coldPage.Filters) != 3 || len(coldPage.Items) != 3 {
 		t.Fatalf("cold-start merged page = %+v", coldPage)
 	}
 }
 
-func TestHongguoTrackFavoritesWithoutFanqieKeepsSingleFilterGroup(t *testing.T) {
+func TestHongguoTrackFavoritesWithoutFanqieHasNoSourceFilter(t *testing.T) {
 	var fqCreated atomic.Int32
 	swap(t, &newFQService, func(cfg fq.Config) (*fq.Service, error) {
 		fqCreated.Add(1)
@@ -370,8 +370,8 @@ func TestHongguoTrackFavoritesWithoutFanqieKeepsSingleFilterGroup(t *testing.T) 
 	if st := call(t, c, "GET", "/api/v1/modes/hongguo/feed?channel=track&filter="+url.QueryEscape("track=favorites"), nil, &page); st != http.StatusOK {
 		t.Fatalf("pure hongguo track HTTP %d", st)
 	}
-	if len(page.Filters) != 1 || page.Filters[0].Key != "track" {
-		t.Fatalf("expected single track filter group without Fanqie data, got %+v", page.Filters)
+	if len(page.Filters) != 2 || page.Filters[0].Key != "track" || page.Filters[1].Key != "status" {
+		t.Fatalf("expected no source filter group without Fanqie data, got %+v", page.Filters)
 	}
 	if len(page.Items) != 1 || page.Items[0].Badge != "" || page.Items[0].Extra["favSource"] != nil {
 		t.Fatalf("expected unchanged Hongguo card without Fanqie data, got %+v", page.Items)

@@ -134,7 +134,7 @@ func TestCloseWindowsPlayerAsyncStopsSourceReader(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		p.start()
+		p.start(nil, -1)
 		synctest.Wait() // Next is in flight.
 		closeWindowsPlayerAsync(p)
 		synctest.Wait()

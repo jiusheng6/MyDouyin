@@ -11,7 +11,6 @@ import (
 	"log"
 	"runtime"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -22,10 +21,11 @@ import (
 //go:embed tray.png
 var trayPNG []byte
 
-var unreadTrayPNG = sync.OnceValue(func() []byte {
-	src, err := png.Decode(bytes.NewReader(trayPNG))
+// unreadTrayPNG is base, a 32 pixel tray icon, with the red dot of unread DMs.
+func unreadTrayPNG(base []byte) []byte {
+	src, err := png.Decode(bytes.NewReader(base))
 	if err != nil {
-		return trayPNG
+		return base
 	}
 	icon := image.NewRGBA(src.Bounds())
 	draw.Draw(icon, icon.Bounds(), src, image.Point{}, draw.Src)
@@ -43,10 +43,10 @@ var unreadTrayPNG = sync.OnceValue(func() []byte {
 	}
 	var buf bytes.Buffer
 	if err := png.Encode(&buf, icon); err != nil {
-		return trayPNG
+		return base
 	}
 	return buf.Bytes()
-})
+}
 
 // keepInTray decides what closing the main window does: with 关闭窗口时缩到
 // 托盘 on it keeps the app (true), the video paused unless 缩到托盘时继续播放
@@ -65,6 +65,7 @@ func (a *app) keepInTray() bool {
 // showing, every MyLive room and the split's other side (#1191). Background
 // tabs fall silent while there (trayHushed).
 func (a *app) pauseForTray() {
+	a.leaveHoverPreviews()
 	a.blurAutoPause, a.blurResume = false, nil
 	if !a.trayKeepsPlaying {
 		a.pausePlayback()
@@ -141,6 +142,8 @@ func (a *app) pausePlayback() func() {
 func (a *app) playToggle() func() {
 	var toggle func()
 	switch {
+	case a.dyMusicSounds():
+		toggle = a.toggleDyMusic
 	case a.isShortVideo():
 		if !a.paused {
 			toggle = a.flipPlayback
@@ -176,8 +179,12 @@ func (a *app) playToggle() func() {
 	case a.mode == modeLive:
 		toggle = a.livePlayToggle()
 	}
-	if toggle == nil && a.xmActivelyPlaying() {
-		toggle = a.xmTogglePlay
+	book := a.bookPlayToggle()
+	switch {
+	case toggle == nil:
+		return book
+	case book != nil && a.bookOverlap && !a.browser.on: // both play, and pause together
+		return func() { toggle(); book() }
 	}
 	return toggle
 }
@@ -466,6 +473,11 @@ func (a *app) pauseOnStreamOpen() func(live bool) bool {
 func (a *app) bossKey() {
 	if a.bossHidden {
 		resume := a.bossResume
+		for _, w := range a.windows {
+			if w.bossResume != nil {
+				defer w.bossResume()
+			}
+		}
 		a.showFromTray() // which focuses the app, in the background as the key came
 		if resume != nil {
 			resume()
@@ -476,6 +488,14 @@ func (a *app) bossKey() {
 	a.bossHidden, a.bossResume = true, a.pausePlayback()
 	if !a.hideToTray() {
 		a.bossHidden, a.bossResume = false, nil
+		return
+	}
+	for _, w := range a.windows {
+		w.bossHidden, w.bossResume = true, w.pausePlayback()
+		w.setPip(false)
+		if w.win != nil {
+			w.win.Hide()
+		}
 	}
 }
 
@@ -572,6 +592,9 @@ func (a *app) mainPlayControl() (toggle func(), playing bool) {
 	case a.mode == modeXimalaya && a.xmPlaying():
 		return a.xmTogglePlay, !a.xm.player.paused
 	}
+	if m, book, ok := a.backgroundBook(); ok && m == modeFanqie {
+		return book.toggle, book.playing
+	}
 	if a.xmPlaying() {
 		return a.xmTogglePlay, !a.xm.player.paused
 	}
@@ -585,6 +608,10 @@ func (a *app) mainPlayControl() (toggle func(), playing bool) {
 // 小窗, and split playback without hiding or focusing any window (#531).
 func (a *app) globalPlayPause() {
 	if a.bossHidden {
+		return
+	}
+	if w := a.mediaWindow(); w != a {
+		w.globalPlayPause()
 		return
 	}
 	a.blurResume = nil
@@ -675,7 +702,7 @@ func (a *app) unregisterGlobalKeys() {
 	if gs == nil {
 		return
 	}
-	for _, acc := range []*string{&a.bossAcc, &a.globalPlayAcc, &a.globalMuteAcc, &a.stealth.acc} {
+	for _, acc := range []*string{&a.bossAcc, &a.globalPlayAcc, &a.globalMuteAcc, &a.stealth.acc, &a.pipThrough.acc} {
 		if *acc != "" {
 			unregisterAccelerators(gs, *acc)
 			*acc = ""
@@ -724,6 +751,9 @@ func defaultNewTray() (trayHandle, error) {
 // Unread DMs keep the tray visible until read, even when the user hasn't
 // enabled a permanent tray icon or hidden the main window (#503, #691).
 func (a *app) syncTray() {
+	if a.host != nil {
+		return
+	}
 	switch {
 	case a.quitting:
 		a.destroyTray()
@@ -819,6 +849,8 @@ func (a *app) destroyTray() {
 	tray := a.tray
 	a.tray = nil
 	a.trayDMCount = 0
+	a.trayTipBase = ""
+	a.trayIconID = ""
 	tray.Destroy()
 }
 
@@ -911,6 +943,15 @@ func (a *app) makeTray() bool {
 		return false
 	}
 	a.tray = tray
+	tipBase := a.trayToolTipBase()
+	tray.SetToolTip(tipBase)
+	a.trayTipBase = tipBase
+	if own := a.taskMgrIconPNG(); own != nil {
+		if err := tray.SetIcon(a.trayIcon(false), false); err != nil {
+			log.Printf("douyin: tray icon: %v", err)
+		}
+		a.trayIconID = taskMgrIconID(own)
+	}
 	if !tray.Visible() {
 		tray.SetVisible(true)
 	}
@@ -980,14 +1021,19 @@ func (a *app) trayIsMuted() bool {
 type trayMenuState struct {
 	english, canHide, muted bool
 	canPlay, playing        bool
-	xm, prev, next          bool
+	xm, fq, prev, next      bool // fq: 番茄听书 behind another mode
 	title, subtitle         string
+	tipBase                 string
 	unread                  int
 }
 
 func (a *app) trayState() trayMenuState {
-	s := trayMenuState{unread: a.trayDMUnread(), english: uiEnglish.Load(), canHide: !a.inTray && !a.bossHidden, muted: a.trayIsMuted(), xm: a.xmPlaying()}
-	if s.xm {
+	s := trayMenuState{unread: a.trayDMUnread(), english: uiEnglish.Load(), canHide: !a.inTray && !a.bossHidden, muted: a.trayIsMuted(), xm: a.xmPlaying(), tipBase: a.trayToolTipBase()}
+	if m, book, ok := a.backgroundBook(); ok && m == modeFanqie {
+		s.xm, s.fq, s.prev, s.next = false, true, book.canPrev, book.canNext
+		s.title, s.subtitle = book.title, book.artist
+		s.canPlay, s.playing = true, book.playing
+	} else if s.xm {
 		pl := &a.xm.player
 		s.title = xmFirstNonEmpty(pl.track.Title, pl.album.Title, tl("喜马拉雅"))
 		if pl.track.Title != "" {
@@ -1022,23 +1068,19 @@ func (a *app) refreshTrayMenu() {
 	if a.tray == nil || a.quitting {
 		return
 	}
-	n, english := a.trayDMUnread(), uiEnglish.Load()
-	if n != a.trayDMCount || n > 0 && english != a.trayDMEnglish {
-		if (n > 0) != (a.trayDMCount > 0) {
-			icon := trayPNG
-			if n > 0 {
-				icon = unreadTrayPNG()
-			}
-			if err := a.tray.SetIcon(icon, false); err != nil {
+	n, english, tipBase, iconID := a.trayDMUnread(), uiEnglish.Load(), a.trayToolTipBase(), taskMgrIconID(a.taskMgrIconPNG())
+	if n != a.trayDMCount || (n > 0 && english != a.trayDMEnglish) || tipBase != a.trayTipBase || iconID != a.trayIconID {
+		if (n > 0) != (a.trayDMCount > 0) || iconID != a.trayIconID {
+			if err := a.tray.SetIcon(a.trayIcon(n > 0), false); err != nil {
 				log.Printf("douyin: tray icon: %v", err)
 			}
 		}
-		tip := tl("海雀")
+		tip := tipBase
 		if n > 0 {
 			tip += " (" + fmt.Sprintf(tl("%d 条未读私信"), n) + ")"
 		}
 		a.tray.SetToolTip(tip)
-		a.trayDMCount, a.trayDMEnglish = n, english
+		a.trayDMCount, a.trayDMEnglish, a.trayTipBase, a.trayIconID = n, english, tipBase, iconID
 	}
 	if tr, ok := a.tray.(*indicatorTray); ok && !tr.hidden {
 		tr.refresh()
@@ -1058,7 +1100,15 @@ func (s trayMenuState) items(a *app) []*mygo.MenuItem {
 			Click: func(*mygo.MenuItem, *mygo.Window) { a.openDMNotice(id) },
 		}, mygo.Separator())
 	}
-	if s.xm {
+	step, stop := a.xmStepTrack, a.xmStopAudio
+	if s.fq {
+		step, stop = func(d int) {
+			if _, book, ok := a.backgroundBook(); ok {
+				book.step(d)
+			}
+		}, a.fqTTSStop
+	}
+	if s.xm || s.fq {
 		items = append(items, &mygo.MenuItem{
 			Label:    rawStr(s.title),
 			Subtitle: rawStr(s.subtitle),
@@ -1070,7 +1120,9 @@ func (s trayMenuState) items(a *app) []*mygo.MenuItem {
 			Label: tl(onOff(s.playing, "暂停", "播放")),
 			Click: func(*mygo.MenuItem, *mygo.Window) {
 				// The active player can change without changing the labels.
-				if a.xmPlaying() {
+				if s.fq {
+					a.fqTTSToggle()
+				} else if a.xmPlaying() {
 					a.xmTogglePlay()
 				} else if toggle, _, ok := a.trayPlayControl(); ok {
 					toggle()
@@ -1079,21 +1131,21 @@ func (s trayMenuState) items(a *app) []*mygo.MenuItem {
 			},
 		})
 	}
-	if s.xm {
+	if s.xm || s.fq {
 		if s.prev {
 			items = append(items, &mygo.MenuItem{
-				Label: tl("上一集"),
+				Label: tl(onOff(s.fq, "上一段", "上一集")),
 				Click: func(*mygo.MenuItem, *mygo.Window) {
-					a.xmStepTrack(-1)
+					step(-1)
 					a.redraw()
 				},
 			})
 		}
 		if s.next {
 			items = append(items, &mygo.MenuItem{
-				Label: tl("下一集"),
+				Label: tl(onOff(s.fq, "下一段", "下一集")),
 				Click: func(*mygo.MenuItem, *mygo.Window) {
-					a.xmStepTrack(1)
+					step(1)
 					a.redraw()
 				},
 			})
@@ -1101,7 +1153,7 @@ func (s trayMenuState) items(a *app) []*mygo.MenuItem {
 		items = append(items, &mygo.MenuItem{
 			Label: tl("停止"),
 			Click: func(*mygo.MenuItem, *mygo.Window) {
-				a.xmStopAudio()
+				stop()
 				a.redraw()
 			},
 		})
@@ -1109,6 +1161,10 @@ func (s trayMenuState) items(a *app) []*mygo.MenuItem {
 	muteLabel := "静音"
 	if s.muted {
 		muteLabel = "取消静音"
+	}
+	openLabel := tl("打开海雀")
+	if s.tipBase != "" && s.tipBase != tl("海雀") {
+		openLabel = tl("打开") + " " + s.tipBase
 	}
 	items = append(items,
 		&mygo.MenuItem{
@@ -1119,7 +1175,7 @@ func (s trayMenuState) items(a *app) []*mygo.MenuItem {
 			},
 		},
 		mygo.Separator(),
-		&mygo.MenuItem{Label: tl("打开海雀"), Click: func(*mygo.MenuItem, *mygo.Window) { a.showFromTray() }},
+		&mygo.MenuItem{Label: rawStr(openLabel), Click: func(*mygo.MenuItem, *mygo.Window) { a.showFromTray() }},
 	)
 	if s.canHide {
 		items = append(items, &mygo.MenuItem{
@@ -1157,6 +1213,14 @@ func (a *app) restoreExternalTray() {
 func (a *app) showFromTray() {
 	a.cancelTrayVisCheck()
 	a.bossHidden, a.bossResume, a.inTray = false, nil, false
+	for _, w := range a.windows {
+		if w.bossHidden {
+			w.bossHidden, w.bossResume = false, nil
+			if w.win != nil {
+				w.win.Show()
+			}
+		}
+	}
 	a.setDockVisible(true)
 	if a.win != nil {
 		a.win.Show()

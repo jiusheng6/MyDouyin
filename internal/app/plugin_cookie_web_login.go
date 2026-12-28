@@ -116,14 +116,27 @@ func (a *app) pluginDefaultCookieAuthTab() pluginCookieAuthTab {
 // Chrome UA override), Firefox ESR on Windows WebView2 (ytVerifyPageOptions),
 // and no injected preload scripts so Google/Apple OAuth run in a pristine
 // browser context.
-func pluginCookieWebPageOptions(opts mygo.PageOptions, goos string) mygo.PageOptions {
+// A plugin's own userAgent (manifest network.userAgent) replaces both.
+func pluginCookieWebPageOptions(opts mygo.PageOptions, goos, userAgent string) mygo.PageOptions {
 	opts.UserAgent = ""
 	opts.PreloadScript = ""
 	opts.PreloadAllFrames = false
+	if userAgent != "" {
+		return pluginUserAgentPageOptions(opts, userAgent)
+	}
 	if goos == "darwin" {
 		opts.UserAgentSuffix = safariUA
 	}
 	return ytVerifyPageOptions(opts, goos)
+}
+
+// pluginUserAgentPageOptions gives a plugin's login page exactly the user agent
+// of the plugin's requests, when its manifest sets one (network.userAgent).
+func pluginUserAgentPageOptions(opts mygo.PageOptions, userAgent string) mygo.PageOptions {
+	if userAgent != "" {
+		opts.UserAgent, opts.UserAgentSuffix = userAgent, ""
+	}
+	return opts
 }
 
 func (p *pluginApp) closeCookieWebLogin() {
@@ -386,8 +399,8 @@ func (a *app) pluginClearCookieWebSessions(p *pluginApp) {
 		return
 	}
 	sessions := []*mygo.Session{mygo.NewSession("plugin-cookie-login-" + p.id)}
-	if a.overseas.session != nil {
-		sessions = append(sessions, a.overseas.session)
+	if a.hostApp().overseas.session != nil {
+		sessions = append(sessions, a.hostApp().overseas.session)
 	}
 	for _, s := range sessions {
 		for _, dom := range domains {
@@ -580,8 +593,8 @@ func (a *app) pluginCreateCookieWebLogin(p *pluginApp, gen int) {
 
 	var pageOpts mygo.PageOptions
 	var webSess *mygo.Session
-	if a.overseas.upstream != nil && !p.manifest.DefaultDirect(a.proxyURL) {
-		if opts, oerr := a.overseas.pageOptions(); oerr == nil && opts.Session != nil {
+	if a.hostApp().overseas.upstream != nil && !p.manifest.DefaultDirect(a.proxyURL) {
+		if opts, oerr := a.hostApp().overseas.pageOptions(); oerr == nil && opts.Session != nil {
 			pageOpts = opts
 			webSess = opts.Session
 		}
@@ -590,7 +603,7 @@ func (a *app) pluginCreateCookieWebLogin(p *pluginApp, gen int) {
 		webSess = mygo.NewSession("plugin-cookie-login-" + p.id)
 		pageOpts.Session = webSess
 	}
-	pageOpts = pluginCookieWebPageOptions(pageOpts, runtime.GOOS)
+	pageOpts = pluginCookieWebPageOptions(pageOpts, runtime.GOOS, p.manifest.Network.UserAgent)
 	bgColor := onOff(pal.dark, "#16181c", "#ffffff")
 
 	// Create at about:blank first so WebKit attaches webSess's WKWebsiteDataStore
@@ -887,7 +900,7 @@ func (a *app) pluginCookieWebDialog(c *ui.Context, p *pluginApp) {
 		ui.Themed(c, &dlgTheme).FillWidth().Grow(onOff(isWeb, float32(1), 0)).MinHeight(0).Background(ui.Transparent).Children(func() {
 			ui.Column(c).FillWidth().Grow(onOff(isWeb, float32(1), 0)).MinHeight(0).Gap(12).Children(func() {
 				ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, tl(title)).FontSize(16).FontWeight(700).TextColor(pal.strong).Grow(1)
+					ui.Text(c, tl(title)).FontSize(16).FontWeight(boldWeight(700)).TextColor(pal.strong).Grow(1)
 					if !signedCard {
 						segmented(c, prefix+"-cookie-auth-tab", "登录方式",
 							pluginCookieAuthTabLabel(p.cookieWeb.tab),
@@ -906,7 +919,7 @@ func (a *app) pluginCookieWebDialog(c *ui.Context, p *pluginApp) {
 						Background(pal.hover).Border(1, pal.hairline).AlignItems(ui.Center).Children(func() {
 						name := pluginFirstNonEmpty(p.authInfo.Nickname, p.authInfo.UserID, p.displayLabel())
 						ui.Text(c, tl("已登录")).FontSize(12.5).TextColor(pal.muted)
-						rawText(c, name).FontSize(16).FontWeight(700).TextColor(pal.strong).SingleLine()
+						rawText(c, name).FontSize(16).FontWeight(boldWeight(700)).TextColor(pal.strong).SingleLine()
 						if uid := strings.TrimSpace(p.authInfo.UserID); uid != "" && uid != strings.TrimSpace(p.authInfo.Nickname) {
 							rawText(c, uid).FontSize(12).TextColor(pal.muted).SingleLine()
 						}
@@ -1456,6 +1469,12 @@ func pluginDetectClipboardCookie(m plugin.Manifest, raw string) (cookieStr, summ
 			return "", "", false
 		}
 		return cookieStr, fmt.Sprintf("已识别 %d 项 Cookie", len(pairs)), true
+	}
+	if strings.EqualFold(strings.TrimSpace(m.ID), "reddit") {
+		if pairs["reddit_session"] != "" || pairs["token_v2"] != "" {
+			return cookieStr, fmt.Sprintf("已识别 %d 项 Cookie", len(pairs)), true
+		}
+		return "", "", false
 	}
 	if !structured && len(pairs) < 2 {
 		return "", "", false

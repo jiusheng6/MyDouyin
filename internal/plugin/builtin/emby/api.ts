@@ -18,7 +18,9 @@ declare const host: {
   nowMillis(): number;
 };
 
-export const PLUGIN_VERSION = "0.1.3";
+export const PLUGIN_VERSION = "0.1.6";
+export const CLIENT_NAME = "MyDouyin";
+export const COMPAT_CLIENT_NAME = "Emby for Android";
 export const TICKS_PER_SECOND = 10_000_000;
 export const DEFAULT_DANMU_API = "https://api.dandanplay.net";
 export const DEFAULT_TMDB_API = "https://api.themoviedb.org";
@@ -83,6 +85,7 @@ export interface EmbyPrefs {
   maxBitrate: string;
   audioLang: string;
   subLang: string;
+  compatClient: boolean;
 }
 
 export interface EmbyPublicSystemInfo {
@@ -214,6 +217,7 @@ export function defaultPrefs(): EmbyPrefs {
     maxBitrate: "0",
     audioLang: "zh",
     subLang: "zh-Hans",
+    compatClient: false,
   };
 }
 
@@ -284,7 +288,8 @@ export function extractOrigin(raw: string): string {
 
 export function buildEmbyHeaders(token?: string, extra?: Record<string, string>): Record<string, string> {
   const deviceId = getOrCreateDeviceId();
-  let auth = `MediaBrowser Client="MyDouyin", Device="MyDouyin", DeviceId="${deviceId}", Version="${PLUGIN_VERSION}"`;
+  const client = getPrefs().compatClient ? COMPAT_CLIENT_NAME : CLIENT_NAME;
+  let auth = `MediaBrowser Client="${client}", Device="MyDouyin", DeviceId="${deviceId}", Version="${PLUGIN_VERSION}"`;
   if (token) {
     auth += `, Token="${token}"`;
   }
@@ -368,6 +373,7 @@ export function getPrefs(): EmbyPrefs {
     maxBitrate: typeof saved.maxBitrate === "string" && saved.maxBitrate ? saved.maxBitrate : def.maxBitrate,
     audioLang: typeof saved.audioLang === "string" && saved.audioLang ? saved.audioLang : def.audioLang,
     subLang: typeof saved.subLang === "string" && saved.subLang ? saved.subLang : def.subLang,
+    compatClient: saved.compatClient ?? def.compatClient,
   };
 }
 
@@ -442,6 +448,18 @@ export function buildApiUrl(conn: ActiveConnection, path: string, query?: Record
   return full;
 }
 
+// ClientBlockedError is a server refusing the client name itself. Only the user
+// decides to go by another one, so the message points at the setting.
+export class ClientBlockedError extends Error {
+  constructor() {
+    super(
+      getPrefs().compatClient
+        ? `该 Emby 服务器也拦截了兼容客户端名「${COMPAT_CLIENT_NAME}」（HTTP 403 CLIENT_BLOCKED），请联系服务器管理员`
+        : `该 Emby 服务器拦截了客户端名「${CLIENT_NAME}」（HTTP 403 CLIENT_BLOCKED），可按需到 MyEmby 设置中手动开启「兼容客户端名」后重试`,
+    );
+  }
+}
+
 export async function embyFetchJson<T>(
   url: string,
   opts?: { method?: string; token?: string; body?: unknown; headers?: Record<string, string> },
@@ -459,6 +477,9 @@ export async function embyFetchJson<T>(
     body: bodyStr,
   });
   const rawText = await resp.text();
+  if (resp.status === 403 && rawText.includes("CLIENT_BLOCKED")) {
+    throw new ClientBlockedError();
+  }
   let data: T | null = null;
   if (rawText) {
     try {
@@ -506,19 +527,13 @@ export async function embyPostNoContent(
   const token = getActiveToken();
   if (!token) return;
   const url = buildApiUrl(conn, path, opts?.query);
-  const extraHeaders: Record<string, string> = {};
-  let bodyStr: string | undefined;
-  if (opts?.body !== undefined) {
-    extraHeaders["Content-Type"] = "application/json";
-    bodyStr = JSON.stringify(opts.body);
-  }
-  const resp = await fetch(url, {
+  const res = await embyFetchJson<unknown>(url, {
     method: opts?.method || "POST",
-    headers: buildEmbyHeaders(token, extraHeaders),
-    body: bodyStr,
+    token,
+    body: opts?.body,
   });
-  if (!resp.ok && resp.status !== 204) {
-    throw new Error(`Emby 操作失败（HTTP ${resp.status}）`);
+  if (!res.ok) {
+    throw new Error(`Emby 操作失败（HTTP ${res.status}）`);
   }
 }
 
@@ -537,6 +552,7 @@ export async function probeServerInfo(baseUrl: string): Promise<{ apiPrefix: str
       }
       lastStatus = res.status;
     } catch (e: unknown) {
+      if (e instanceof ClientBlockedError) throw e;
       lastNetworkErr = e instanceof Error ? e.message : String(e || "网络不可达");
     }
   }
@@ -573,6 +589,36 @@ export async function fetchUserViews(
     }));
 }
 
+// savedCredentials is what a password or key field left blank stands for. A
+// secret goes only to the server it was entered for, never to another one.
+export function savedCredentials(serverUrl: string, username: string): { password: string; apiKey: string } {
+  const target = extractOrigin(serverUrl);
+  const active = getActiveConn();
+  const draftUrl = getDraftConn().serverUrl ?? active?.serverUrl ?? "";
+  const drafted = !draftUrl || extractOrigin(draftUrl) === target;
+  const current = active?.origin === target ? active : null;
+  return {
+    password:
+      (drafted && host.secretGet(SEC_DRAFT_PASSWORD)) ||
+      (current?.authMode === "password" && current.username === username && host.secretGet(SEC_ACTIVE_PASSWORD)) ||
+      "",
+    apiKey:
+      (drafted && host.secretGet(SEC_DRAFT_API_KEY)) ||
+      (current?.authMode === "apikey" && host.secretGet(SEC_ACTIVE_API_KEY)) ||
+      "",
+  };
+}
+
+// dropDraftSecretsForOtherServer forgets what was typed for the server the form
+// named until now.
+export function dropDraftSecretsForOtherServer(nextUrl: string): void {
+  const prev = getDraftConn().serverUrl ?? getActiveConn()?.serverUrl ?? "";
+  if (prev && extractOrigin(prev) !== extractOrigin(nextUrl)) {
+    host.secretDelete(SEC_DRAFT_PASSWORD);
+    host.secretDelete(SEC_DRAFT_API_KEY);
+  }
+}
+
 export interface TestAndSaveInput {
   server_url?: string;
   serverUrl?: string;
@@ -601,17 +647,9 @@ export async function testAndSaveConnection(payload: TestAndSaveInput): Promise<
   const username = (payload.username ?? draft.username ?? active?.username ?? "").trim();
   const apiUserIdInput = (payload.api_user_id ?? payload.apiUserId ?? draft.apiUserId ?? active?.apiUserId ?? "").trim();
 
-  const providedPassword = payload.password ?? "";
-  const effectivePassword =
-    providedPassword !== ""
-      ? providedPassword
-      : host.secretGet(SEC_DRAFT_PASSWORD) || host.secretGet(SEC_ACTIVE_PASSWORD) || "";
-
-  const providedApiKey = payload.api_key ?? payload.apiKey ?? "";
-  const effectiveApiKey =
-    providedApiKey !== ""
-      ? providedApiKey
-      : host.secretGet(SEC_DRAFT_API_KEY) || host.secretGet(SEC_ACTIVE_API_KEY) || "";
+  const saved = savedCredentials(rawUrl, username);
+  const effectivePassword = payload.password || saved.password;
+  const effectiveApiKey = payload.api_key || payload.apiKey || saved.apiKey;
 
   const { baseUrl, origin } = normalizeBaseUrl(rawUrl);
 
@@ -729,15 +767,11 @@ export async function testAndSaveConnection(payload: TestAndSaveInput): Promise<
     syncConfiguredOrigins(committed, getPrefs());
 
     host.secretSet(SEC_ACTIVE_TOKEN, accessToken);
-    if (authMode === "password") {
-      if (effectivePassword) {
-        host.secretSet(SEC_ACTIVE_PASSWORD, effectivePassword);
-      }
-      host.secretDelete(SEC_DRAFT_PASSWORD);
-    } else {
-      host.secretSet(SEC_ACTIVE_API_KEY, effectiveApiKey);
-      host.secretDelete(SEC_DRAFT_API_KEY);
-    }
+    // Only what this connection signed in with stays saved.
+    host.secretSet(SEC_ACTIVE_PASSWORD, authMode === "password" && effectivePassword ? effectivePassword : null);
+    host.secretSet(SEC_ACTIVE_API_KEY, authMode === "apikey" ? effectiveApiKey : null);
+    host.secretDelete(SEC_DRAFT_PASSWORD);
+    host.secretDelete(SEC_DRAFT_API_KEY);
 
     setActiveConn(committed);
     setDraftConn(null);

@@ -1,6 +1,6 @@
-// What the player keeps across episodes, rebuilt <video> elements and visits
-// (#944, #1079): the speed, the volume and whether it is muted, and whether
-// an episode that ends plays the next.
+// What the player keeps across episodes and visits (#944, #1079): the speed,
+// the volume and whether it is muted, and whether an episode that ends plays
+// the next.
 const key = 'player-prefs'
 export const speeds = [0.5, 0.75, 1, 1.25, 1.5, 2]
 
@@ -70,4 +70,15 @@ export function onEnded(video, durationSec, next, signal) {
     if (!known && durationSec > 0 && video.currentTime >= durationSec - 1) end()
   }
   for (const type of ['waiting', 'stalled']) video.addEventListener(type, stalled, { signal })
+}
+
+// onNearEnd calls near as video plays its last minute, until near does not
+// return false: a slow site has time to answer, and an address none to go bad.
+export function onNearEnd(video, durationSec, near, signal) {
+  let done = false
+  video.addEventListener('timeupdate', () => {
+    const total = Number.isFinite(video.duration) && video.duration > 1 ? video.duration : durationSec
+    if (done || video.paused || !(total > 0) || total - video.currentTime > 60) return
+    done = near() !== false
+  }, { signal })
 }

@@ -352,7 +352,8 @@ async function discover(root, mode, args, signal) {
       if (firstRank) firstRank += extraItems.length
     }
     if (result.hasMore && result.nextCursor) moreButton(root, () => load(result.nextCursor), signal)
-    if (!root.querySelector('.tile')) {
+    if (result.itemsError && !(result.hasMore && result.nextCursor)) root.append(status(result.itemsError.message))
+    else if (!root.querySelector('.tile')) {
       const hint = channel === 'following_pandalive' ? '官网关注里还没有主播' :
         channel === 'pandalive' ? '暂无本地订阅，可在直播间添加' :
         panda ? '暂无符合条件的直播间' :

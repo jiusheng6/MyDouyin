@@ -43,7 +43,9 @@ class EpisodeDownloads1380Test {
             }
         }
         core.start()
-        return core.readyVm(mode)
+        return core.readyVm(mode).also { vm ->
+            if (mode !in Mode.entries) core.setState(vm, "modes", listOf(ModeInfo(mode, isPlugin = true)))
+        }
     }
 
     @After fun stop() = core.stop()
@@ -108,6 +110,8 @@ class EpisodeDownloads1380Test {
 
     @Test fun tvBoxDetailUsesShorterSelectedRoute() = detail(Mode.TVBOX)
     @Test fun hongguoDetail() = detail(Mode.HONGGUO)
+    @Test fun pluginDetail() = detail(Mode.DONGPIAN)
     @Test fun tvBoxLongPicker() = picker(Mode.TVBOX)
     @Test fun hongguoLongPicker() = picker(Mode.HONGGUO)
+    @Test fun pluginLongPicker() = picker(Mode.of("series-plugin"))
 }

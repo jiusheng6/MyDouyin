@@ -37,6 +37,13 @@ const (
 // ErrVerify signals that TikTok held back a response pending captcha verification.
 var ErrVerify = errors.New("tiktok: verification required")
 
+// VerifyError is ErrVerify with the read TikTok asks a verification for: fetched
+// from a TikTok page the user can see, it brings the verification up there.
+type VerifyError struct{ URL string }
+
+func (e *VerifyError) Error() string { return ErrVerify.Error() }
+func (e *VerifyError) Unwrap() error { return ErrVerify }
+
 // ErrNeedLogin signals that TikTok refused an action because the user is logged out.
 var ErrNeedLogin = errors.New("TikTok 需要先登录账号")
 
@@ -413,10 +420,22 @@ func (c *Client) commonQuery(extra string) string {
 	return q
 }
 
+// query is commonQuery as path takes it. To an Android WebView TikTok answers
+// comments and their replies with nothing when device_platform is there,
+// web_pc or web_mobile, and in full without it (5 videos of 5, 2026-12-26);
+// feeds and search come either way (#1616).
+func (c *Client) query(path, extra string) string {
+	q := c.commonQuery(extra)
+	if strings.HasPrefix(path, commentListPath) {
+		q = strings.Replace(q, "&device_platform=web_pc", "", 1)
+	}
+	return q
+}
+
 // call executes a TikTok API request. When a WebView is attached, the call runs
 // inside the same-origin page so TikTok's own security scripts sign it.
 func (c *Client) call(method, path, extra, body string) ([]byte, error) {
-	relURL := path + "?" + c.commonQuery(extra)
+	relURL := path + "?" + c.query(path, extra)
 	if w := c.getWeb(); w != nil {
 		return c.callViaWeb(w, method, relURL, body)
 	}
@@ -1411,25 +1430,35 @@ func (c *Client) Collected() dy.Pager[dy.Video] {
 	})
 }
 
+const commentListPath = "/api/comment/list/"
+
+// readComments reads a page of comments or replies into v.
+func (c *Client) readComments(path, q string, v any) error {
+	b, err := c.call(http.MethodGet, path, q, "")
+	if err == nil {
+		err = checkTikTokStatus(b)
+	}
+	switch {
+	case errors.Is(err, ErrVerify):
+		return &VerifyError{URL: BaseURL + path + "?" + c.query(path, q)}
+	case err != nil:
+		return err
+	}
+	return json.Unmarshal(b, v)
+}
+
 // Comments pages through top-level comments on videoID.
 func (c *Client) Comments(videoID string) dy.Pager[dy.Comment] {
 	cursor := int64(0)
 	return pager(func() ([]dy.Comment, bool, error) {
 		q := fmt.Sprintf("aweme_id=%s&count=20&cursor=%d&enter_from=tiktok_web&from_page=video",
 			url.QueryEscape(videoID), cursor)
-		b, err := c.call(http.MethodGet, "/api/comment/list/", q, "")
-		if err != nil {
-			return nil, false, err
-		}
-		if err := checkTikTokStatus(b); err != nil {
-			return nil, false, err
-		}
 		var r struct {
 			Comments []ttComment `json:"comments"`
 			Cursor   flexInt     `json:"cursor"`
 			HasMore  int         `json:"has_more"`
 		}
-		if err := json.Unmarshal(b, &r); err != nil {
+		if err := c.readComments(commentListPath, q, &r); err != nil {
 			return nil, false, err
 		}
 		out := make([]dy.Comment, 0, len(r.Comments))
@@ -1450,19 +1479,12 @@ func (c *Client) Replies(videoID, commentID string) dy.Pager[dy.Comment] {
 		region, _ := c.currentRegion()
 		q := fmt.Sprintf("item_id=%s&comment_id=%s&count=20&cursor=%d&current_region=%s&enter_from=tiktok_web&from_page=video",
 			url.QueryEscape(videoID), url.QueryEscape(commentID), cursor, url.QueryEscape(region))
-		b, err := c.call(http.MethodGet, "/api/comment/list/reply/", q, "")
-		if err != nil {
-			return nil, false, err
-		}
-		if err := checkTikTokStatus(b); err != nil {
-			return nil, false, err
-		}
 		var r struct {
 			Comments []ttComment `json:"comments"`
 			Cursor   flexInt     `json:"cursor"`
 			HasMore  int         `json:"has_more"`
 		}
-		if err := json.Unmarshal(b, &r); err != nil {
+		if err := c.readComments(commentListPath+"reply/", q, &r); err != nil {
 			return nil, false, err
 		}
 		out := make([]dy.Comment, 0, len(r.Comments))

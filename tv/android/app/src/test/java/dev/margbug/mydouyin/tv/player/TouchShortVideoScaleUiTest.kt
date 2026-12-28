@@ -1,5 +1,7 @@
 package dev.margbug.mydouyin.tv.player
 
+import dev.margbug.mydouyin.tv.core.PluginPlayer
+import dev.margbug.mydouyin.tv.core.ModeInfo
 import dev.margbug.mydouyin.tv.ui.idleMain
 import dev.margbug.mydouyin.tv.ui.runMain
 import android.content.pm.ActivityInfo
@@ -26,6 +28,7 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.VideoSize
@@ -191,6 +194,33 @@ class TouchShortVideoScaleUiTest {
         return bounds
     }
 
+    /** #1449: a plugin's own fit and title rule its feed, and a pick there stays with that plugin. */
+    @Test
+    @Config(qualifiers = "sw412dp-w412dp-h915dp-port-xhdpi")
+    fun pluginDeclaresItsFitAndTitleAndThePickWins() {
+        val site = requireNotNull(Mode.fromId("site"))
+        fun vm() = createReadyVm().also { vm ->
+            AppViewModel::class.java.declaredMethods.first { it.name == "setModes" }.apply { isAccessible = true }
+                .invoke(vm, listOf(ModeInfo(site, player = PluginPlayer(flow = "vertical", fit = "cover", title = "hidden"))))
+        }
+        val vm = vm()
+        val session = hongguoSession().copy(source = site, id = "a", title = "站点标题", author = "站点作者", episodes = emptyList())
+        composeRule.setContent { CompositionLocalProvider(LocalIsTv provides false) { AppRoot(vm) } }
+        composeRule.runMain {
+            vm.intent(UiIntent.PlayShort)
+            vm.playback.applyOpenedState(session, PlayRequest(site, session.id))
+            vm.playback.onVideoSize(VideoSize(720, 1280))
+        }
+        assertEquals(AspectRatioFrameLayout.RESIZE_MODE_FILL, requirePlayerView().resizeMode)
+        composeRule.onNodeWithText("站点标题").assertDoesNotExist()
+        assertEquals(VideoScaleMode.FIT_CENTER, vm.shortVideoScale(Mode.HONGGUO))
+
+        composeRule.runMain { vm.chooseShortVideoScale(site, VideoScaleMode.FIT_CENTER) }
+        assertEquals(AspectRatioFrameLayout.RESIZE_MODE_FIT, requirePlayerView().resizeMode)
+        assertEquals(VideoScaleMode.FIT_CENTER, vm().shortVideoScale(site))
+        assertEquals(VideoScaleMode.FIT_CENTER, vm.settings.shortVideoScale)
+    }
+
     @Test
     @Config(qualifiers = "sw412dp-w412dp-h915dp-port-xhdpi")
     fun phoneRotatesOnlyForMeasuredVideoRespectsManualChoiceAndRestoresOnExit() {
@@ -339,7 +369,7 @@ class TouchShortVideoScaleUiTest {
                 assertEquals("$orientationLabel: options panel should open", ShortPhase.OPTIONS, (vm.remote as? RemoteState.ShortFeed)?.phase)
                 composeRule.onNodeWithText("画面缩放").assertExists()
 
-                composeRule.onNodeWithText(targetMode.label).performClick()
+                composeRule.onNodeWithText(targetMode.label).performScrollTo().performClick()
                 composeRule.waitUntil(timeoutMillis = 60_000) {
                     ShadowLooper.idleMainLooper()
                     savedSettings.size > beforeSaves

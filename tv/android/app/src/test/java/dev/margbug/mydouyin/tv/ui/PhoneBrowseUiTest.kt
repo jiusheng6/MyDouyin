@@ -1,5 +1,12 @@
 package dev.margbug.mydouyin.tv.ui
 
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.test.swipeDown
+import androidx.compose.ui.test.performScrollToIndex
 import android.content.Context
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
@@ -34,6 +41,7 @@ import dev.margbug.mydouyin.tv.core.FeedPage
 import dev.margbug.mydouyin.tv.core.MediaCard
 import dev.margbug.mydouyin.tv.core.Mode
 import dev.margbug.mydouyin.tv.remote.UiIntent
+import dev.margbug.mydouyin.tv.ui.phone.DramaPosterCard
 import dev.margbug.mydouyin.tv.ui.phone.PhoneBrowseScreen
 import dev.margbug.mydouyin.tv.ui.phone.PhoneBrowseSection
 import dev.margbug.mydouyin.tv.ui.phone.PhoneCardStyle
@@ -110,6 +118,12 @@ internal class PhoneTestCore(private val compose: AndroidComposeTestRule<Activit
         val app = compose.activity.application
         if (app.applicationInfo.nativeLibraryDir == null) app.applicationInfo.nativeLibraryDir = app.cacheDir.absolutePath
         val vm = AppViewModel(app, startRuntime = { _, _ -> dev.margbug.mydouyin.tv.core.CoreStart.LibraryMissing("test") })
+        connect(vm, mode)
+        return vm
+    }
+
+    /** Wires [vm], whose own core did not start, to the mock one. */
+    fun connect(vm: AppViewModel, mode: Mode) {
         compose.awaitMain { vm.core != CoreUi.Starting }
         val c = CoreClient(CoreEndpoint(apiBaseUrl = server.url("/").toString(), token = "t")).also { clients += it }
         AppViewModel::class.java.getDeclaredField("client").apply {
@@ -121,7 +135,6 @@ internal class PhoneTestCore(private val compose: AndroidComposeTestRule<Activit
             invoke(vm, CoreUi.Ready)
         }
         compose.runMain { vm.selectMode(mode) }
-        return vm
     }
 
     companion object {
@@ -176,6 +189,19 @@ class PhoneBrowseUiTest {
         assertEquals(PhoneCardStyle.HONGGUO_ROW, rank.filterIsInstance<PhoneBrowseSection.Grid>().single().style)
     }
 
+    /** #1658: 我的 → 关注的人 is accounts only, which every other channel leaves out. */
+    @Test
+    fun douyinMineListsTheAccountsFollowed() {
+        val mine = ChannelTab("mine", "我的", ChannelKind.MINE)
+        val picks = ChannelTab("picks", "精选", ChannelKind.GRID)
+        val page = FeedPage(items = List(13) { MediaCard(Mode.DOUYIN, "user:sec$it", "创作者$it") })
+        fun shown(tab: ChannelTab) = phoneBrowseSections(Mode.DOUYIN, tab, listOf(picks, mine), page, 13, false)
+            .filterIsInstance<PhoneBrowseSection.Grid>().flatMap { it.items }
+
+        assertEquals(page.items, shown(mine))
+        assertTrue(shown(picks).isEmpty())
+    }
+
     @Test
     fun top10RanksRenrenByScoreAndNeedsMoreThanTenCards() {
         val tab = ChannelTab("hot", "热播", ChannelKind.GRID)
@@ -187,6 +213,26 @@ class PhoneBrowseUiTest {
 
         val short = FeedPage(items = cards(Mode.RENREN, 8, Aspect.POSTER))
         assertTrue(phoneBrowseSections(Mode.RENREN, tab, listOf(tab), short, 8, false).none { it is PhoneBrowseSection.Top10 })
+    }
+
+    @Test
+    fun tvboxLivePickerJumpsToAnySource() {
+        core.route = { req, _ ->
+            when (req.requestUrl!!.encodedPath) {
+                "/api/v1/modes/tvbox/channels" -> PhoneTestCore.json("""{"channels":[{"id":"live","title":"直播","kind":"live"}]}""")
+                "/api/v1/tvbox/live/groups" -> PhoneTestCore.json(
+                    """{"groups":[{"name":"源一","channels":[{"id":"one","name":"一台"}]},{"name":"源二","channels":[{"id":"two","name":"二台"}]}]}""",
+                )
+                else -> null
+            }
+        }
+        val vm = core.readyVm(Mode.TVBOX)
+        compose.setContent { CompositionLocalProvider(LocalIsTv provides false) { AppRoot(vm) } }
+        core.await { vm.liveGroups is Load.Ready && vm.currentChannel()?.id == "live" }
+
+        compose.onNodeWithText("直播源 · 源一 (1)").performClick()
+        compose.onNodeWithText("源二 · 1 个频道").assertIsDisplayed().performClick()
+        compose.onNodeWithText("二台").assertIsDisplayed()
     }
 
     @Test
@@ -206,10 +252,41 @@ class PhoneBrowseUiTest {
         assertTrue(phoneGridColumns(PhoneCardStyle.DRAMA_POSTER, 900.dp) > 3)
     }
 
+    @Test fun xhsPosterAllowsThreeTitleLines() {
+        val title = "小红书发现页很长的帖子标题".repeat(5)
+        compose.setContent { DramaPosterCard(MediaCard(Mode.of("xhs"), "note", title), "", Modifier.width(108.dp)) }
+        val layouts = mutableListOf<TextLayoutResult>()
+        compose.onNodeWithText(title).performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        assertEquals(3, layouts.single().lineCount)
+    }
+
     @Test fun longPressRemovesOnlyTheSelectedRecentBook() = removeRecentBook(tv = false)
 
     @Config(qualifiers = "w960dp-h540dp-land-television-xhdpi")
     @Test fun tvMenuRemovesOnlyTheSelectedRecentBook() = removeRecentBook(tv = true)
+
+    /** #1679: 红果's 最近观看 deletes a record from the phone's long-press sheet, as the TV's menu does. */
+    @Test fun longPressDeletesADramaFromHongguoRecent() {
+        val dramas = listOf(MediaCard(Mode.HONGGUO, "1", "春风"), MediaCard(Mode.HONGGUO, "2", "夏雨"))
+        core.route = { req, _ ->
+            when (req.requestUrl!!.encodedPath) {
+                "/api/v1/modes/hongguo/channels" -> PhoneTestCore.json("""{"channels":[{"id":"track","title":"追剧","kind":"grid"}]}""")
+                "/api/v1/modes/hongguo/feed" -> PhoneTestCore.json(CoreJson.encodeToString(FeedPage(items = dramas)))
+                else -> null
+            }
+        }
+        val vm = core.readyVm(Mode.HONGGUO)
+        val key = vm.feedKey(Mode.HONGGUO, "track")
+        compose.setContent { CompositionLocalProvider(LocalIsTv provides false) { AppRoot(vm) } }
+        core.await { vm.feeds[key]?.load is Load.Ready }
+        compose.runMain { vm.setFilter("track", "recent") }
+        core.await { vm.isHongguoRecent(key) && vm.feeds[key]?.load is Load.Ready }
+        compose.onNodeWithText("春风").performTouchInput { longClick() }
+        compose.onNodeWithText("从历史记录移除").performClick()
+        core.await { vm.feeds[key]?.load?.valueOrNull?.items == dramas.drop(1) }
+        val sent = core.requests.single { it.first.method == "DELETE" }.first.requestUrl!!
+        assertEquals("hongguo" to "1", sent.queryParameter("source") to sent.queryParameter("id"))
+    }
 
     private fun removeRecentBook(tv: Boolean) {
         val books = listOf(MediaCard(Mode.FANQIE, "1", "春风"), MediaCard(Mode.FANQIE, "2", "夏雨"))
@@ -270,7 +347,7 @@ class PhoneBrowseUiTest {
     }
 
     @Test
-    fun biliHomeRefreshHeaderAndDiscoverTapReturnEditorialFeedToTop() {
+    fun biliHomePullReloadsAndDiscoverTapOpensTheSwitcher() {
         val feedCalls = AtomicInteger()
         core.route = { req, _ ->
             when (req.requestUrl!!.encodedPath) {
@@ -292,14 +369,13 @@ class PhoneBrowseUiTest {
 
         val verticalScroll = SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange)
         compose.onNode(hasScrollToIndexAction() and verticalScroll).performScrollToNode(hasText("B站视频10"))
-        compose.onNodeWithContentDescription("刷新").performClick()
+        compose.onNode(hasScrollToIndexAction() and verticalScroll).performScrollToIndex(0).performTouchInput { swipeDown() }
         core.await { feedCalls.get() >= 2 && !vm.browseRefreshing }
         compose.onNodeWithText("B站视频0").assertIsDisplayed()
 
-        compose.onNode(hasScrollToIndexAction() and verticalScroll).performScrollToNode(hasText("B站视频10"))
+        // 发现 again opens the platform switcher (iOS), not another reload.
         compose.onNodeWithText("发现").performClick()
-        core.await { feedCalls.get() >= 3 && !vm.browseRefreshing }
-        compose.onNodeWithText("B站视频0").assertIsDisplayed()
+        compose.onNodeWithText("切换平台").assertIsDisplayed()
     }
 
     @Test

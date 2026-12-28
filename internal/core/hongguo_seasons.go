@@ -519,11 +519,11 @@ const (
 	hgCoreStatusNew hgCoreWatchStatus = iota
 	hgCoreStatusWatching
 	hgCoreStatusDone
-	hgCoreStatusFollowed
+	hgCoreStatusFollowed // 已看完, with a new season reserved
 )
 
 func (s hgCoreWatchStatus) label() string {
-	return [...]string{"查看剧集", "继续观看", "已看完", "已追剧"}[s]
+	return [...]string{"查看剧集", "继续观看", "已看完", "已看完"}[s]
 }
 
 func (s hgCoreWatchStatus) code() string {
@@ -544,7 +544,7 @@ func hgCoreEntryStatus(e hg.WatchEntry) hgCoreWatchStatus {
 	if e.EpisodeIndex <= 0 {
 		return hgCoreStatusNew
 	}
-	if hgCoreSeriesDone(e) && !hgCoreEntryPartWay(e) {
+	if e.Rewatching() || hgCoreSeriesDone(e) && !hgCoreEntryPartWay(e) {
 		return hgCoreStatusDone
 	}
 	return hgCoreStatusWatching
@@ -612,7 +612,15 @@ func hgCorePickActiveMember[T any](g hgCoreSeasonGroup[T], entryOf func(T) hg.Wa
 				return m
 			}
 		}
-		return g.Members[len(g.Members)-1]
+		// All finished: the season watched again last, else the latest one.
+		pick := g.Members[len(g.Members)-1]
+		var at time.Time
+		for _, m := range g.Members {
+			if e := entryOf(m.Item); e.Rewatching() && e.UpdatedAt.After(at) {
+				pick, at = m, e.UpdatedAt
+			}
+		}
+		return pick
 	}
 	return g.Primary
 }
@@ -632,16 +640,22 @@ func hgCoreWatchSubtitle(status hgCoreWatchStatus, activeEntry hg.WatchEntry, se
 			return seasonLabel + " · 继续观看"
 		}
 		return "继续观看"
-	case hgCoreStatusDone:
-		if multi {
-			return fmt.Sprintf("共%d季 · 已看完", seasonCount)
+	case hgCoreStatusDone, hgCoreStatusFollowed:
+		if activeEntry.Rewatching() {
+			text := "已看完 · 重温第" + strconv.Itoa(activeEntry.EpisodeIndex) + "集"
+			if multi && seasonLabel != "" {
+				return seasonLabel + " · " + text
+			}
+			return text
 		}
-		return "已看完"
-	case hgCoreStatusFollowed:
-		if multi {
-			return fmt.Sprintf("共%d季 · 已追剧", seasonCount)
+		text := "已看完"
+		if status == hgCoreStatusFollowed {
+			text += " · 新季已预约"
 		}
-		return "已追剧"
+		if multi {
+			return fmt.Sprintf("共%d季 · %s", seasonCount, text)
+		}
+		return text
 	default:
 		if multi {
 			return fmt.Sprintf("共%d季 · 查看剧集", seasonCount)
@@ -701,6 +715,16 @@ func (h *hongguoMode) foldedTrackCard(
 			card.Badge = seasonBadge + " · " + sourceBadge
 		} else {
 			card.Badge = seasonBadge
+		}
+		ids := make([]string, len(entries))
+		for i, e := range entries {
+			ids[i] = e.SeriesID
+		}
+		if badge := h.updateBadge(ids...); badge != "" {
+			card.Extra["update"] = badge
+			if next := h.updateSeriesID(ids...); next != "" {
+				card.Extra["updateSeriesId"] = next
+			}
 		}
 		card.Extra["seasonCount"] = len(g.Members)
 		card.Extra["trackedPrimarySeasonLabel"] = active.SeasonLabel

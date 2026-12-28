@@ -1,5 +1,8 @@
 package dev.margbug.mydouyin.tv.ui
 
+import androidx.compose.ui.test.onNodeWithContentDescription
+import dev.margbug.mydouyin.tv.ui.phone.SHORT_TITLE_TAG
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.assertIsDisplayed
@@ -95,7 +98,7 @@ class HongguoPhone960Test {
     @Test fun swipeKeepsTheDockBelowControlsAndOpensSettings() {
         val vm = openFeed()
         for (tab in listOf("发现", "搜索", "片库", "设置")) compose.onNodeWithText(tab).assertIsDisplayed()
-        assertTrue(compose.onNodeWithText("详情 ›").getBoundsInRoot().bottom < compose.onNodeWithText("设置").getBoundsInRoot().top)
+        assertTrue(compose.onNodeWithTag(SHORT_TITLE_TAG).getBoundsInRoot().bottom < compose.onNodeWithText("设置").getBoundsInRoot().top)
         compose.onNodeWithText("设置").performClick()
         core.await { vm.page == Page.SETTINGS }
     }
@@ -121,10 +124,10 @@ class HongguoPhone960Test {
 
     @Test fun bingeAutoplayCanBeStoppedAndResumed() {
         val vm = openFeed()
-        compose.onNodeWithText("选集 · 全2集").performClick()
+        compose.onNodeWithText("选集(2)").performClick()
         core.await { vm.remote is RemoteState.ShortFeed }
         for (enabled in listOf(false, true)) {
-            compose.onNodeWithText("播放设置").performClick()
+            compose.onNodeWithContentDescription("播放设置").performClick()
             compose.onNodeWithText("自动连播下一集").performClick()
             core.await { vm.settings.autoplayNext == enabled }
             compose.runMain { vm.onPlaybackEnded() }
@@ -135,15 +138,15 @@ class HongguoPhone960Test {
 
     @Test fun speedQualityAndCurrentDramaDetailAreReachable() {
         val vm = openFeed()
-        compose.onNodeWithText("播放设置").performClick()
+        compose.onNodeWithContentDescription("播放设置").performClick()
         compose.onNodeWithText("1.5×").performClick()
         core.await { vm.playback.speed == 1.5f }
-        compose.onNodeWithText("选集 · 全2集").performClick()
+        compose.onNodeWithText("选集(2)").performClick()
         core.await { vm.remote is RemoteState.ShortFeed }
-        compose.onNodeWithText("播放设置").performClick()
+        compose.onNodeWithContentDescription("播放设置").performClick()
         compose.onNodeWithText("1080p").performClick()
         core.await { vm.playback.session?.qualities?.any { it.id == "1080p" && it.active } == true }
-        compose.onNodeWithText("详情 ›").performClick()
+        compose.onNodeWithTag(SHORT_TITLE_TAG).performClick()
         core.await { vm.remote == RemoteState.DetailSheet && vm.detail?.card?.id == drama.id }
     }
 

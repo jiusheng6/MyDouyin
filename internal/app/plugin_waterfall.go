@@ -32,9 +32,14 @@ import (
 // picture at up to 1600 (some 8 MB), its comments' avatars and emojis. Under
 // the default a note's page sent the covers away, to load again one after
 // another on the way back, as MyBili's watch page did (#349).
+//
+// MyTwitter's photos and 知乎's take 4 to 8 MB each decoded, so 64 MB kept
+// some ten of them. The budget counts decoded pixels, but a picture out of
+// sight holds only its compressed bytes, a few hundred KB: its pixels went as
+// it was uploaded, and the renderer lets its texture go 240 frames later.
 const (
 	pluginWaterfallPictureKeep   = 240
-	pluginWaterfallPictureBudget = 64 << 20
+	pluginWaterfallPictureBudget = 256 << 20
 )
 
 const (
@@ -193,6 +198,7 @@ func (a *app) pluginWaterfallLoadChannels(p *pluginApp, st int8) {
 			p.wf.chansAuth = st
 			if err == nil && len(specs) > 0 {
 				p.wf.chans = specs
+				a.pluginChannelsRead(p, specs, p.wf.chanID)
 			}
 		})
 	}()
@@ -260,7 +266,7 @@ func (a *app) pluginWaterfallLoadWith(p *pluginApp, ch plugin.ChannelSpec, more,
 func (a *app) pluginWaterfallSelect(p *pluginApp, id string) {
 	a.pluginStopHoverPreview(p)
 	root := onOff(pluginIsTimeline(p), pluginRootTimeline, pluginRootWaterfall)
-	if len(p.stack) == 0 && (p.root == root || pluginIsSocialFeed(p)) {
+	if p.listPage() == nil && (p.root == root || pluginIsSocialFeed(p)) {
 		if cur, ok := p.waterfallChannel(); ok && cur.ID == id {
 			p.root = root
 			p.wf.chanID = id
@@ -531,7 +537,7 @@ func (a *app) pluginWaterfallView(c *ui.Context, p *pluginApp) {
 					AlignItems(ui.Center).FocusRing(false).Label(rawStr(label))
 				hovered := b.Hovered()
 				b.Background(onOff(on, pal.well, onOff(hovered, pal.hover, ui.Transparent))).Children(func() {
-					rawText(c, label).FontSize(15).FontWeight(onOff(on, 600, 400)).
+					rawText(c, label).FontSize(15).FontWeight(boldWeight(onOff(on, 600, 400))).
 						TextColor(onOff(on, pal.strong, pal.muted)).SingleLine()
 				})
 				switch {
@@ -693,9 +699,10 @@ func (a *app) pluginWaterfall(c *ui.Context, p *pluginApp, key string, l *plugin
 // pluginNoteCard is one note in the waterfall: its cover (▶ on a video), a
 // title of up to two lines, the author's avatar and name, and the likes.
 func (a *app) pluginNoteCard(c *ui.Context, p *pluginApp, key string, card plugin.CatalogCard, w float32, from *pluginCardList) {
+	card = p.bindPoster(card)
 	title := pluginFirstNonEmpty(card.Title, card.ID)
 	btn := ui.ButtonBase(c.Key(key)).Column().Width(w).Gap(8).AlignItems(ui.Stretch).FocusRing(false).Label(rawStr(title))
-	a.coverMenu(btn, p.img, card.PosterURL, p.id, title, card.ID)
+	a.noteCardMenu(btn, p, card, title)
 	hovered := btn.Hovered()
 	btn.Children(func() {
 		pageAspect := ""

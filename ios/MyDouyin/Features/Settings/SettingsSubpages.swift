@@ -29,6 +29,7 @@ final class DanmakuSubtitleSettingsViewController: UIViewController {
         case fontScale
         case opacity
         case area
+        case position
     }
 
     private enum SubtitleRow: Int, CaseIterable {
@@ -144,6 +145,29 @@ final class DanmakuSubtitleSettingsViewController: UIViewController {
                 self?.store.settings.danmakuArea = option.value
             })
         }
+        present(sheet, from: indexPath)
+    }
+
+    private static func positionLabel(behindHeader: Bool) -> String { behindHeader ? "顶部" : "顶栏下方" }
+
+    /// 弹幕位置 (#1639).
+    private func presentPositionPicker(from indexPath: IndexPath) {
+        let sheet = UIAlertController(
+            title: "弹幕位置",
+            message: "推荐等带顶栏的滑动页，弹幕从顶栏下方还是屏幕顶部开始；全屏播放始终从顶部开始",
+            preferredStyle: .actionSheet
+        )
+        for behind in [false, true] {
+            let label = Self.positionLabel(behindHeader: behind)
+            let title = store.settings.danmakuBehindHeader == behind ? "\(label) ✓" : label
+            sheet.addAction(UIAlertAction(title: title, style: .default) { [weak self] _ in
+                self?.store.settings.danmakuBehindHeader = behind
+            })
+        }
+        present(sheet, from: indexPath)
+    }
+
+    private func present(_ sheet: UIAlertController, from indexPath: IndexPath) {
         sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
         if let popover = sheet.popoverPresentationController {
             if let cell = tableView.cellForRow(at: indexPath) {
@@ -203,6 +227,7 @@ extension DanmakuSubtitleSettingsViewController: UITableViewDataSource, UITableV
                         IndexPath(row: DanmakuRow.fontScale.rawValue, section: Section.danmaku.rawValue),
                         IndexPath(row: DanmakuRow.opacity.rawValue, section: Section.danmaku.rawValue),
                         IndexPath(row: DanmakuRow.area.rawValue, section: Section.danmaku.rawValue),
+                        IndexPath(row: DanmakuRow.position.rawValue, section: Section.danmaku.rawValue),
                     ]
                     self.tableView.reloadRows(at: dependent, with: .none)
                 }
@@ -249,7 +274,7 @@ extension DanmakuSubtitleSettingsViewController: UITableViewDataSource, UITableV
             case .opacity:
                 let cell = tableView.dequeueReusableCell(withIdentifier: SettingsSliderCell.reuseId, for: indexPath) as! SettingsSliderCell
                 cell.configure(
-                    symbol: "circle.dotted.circle",
+                    symbol: compatSymbol("circle.dotted.circle", fallback: "circle.dashed"),
                     badgeColor: SettingsPalette.teal,
                     title: "不透明度",
                     value: s.danmakuOpacity,
@@ -274,6 +299,18 @@ extension DanmakuSubtitleSettingsViewController: UITableViewDataSource, UITableV
                     value: areaLabel(for: s.danmakuArea),
                     showsDisclosure: true,
                     tabularValue: true,
+                    isDimmed: !s.danmakuEnabled
+                )
+                return cell
+
+            case .position:
+                let cell = tableView.dequeueReusableCell(withIdentifier: SettingsValueCell.reuseId, for: indexPath) as! SettingsValueCell
+                cell.configure(
+                    symbol: "arrow.up.to.line",
+                    badgeColor: SettingsPalette.cobalt,
+                    title: "弹幕位置",
+                    value: Self.positionLabel(behindHeader: s.danmakuBehindHeader),
+                    showsDisclosure: true,
                     isDimmed: !s.danmakuEnabled
                 )
                 return cell
@@ -344,10 +381,11 @@ extension DanmakuSubtitleSettingsViewController: UITableViewDataSource, UITableV
 
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
-        if indexPath.section == Section.danmaku.rawValue,
-           indexPath.row == DanmakuRow.area.rawValue,
-           store.settings.danmakuEnabled {
-            presentAreaPicker(from: indexPath)
+        guard indexPath.section == Section.danmaku.rawValue, store.settings.danmakuEnabled else { return }
+        switch DanmakuRow(rawValue: indexPath.row) {
+        case .area: presentAreaPicker(from: indexPath)
+        case .position: presentPositionPicker(from: indexPath)
+        default: break
         }
     }
 }
@@ -713,7 +751,7 @@ extension PlatformManagementViewController: UITableViewDataSource, UITableViewDe
         let mode = group.modes.filter(store.isInstalled)[indexPath.row]
         let isVisible = !store.settings.hiddenModes.contains(mode)
         let cell = tableView.dequeueReusableCell(withIdentifier: PlatformToggleCell.reuseId, for: indexPath) as! PlatformToggleCell
-        cell.configure(mode: mode, isVisible: isVisible) { [weak self] toggleControl in
+        cell.configure(mode: mode, isOn: isVisible, subtitle: mode.tagline) { [weak self] toggleControl in
             guard let self else { return }
             let changed = self.store.toggleModeVisibility(mode)
             if !changed {
@@ -721,6 +759,86 @@ extension PlatformManagementViewController: UITableViewDataSource, UITableViewDe
                 UINotificationFeedbackGenerator().notificationOccurred(.warning)
                 ToastPresenter.show("至少保留一个可见平台", in: self)
             }
+        }
+        return cell
+    }
+}
+
+// MARK: - 无痕模式
+
+/// 无痕模式 and the platforms set apart from it (#1645).
+@MainActor
+final class IncognitoSettingsViewController: UITableViewController {
+
+    private let store: AppStore
+    private let groups = ModeGroup.allCases
+
+    init(store: AppStore) {
+        self.store = store
+        super.init(style: .insetGrouped)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        title = "无痕模式"
+        navigationItem.largeTitleDisplayMode = .never
+        view.backgroundColor = Theme.canvas
+        tableView.separatorColor = Theme.hairline
+        tableView.estimatedRowHeight = 60
+        tableView.cellLayoutMarginsFollowReadableWidth = true
+        tableView.register(SettingsSwitchCell.self, forCellReuseIdentifier: SettingsSwitchCell.reuseId)
+        tableView.register(PlatformToggleCell.self, forCellReuseIdentifier: PlatformToggleCell.reuseId)
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(handleSettingsDidChange), name: .myDouyinSettingsDidChange, object: store
+        )
+    }
+
+    @objc private func handleSettingsDidChange() {
+        tableView.reloadData()
+    }
+
+    private func modes(in section: Int) -> [ModeID] {
+        groups[section - 1].modes.filter(store.isInstalled)
+    }
+
+    override func numberOfSections(in tableView: UITableView) -> Int {
+        1 + groups.count
+    }
+
+    override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
+        section == 0 || modes(in: section).isEmpty ? nil : groups[section - 1].title
+    }
+
+    override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
+        section == 0 ? "开启后不再记录观看进度，继续观看与观看记录暂时隐藏；已有记录不会删除，关闭后恢复显示。下面可以只给某个平台开启或关闭，其余跟随总开关。" : nil
+    }
+
+    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
+        section == 0 ? 1 : modes(in: section).count
+    }
+
+    override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let s = store.settings
+        guard indexPath.section > 0 else {
+            let cell = tableView.dequeueReusableCell(withIdentifier: SettingsSwitchCell.reuseId, for: indexPath) as! SettingsSwitchCell
+            cell.configure(
+                symbol: "eye.slash", badgeColor: SettingsPalette.graphite, title: "无痕模式", subtitle: "停止并隐藏观看记录", isOn: s.incognito
+            ) { [weak self] isOn in
+                self?.store.settings.incognito = isOn
+            }
+            return cell
+        }
+        let mode = modes(in: indexPath.section)[indexPath.row]
+        let cell = tableView.dequeueReusableCell(withIdentifier: PlatformToggleCell.reuseId, for: indexPath) as! PlatformToggleCell
+        cell.configure(
+            mode: mode, isOn: s.isIncognito(mode),
+            subtitle: s.incognitoSources[mode.rawValue] == nil ? "跟随总开关" : "已单独设置，不随总开关变化"
+        ) { [weak self] toggle in
+            self?.store.settings.setIncognito(toggle.isOn, for: mode)
         }
         return cell
     }
@@ -787,10 +905,10 @@ private final class PlatformToggleCell: UITableViewCell {
         fatalError("init(coder:) has not been implemented")
     }
 
-    func configure(mode: ModeID, isVisible: Bool, onToggle: @escaping (UISwitch) -> Void) {
+    func configure(mode: ModeID, isOn: Bool, subtitle: String, onToggle: @escaping (UISwitch) -> Void) {
         iconView.configure(mode: mode)
         titleLabel.text = mode.label
-        taglineLabel.text = mode.tagline
+        taglineLabel.text = subtitle
         if mode.needsProxy {
             tagPill.isHidden = false
             tagPill.configure(text: "海外代理", fill: SettingsPalette.indigo.withAlphaComponent(0.14), ink: SettingsPalette.indigo)
@@ -801,7 +919,7 @@ private final class PlatformToggleCell: UITableViewCell {
             tagPill.isHidden = true
         }
         self.onToggle = onToggle
-        toggle.setOn(isVisible, animated: false)
+        toggle.setOn(isOn, animated: false)
     }
 
     @objc private func switchTapped() {
@@ -841,7 +959,18 @@ final class AccountAndProxyViewController: UIViewController {
         case tiktokRegion
         case preferredQuality
         case biliAudioTier
+        case autoTranslate
         case youtubeSignedPlay
+    }
+
+    /// 抖音's rows; `adRows` follow them.
+    private enum DouyinRow: Int, CaseIterable {
+        case tabs
+        case blockedAuthors
+        case keywords
+        case orient
+        case leftSwipe
+        case aiNotice
     }
 
     /// A mode whose login methods open as soon as the page shows (a feed's “去登录”).
@@ -911,10 +1040,6 @@ final class AccountAndProxyViewController: UIViewController {
             name: .myDouyinCoreDidRecover,
             object: store
         )
-        Task { [weak self] in
-            await self?.store.loadDouyinChannelCatalog()
-            self?.tableView.reloadData()
-        }
     }
 
     @objc private func handleSettingsDidChange() {
@@ -991,6 +1116,23 @@ final class AccountAndProxyViewController: UIViewController {
         present(sheet, animated: true)
     }
 
+    private func presentOrientPicker(from indexPath: IndexPath) {
+        let sheet = UIAlertController(
+            title: "推荐画幅",
+            message: "「推荐」和「App 推荐」只留竖屏或横屏视频；直播、未知尺寸和方形的视频照常显示",
+            preferredStyle: .actionSheet
+        )
+        for orient in DouyinOrient.allCases {
+            let title = store.settings.douyinOrient == orient ? "\(orient.title) ✓" : orient.title
+            sheet.addAction(UIAlertAction(title: title, style: .default) { [weak self] _ in
+                self?.store.settings.douyinOrient = orient
+            })
+        }
+        sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
+        anchorPopover(sheet, to: indexPath)
+        present(sheet, animated: true)
+    }
+
     private func presentQualityPicker(from indexPath: IndexPath) {
         let qualities = ["智能", "4K", "2K", "1080P", "720P"]
         let sheet = UIAlertController(
@@ -1027,18 +1169,19 @@ final class AccountAndProxyViewController: UIViewController {
         present(sheet, animated: true)
     }
 
-    /// 跳过广告带货's switches: how far it goes shows while it is on.
+    /// 过滤图文, then 跳过广告带货's switches: how far it goes shows while it is on.
     private var adRows: [(title: String, rule: WritableKeyPath<DouyinAdRules, Bool>)] {
         let on = [
+            (bilingual("过滤图文", en: "Skip photo posts"), \DouyinAdRules.skipsPhotos),
             (bilingual("跳过广告带货", en: "Skip ads and shopping"), \DouyinAdRules.skips),
             (bilingual("增强过滤", en: "Enhanced ad filter"), \DouyinAdRules.enhanced),
             (bilingual("精选页也跳过广告带货", en: "Skip ads in 精选 too"), \DouyinAdRules.inPicks),
         ]
-        return store.settings.douyinAds.skips ? on : Array(on.prefix(1))
+        return store.settings.douyinAds.skips ? on : Array(on.prefix(2))
     }
 
     private func adRow(at indexPath: IndexPath) -> (title: String, rule: WritableKeyPath<DouyinAdRules, Bool>)? {
-        let i = indexPath.row - store.douyinChannelCatalog.count - 1
+        let i = indexPath.row - DouyinRow.allCases.count
         return adRows.indices.contains(i) ? adRows[i] : nil
     }
 
@@ -1063,6 +1206,38 @@ final class AccountAndProxyViewController: UIViewController {
         sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
         anchorPopover(sheet, to: indexPath)
         present(sheet, animated: true)
+    }
+
+    /// 屏蔽关键词 (#1479); picking one takes it off.
+    private func presentKeywords(from indexPath: IndexPath) {
+        let sheet = UIAlertController(
+            title: bilingual("屏蔽关键词", en: "Blocked keywords"),
+            message: bilingual("「推荐」「App 推荐」和「精选」不出现标题、作者名或话题里有这些词的视频，点词移除", en: "推荐, App 推荐 and 精选 leave out videos with these words. Tap one to remove it"),
+            preferredStyle: .actionSheet
+        )
+        sheet.addAction(UIAlertAction(title: bilingual("添加关键词…", en: "Add keywords…"), style: .default) { [weak self] _ in self?.presentKeywordEditor() })
+        for word in store.settings.douyinAds.keywords {
+            sheet.addAction(UIAlertAction(title: word, style: .destructive) { [weak self] _ in
+                self?.store.settings.douyinAds.keywords.removeAll { $0 == word }
+            })
+        }
+        sheet.addAction(UIAlertAction(title: bilingual("取消", en: "Cancel"), style: .cancel))
+        anchorPopover(sheet, to: indexPath)
+        present(sheet, animated: true)
+    }
+
+    private func presentKeywordEditor() {
+        let alert = UIAlertController(
+            title: bilingual("添加屏蔽关键词", en: "Add blocked keywords"),
+            message: bilingual("可用逗号隔开一次加多个，不区分大小写", en: "Separate several with commas. Case is ignored"),
+            preferredStyle: .alert
+        )
+        alert.addTextField()
+        alert.addAction(UIAlertAction(title: bilingual("取消", en: "Cancel"), style: .cancel))
+        alert.addAction(UIAlertAction(title: bilingual("添加", en: "Add"), style: .default) { [weak self, weak alert] _ in
+            self?.store.settings.douyinAds.addKeywords(alert?.textFields?.first?.text ?? "")
+        })
+        present(alert, animated: true)
     }
 
     private func anchorPopover(_ alert: UIAlertController, to indexPath: IndexPath) {
@@ -1096,7 +1271,7 @@ extension AccountAndProxyViewController: UITableViewDataSource, UITableViewDeleg
             }
             return "代理配置仅作用于海外平台，国内平台始终直连以保证低延迟。"
         case .douyin:
-            return "关闭的栏目不在抖音顶部显示，至少保留一个。已屏蔽作者的视频不出现在「推荐」和「App 推荐」里。\n"
+            return "已屏蔽作者的视频不出现在「推荐」和「App 推荐」里。\n"
                 + bilingual("跳过广告带货作用于「推荐」和「App 推荐」，作者主页和搜索不受影响。增强过滤还跳过挂车带货与星图商单；「App 推荐」没有这两种标记，只能跳过广告。",
                             en: "Skip ads and shopping applies to 推荐 and App 推荐; creator pages and search aren't affected. Enhanced also skips shopping-cart and sponsored (Star Atlas) videos. App 推荐 has no such marks, so only ads are skipped there.")
         case .accounts:
@@ -1108,7 +1283,7 @@ extension AccountAndProxyViewController: UITableViewDataSource, UITableViewDeleg
         guard let sec = Section(rawValue: section) else { return 0 }
         switch sec {
         case .network: return NetworkRow.allCases.count
-        case .douyin: return store.douyinChannelCatalog.count + 1 + adRows.count // 已屏蔽作者 between them
+        case .douyin: return DouyinRow.allCases.count + adRows.count
         case .accounts: return accountModes.count
         }
     }
@@ -1209,6 +1384,19 @@ extension AccountAndProxyViewController: UITableViewDataSource, UITableViewDeleg
                     self?.store.settings.youtubeSignedPlay = isOn
                 }
                 return cell
+
+            case .autoTranslate:
+                let cell = tableView.dequeueReusableCell(withIdentifier: SettingsSwitchCell.reuseId, for: indexPath) as! SettingsSwitchCell
+                cell.configure(
+                    symbol: "character.bubble",
+                    badgeColor: Theme.accent(for: .tiktok),
+                    title: "自动翻译",
+                    subtitle: s.autoTranslate ? "TikTok 和 YouTube 的标题与评论自动显示中文，可随时看原文" : "TikTok 和 YouTube 的评论需逐条点「翻译」",
+                    isOn: s.autoTranslate
+                ) { [weak self] isOn in
+                    self?.store.settings.autoTranslate = isOn
+                }
+                return cell
             }
 
         case .douyin:
@@ -1225,37 +1413,44 @@ extension AccountAndProxyViewController: UITableViewDataSource, UITableViewDeleg
                 }
                 return cell
             }
-            guard store.douyinChannelCatalog.indices.contains(indexPath.row) else {
-                let blocked = store.settings.douyinBlockedAuthors
-                let cell = tableView.dequeueReusableCell(withIdentifier: SettingsValueCell.reuseId, for: indexPath) as! SettingsValueCell
+            guard let row = DouyinRow(rawValue: indexPath.row) else { return UITableViewCell() }
+            let symbol: String, title: String, value: String
+            switch row {
+            case .tabs:
+                (symbol, title, value) = ("rectangle.topthird.inset.filled", DouyinTabsViewController.pageTitle, "")
+            case .blockedAuthors:
+                (symbol, title, value) = ("person.crop.circle.badge.xmark", "已屏蔽作者", "\(store.settings.douyinBlockedAuthors.count)")
+            case .keywords:
+                (symbol, title, value) = ("text.badge.xmark", bilingual("屏蔽关键词", en: "Blocked keywords"), "\(store.settings.douyinAds.keywords.count)")
+            case .orient:
+                (symbol, title, value) = ("aspectratio", "推荐画幅", store.settings.douyinOrient.title)
+            case .leftSwipe:
+                let cell = tableView.dequeueReusableCell(withIdentifier: SettingsSwitchCell.reuseId, for: indexPath) as! SettingsSwitchCell
                 cell.configure(
-                    symbol: "person.crop.circle.badge.xmark",
+                    symbol: "hand.draw",
                     badgeColor: Theme.accent(for: .douyin),
-                    title: "已屏蔽作者",
-                    value: "\(blocked.count)",
-                    showsDisclosure: true
-                )
+                    title: "左滑进入作者主页",
+                    subtitle: "关闭后在画面中间左右滑动调节播放进度，点头像仍可进入主页",
+                    isOn: store.settings.leftSwipeOpensAuthor
+                ) { [weak self] isOn in
+                    self?.store.settings.leftSwipeOpensAuthor = isOn
+                }
+                return cell
+            case .aiNotice:
+                let cell = tableView.dequeueReusableCell(withIdentifier: SettingsSwitchCell.reuseId, for: indexPath) as! SettingsSwitchCell
+                cell.configure(
+                    symbol: "text.below.photo",
+                    badgeColor: Theme.accent(for: .douyin),
+                    title: bilingual("显示 AI 生成声明", en: "Show AI-generated notice"),
+                    subtitle: bilingual("抖音标注由 AI 生成的视频，在文案下方多显示一行声明", en: "Adds a line under the caption of videos Douyin marks as made by AI"),
+                    isOn: store.settings.showsAINotice
+                ) { [weak self] isOn in
+                    self?.store.settings.showsAINotice = isOn
+                }
                 return cell
             }
-            let channel = store.douyinChannelCatalog[indexPath.row]
-            let cell = tableView.dequeueReusableCell(withIdentifier: SettingsSwitchCell.reuseId, for: indexPath) as! SettingsSwitchCell
-            cell.configure(
-                symbol: "rectangle.topthird.inset.filled",
-                badgeColor: Theme.accent(for: .douyin),
-                title: channel.title,
-                subtitle: nil,
-                isOn: !store.settings.hiddenDouyinChannels.contains(channel.id)
-            ) { [weak self] isOn in
-                guard let self else { return }
-                self.suppressNextReload = true
-                let changed = self.store.setDouyinChannel(channel.id, visible: isOn)
-                self.suppressNextReload = false
-                if !changed {
-                    UINotificationFeedbackGenerator().notificationOccurred(.warning)
-                    ToastPresenter.show("至少保留一个抖音栏目", in: self)
-                    self.tableView.reloadData()
-                }
-            }
+            let cell = tableView.dequeueReusableCell(withIdentifier: SettingsValueCell.reuseId, for: indexPath) as! SettingsValueCell
+            cell.configure(symbol: symbol, badgeColor: Theme.accent(for: .douyin), title: title, value: value, showsDisclosure: true)
             return cell
 
         case .accounts:
@@ -1283,18 +1478,118 @@ extension AccountAndProxyViewController: UITableViewDataSource, UITableViewDeleg
                 presentQualityPicker(from: indexPath)
             case .biliAudioTier:
                 presentBiliAudioTierPicker(from: indexPath)
-            case .tvboxProxy, .tvboxDisk, .youtubeSignedPlay:
+            case .tvboxProxy, .tvboxDisk, .youtubeSignedPlay, .autoTranslate:
                 break
             }
 
         case .douyin:
-            if indexPath.row == store.douyinChannelCatalog.count { presentBlockedAuthors(from: indexPath) }
+            switch DouyinRow(rawValue: indexPath.row) {
+            case .tabs: navigationController?.pushViewController(DouyinTabsViewController(store: store), animated: true)
+            case .blockedAuthors: presentBlockedAuthors(from: indexPath)
+            case .keywords: presentKeywords(from: indexPath)
+            case .orient: presentOrientPicker(from: indexPath)
+            case .leftSwipe, .aiNotice, nil: break
+            }
 
         case .accounts:
             AuthLoginFlow.presentAccountActions(
                 for: accountModes[indexPath.row], store: store, from: self, anchor: tableView.cellForRow(at: indexPath)
             )
         }
+    }
+}
+
+/// 抖音's top tabs, 私信 among them, in the user's order and each shown or left out (#1342, #1708).
+@MainActor
+final class DouyinTabsViewController: UITableViewController {
+    static let pageTitle = "顶栏标签排序与显隐"
+
+    private let store: AppStore
+    private var tabs: [ChannelTab] = []
+
+    init(store: AppStore) {
+        self.store = store
+        super.init(style: .insetGrouped)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        title = Self.pageTitle
+        navigationItem.largeTitleDisplayMode = .never
+        navigationItem.rightBarButtonItem = UIBarButtonItem(title: "恢复默认顺序", style: .plain, target: self, action: #selector(restoreOrder))
+        tableView.backgroundColor = Theme.canvas
+        tableView.separatorColor = Theme.hairline
+        tableView.cellLayoutMarginsFollowReadableWidth = true
+        tableView.register(SettingsSwitchCell.self, forCellReuseIdentifier: SettingsSwitchCell.reuseId)
+        // The grips that move a row show only while editing.
+        tableView.isEditing = true
+        reloadTabs()
+        Task { [weak self] in
+            await self?.store.loadDouyinChannelCatalog()
+            self?.reloadTabs()
+        }
+    }
+
+    private func reloadTabs() {
+        tabs = store.withDouyinInbox(store.douyinChannelCatalog)
+        navigationItem.rightBarButtonItem?.isEnabled = !store.settings.douyinTabOrder.isEmpty
+        tableView.reloadData()
+    }
+
+    @objc private func restoreOrder() {
+        store.settings.douyinTabOrder = []
+        reloadTabs()
+    }
+
+    private func setTab(_ tab: ChannelTab, visible: Bool) {
+        if tab.kind == .inbox {
+            store.settings.hidesDouyinInbox = !visible
+        } else if !store.setDouyinChannel(tab.id, visible: visible) {
+            UINotificationFeedbackGenerator().notificationOccurred(.warning)
+            ToastPresenter.show("至少保留一个抖音栏目", in: self)
+            tableView.reloadData()
+        }
+    }
+
+    override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
+        "按住右侧横条拖动，调整顶栏标签的先后；不看的关掉，马上生效。除「私信」外至少保留一个，以后新增的标签排在最后。"
+    }
+
+    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
+        tabs.count
+    }
+
+    override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let tab = tabs[indexPath.row]
+        let cell = tableView.dequeueReusableCell(withIdentifier: SettingsSwitchCell.reuseId, for: indexPath) as! SettingsSwitchCell
+        cell.configure(
+            symbol: tab.kind == .inbox ? "paperplane" : "rectangle.topthird.inset.filled",
+            badgeColor: Theme.accent(for: .douyin),
+            title: tab.title,
+            subtitle: nil,
+            isOn: tab.kind == .inbox ? !store.settings.hidesDouyinInbox : !store.settings.hiddenDouyinChannels.contains(tab.id)
+        ) { [weak self] isOn in
+            self?.setTab(tab, visible: isOn)
+        }
+        return cell
+    }
+
+    override func tableView(_ tableView: UITableView, editingStyleForRowAt indexPath: IndexPath) -> UITableViewCell.EditingStyle {
+        .none
+    }
+
+    override func tableView(_ tableView: UITableView, shouldIndentWhileEditingRowAt indexPath: IndexPath) -> Bool {
+        false
+    }
+
+    override func tableView(_ tableView: UITableView, moveRowAt source: IndexPath, to destination: IndexPath) {
+        tabs.insert(tabs.remove(at: source.row), at: destination.row)
+        store.settings.douyinTabOrder = tabs.map(\.id)
+        navigationItem.rightBarButtonItem?.isEnabled = true
     }
 }
 
@@ -1369,12 +1664,82 @@ private final class AccountStatusCell: UITableViewCell {
                 ink: SettingsPalette.cobalt
             )
         } else {
-            subtitleLabel.text = mode.needsProxy ? "支持伴侣同步 · 需海外代理" : "点击模拟登录或查看 Cookie 导入指引"
+            subtitleLabel.text = mode.needsProxy ? "点击登录 · 需海外代理" : "点击登录"
             statusBadge.configure(
                 text: "未登录",
                 fill: Theme.surfaceElevated,
                 ink: Theme.textSecondary
             )
+        }
+    }
+}
+
+// MARK: - 4. App Icon
+
+/// 应用图标 (#1650): the built-in modes' icons, 抖音's being the app's own. Each other one is the
+/// asset catalog's `AppIcon-<mode>`; iOS keeps the choice.
+@MainActor
+final class AppIconViewController: UITableViewController {
+    private static let reuseId = "AppIconCell"
+
+    static var current: ModeID {
+        ModeID.builtins.first { alternateName(for: $0) == UIApplication.shared.alternateIconName } ?? .douyin
+    }
+
+    /// The name iOS knows `mode`'s icon by, nil for the app's own.
+    nonisolated static func alternateName(for mode: ModeID) -> String? {
+        mode == .douyin ? nil : "AppIcon-\(mode.rawValue)"
+    }
+
+    init() {
+        super.init(style: .insetGrouped)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        title = "应用图标"
+        navigationItem.largeTitleDisplayMode = .never
+        tableView.backgroundColor = Theme.canvas
+        tableView.separatorColor = Theme.hairline
+        tableView.rowHeight = 64
+        tableView.cellLayoutMarginsFollowReadableWidth = true
+        tableView.register(UITableViewCell.self, forCellReuseIdentifier: Self.reuseId)
+    }
+
+    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
+        ModeID.builtins.count
+    }
+
+    override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let mode = ModeID.builtins[indexPath.row]
+        let cell = tableView.dequeueReusableCell(withIdentifier: Self.reuseId, for: indexPath)
+        applyNativeSettingsCellChrome(cell)
+        var content = cell.defaultContentConfiguration()
+        content.text = mode.label
+        content.textProperties.color = Theme.textPrimary
+        content.image = UIImage(named: mode.iconAssetName)
+        content.imageProperties.maximumSize = CGSize(width: 44, height: 44)
+        cell.contentConfiguration = content
+        cell.tintColor = Theme.accent(for: mode)
+        cell.accessoryType = mode == Self.current ? .checkmark : .none
+        return cell
+    }
+
+    override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+        tableView.deselectRow(at: indexPath, animated: true)
+        let mode = ModeID.builtins[indexPath.row]
+        guard mode != Self.current else { return }
+        Task { [weak self] in
+            do {
+                try await UIApplication.shared.setAlternateIconName(Self.alternateName(for: mode))
+                self?.tableView.reloadData()
+            } catch {
+                ToastPresenter.show("更换图标失败：\(error.localizedDescription)", in: self)
+            }
         }
     }
 }

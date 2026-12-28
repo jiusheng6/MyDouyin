@@ -15,6 +15,8 @@ sealed interface CoreEvent {
     @Serializable data class Handoff(val card: MediaCard, val positionSec: Int = 0, val episode: Int = 0) : CoreEvent
     @Serializable data class CompanionChanged(val paired: Boolean = false, val online: Boolean = false, val peerName: String = "") : CoreEvent
     @Serializable data class AuthUpdated(val mode: Mode, val signedIn: Boolean = false, val account: String = "") : CoreEvent
+    /** An automatic or manual WebDAV sync ended; the payload is the [WebDavView] itself. */
+    data class WebDavSynced(val view: WebDavView) : CoreEvent
     @Serializable data class PluginSettingsUpdated(val mode: Mode, val reload: Boolean = false) : CoreEvent
     @Serializable data class Toast(val message: String, val level: ToastLevel = ToastLevel.INFO) : CoreEvent
     /** The netdisk code the pending MyTV request waits to be scanned (#1411); an empty [image] takes it down. */
@@ -39,6 +41,7 @@ sealed interface CoreEvent {
                     "companion.handoff" -> CoreJson.decodeFromJsonElement<Handoff>(p)
                     "companion.status" -> CoreJson.decodeFromJsonElement<CompanionChanged>(p)
                     "auth.updated" -> CoreJson.decodeFromJsonElement<AuthUpdated>(p)
+                    "webdav.synced" -> CoreJson.decodeFromJsonElement<WebDavView>(p).let(::WebDavSynced)
                     "plugin.settings_updated" -> CoreJson.decodeFromJsonElement<PluginSettingsUpdated>(p)
                     "toast" -> CoreJson.decodeFromJsonElement<Toast>(p)
                     "tvbox.qr" -> CoreJson.decodeFromJsonElement<TvboxQr>(p)

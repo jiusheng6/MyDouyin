@@ -764,7 +764,7 @@ internal fun FullscreenImageOverlay(
     onSave: ((List<String>) -> Unit)? = null,
 ) {
     if (!LocalIsTv.current) {
-        val activity = androidx.activity.compose.LocalActivity.current as? dev.margbug.mydouyin.tv.MainActivity
+        val activity = androidx.activity.compose.LocalActivity.current as? dev.margbug.mydouyin.tv.AppActivity
         val core = activity?.let { androidx.lifecycle.viewmodel.compose.viewModel<AppViewModel>(it).client }
         return PhoneImageGallery(images, selectedIndex, core, onClose, onSelect, closeLabel, onSaveImages = onSave)
     }

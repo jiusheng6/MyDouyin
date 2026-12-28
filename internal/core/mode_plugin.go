@@ -1,6 +1,7 @@
 package core
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/base64"
@@ -107,9 +108,10 @@ func isLoopbackPluginMediaURL(rawURL string) bool {
 	return false
 }
 
-func openPluginCoreStream(ctx context.Context, scope *PlayScope, rawURL string, headers map[string]string, base *http.Client, seekable bool) (string, error) {
+func openPluginCoreStream(ctx context.Context, scope *PlayScope, rawURL string, headers map[string]string, transform *media.ResponseTransform, base *http.Client, seekable bool) (string, error) {
+	opts := media.StreamOptions{Headers: headers, ResponseTransform: transform, Client: base}
 	if seekable || isLoopbackPluginMediaURL(rawURL) {
-		return scope.Stream(ctx, rawURL, media.StreamOptions{Headers: headers, Client: base}, seekable)
+		return scope.Stream(ctx, rawURL, opts, seekable)
 	}
 	direct := pluginCoreDirectClient()
 	var clients []*http.Client
@@ -130,7 +132,8 @@ func openPluginCoreStream(ctx context.Context, scope *PlayScope, rawURL string, 
 			return "", ctx.Err()
 		}
 		attemptCtx, cancel := context.WithTimeout(ctx, pluginCoreLiveOpenTimeout)
-		su, err := scope.Stream(attemptCtx, rawURL, media.StreamOptions{Headers: headers, Client: cl}, false)
+		opts.Client = cl
+		su, err := scope.Stream(attemptCtx, rawURL, opts, false)
 		cancel()
 		if err == nil {
 			return su, nil
@@ -193,6 +196,7 @@ type pluginWorkBundle struct {
 }
 
 type pluginPlayMeta struct {
+	counts       plugin.EpisodeCounts
 	title        string
 	posterURL    string
 	contentKind  string
@@ -354,6 +358,11 @@ func (p *pluginMode) Feed(ctx context.Context, q FeedQuery) (FeedPage, error) {
 	if id, ok := strings.CutPrefix(q.Channel, "author:"); ok {
 		return p.authorFeed(ctx, id, q)
 	}
+	if id, ok := strings.CutPrefix(q.Channel, folderChannelPrefix); ok {
+		page, err := p.catalogFeed(ctx, plugin.ChannelSpec{ID: id}, FeedQuery{Cursor: q.Cursor, Filter: url.Values{"list": {id}}})
+		page.Filters = nil
+		return page, err
+	}
 	specs, err := p.channelSpecs(ctx)
 	if err != nil {
 		return FeedPage{}, err
@@ -464,7 +473,8 @@ func (p *pluginMode) homeFeed(ctx context.Context, cursor string) (FeedPage, err
 			Items:  p.catalogCards(sec.Cards),
 		})
 	}
-	if hf.HasMore && hf.NextCursor != "" {
+	// A cursor that leads to itself is the end: the same page would come again.
+	if hf.HasMore && hf.NextCursor != "" && hf.NextCursor != cursor {
 		out.NextCursor = hf.NextCursor
 		out.HasMore = true
 	}
@@ -487,7 +497,7 @@ func (p *pluginMode) shortFeed(ctx context.Context, q FeedQuery) (FeedPage, erro
 		if id == "" {
 			continue
 		}
-		rawCoverURL := adaptFirst(it.Card.PosterURL, it.Card.BackdropURL)
+		rawCoverURL := p.posterURL(it.Card)
 		items = append(items, MediaCard{
 			Source:      p.mode,
 			ID:          id,
@@ -751,6 +761,10 @@ func (p *pluginMode) comicImageURL(ticket string) string {
 	return base + "/api/v1/modes/" + string(p.mode) + "/comic/image?" + q.Encode()
 }
 
+func (p *pluginMode) posterURL(card plugin.CatalogCard) string {
+	return adaptFirst(p.e.posters.Bind(string(p.mode), card), card.BackdropURL)
+}
+
 func (p *pluginMode) mediaImageURL(raw string) string {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -763,7 +777,7 @@ func (p *pluginMode) mediaImageURL(raw string) string {
 }
 
 func (p *pluginMode) catalogCard(c plugin.CatalogCard) MediaCard {
-	isVert := c.ContentKind == "short_drama" || p.manifest().IsVertical
+	isVert := c.ContentKind == "short_drama" || pluginPlaysVertically(p.manifest())
 	aspect := p.cardAspect(c.ContentKind)
 	kind := strings.ToLower(strings.TrimSpace(c.ContentKind))
 	isFeed := p.isArticleFeedLayout()
@@ -788,7 +802,7 @@ func (p *pluginMode) catalogCard(c plugin.CatalogCard) MediaCard {
 	if isFeed {
 		subtitle = adaptFirst(c.Remarks, pluginCardMeta(c))
 	}
-	rawCoverURL := adaptFirst(c.PosterURL, c.BackdropURL)
+	rawCoverURL := p.posterURL(c)
 	card := MediaCard{
 		Source:      p.mode,
 		ID:          c.ID,
@@ -807,6 +821,9 @@ func (p *pluginMode) catalogCard(c plugin.CatalogCard) MediaCard {
 			"contentKind": c.ContentKind,
 			"workId":      c.WorkID,
 		},
+	}
+	if kind == plugin.ContentKindList {
+		card.Extra["folder"] = true // opened as channel folder:<id>
 	}
 	if c.AuthorToken != "" {
 		card.Extra["authorToken"] = c.AuthorToken
@@ -1250,6 +1267,31 @@ func (p *pluginMode) routeIDForProvider(providerID string) string {
 	return specs[0].ID
 }
 
+// activeRouteID is the route to mark as playing: the one asked for while what
+// opened is its line, else the one naming that line, else none. ResolvePlayable
+// goes on to another line when the asked one fails, and a quality picked is a
+// line too: marking the asked route all the same left it, playing nothing of
+// its own, the one a client would not switch to (#1516).
+func (p *pluginMode) activeRouteID(asked plugin.RouteSpec, quality string, res plugin.ResolvedStream) string {
+	specs := p.routeSpecs()
+	// MyCCTV's routes go by names of its own, which no line carries.
+	named := slices.ContainsFunc(specs, func(sp plugin.RouteSpec) bool {
+		return sp.ProviderID == "direct" || sp.ProviderID != "" && slices.ContainsFunc(res.Lines, func(l plugin.LineOption) bool {
+			return strings.EqualFold(sp.ProviderID, l.ProviderID)
+		})
+	})
+	if quality == "" && asked.ProviderID == "" || res.ProviderID == "" || !named {
+		return asked.ID
+	}
+	for _, sp := range append([]plugin.RouteSpec{asked}, specs...) {
+		if sp.ProviderID != "" && strings.EqualFold(sp.ProviderID, res.ProviderID) ||
+			sp.ProviderID == "direct" && isPluginDirectLine(res.ProviderID, res.Lines) {
+			return sp.ID
+		}
+	}
+	return ""
+}
+
 func (p *pluginMode) routeRefs(activeRouteID string) []RouteRef {
 	specs := p.routeSpecs()
 	out := make([]RouteRef, 0, len(specs))
@@ -1300,14 +1342,15 @@ func (p *pluginMode) Detail(ctx context.Context, q DetailQuery) (Detail, error) 
 			ID:          v.ID,
 			Title:       adaptFirst(v.Title, det.Card.Title, v.ID),
 			Subtitle:    adaptFirst(v.Remarks, v.Season),
-			Cover:       p.mediaImageURL(adaptFirst(v.PosterURL, det.Card.PosterURL, det.Card.BackdropURL)),
+			Cover:       p.mediaImageURL(adaptFirst(v.PosterURL, p.posterURL(det.Card))),
 			CoverFormat: "auto",
 			Aspect:      relAspect,
 			Badge:       adaptFirst(v.Season, "同系列"),
-			IsVertical:  p.manifest().IsVertical,
+			IsVertical:  pluginPlaysVertically(p.manifest()),
 			Extra:       map[string]any{},
 		})
 	}
+	related = append(related, p.catalogCards(det.Related)...)
 
 	routes := p.buildRoutesForEpisodes(bundle.Episodes, eps)
 	resumeRoute := p.routeSpecs()[0].ID
@@ -1715,6 +1758,7 @@ func (p *pluginMode) resolveStream(ctx context.Context, token, preferredProvider
 					Label:            dl.Label,
 					EpisodeID:        epRes.EpisodeID,
 					EpisodeToken:     adaptFirst(epRes.EpisodeToken, token),
+					MediaTransform:   dl.MediaTransform,
 					DisplayName:      epRes.DisplayName,
 					NextEpisodeToken: epRes.NextEpisodeToken,
 					Lines:            epRes.Lines,
@@ -2024,7 +2068,7 @@ func (p *pluginMode) resolveAndOpenStream(ctx context.Context, scope *PlayScope,
 	}
 	mc := p.inst.MediaClient()
 	seekable := !res.IsLiveStream()
-	streamURL, err := openPluginCoreStream(ctx, scope, res.StreamURL, res.Headers, mc, seekable)
+	streamURL, err := openPluginCoreStream(ctx, scope, res.StreamURL, res.Headers, res.EffectiveMediaTransform(), mc, seekable)
 	if err == nil || preferredProvider != "" || audioTrack != "" || ctx.Err() != nil {
 		return res, streamURL, err
 	}
@@ -2063,6 +2107,7 @@ func (p *pluginMode) resolveAndOpenStream(ctx context.Context, scope *PlayScope,
 			if resolved.Label == "" {
 				resolved.Label = ln.Label
 			}
+			resolved.MediaTransform = cmp.Or(resolved.MediaTransform, ln.MediaTransform)
 			cand = resolved
 		} else {
 			if strings.TrimSpace(cand.URL) == "" || strings.TrimSpace(cand.URL) == triedURL {
@@ -2071,7 +2116,8 @@ func (p *pluginMode) resolveAndOpenStream(ctx context.Context, scope *PlayScope,
 			attempts++
 		}
 		candSeekable := seekable && !cand.IsLiveStream()
-		su, serr := openPluginCoreStream(ctx, scope, cand.URL, res.Headers, mc, candSeekable)
+		transform := cmp.Or(cand.MediaTransform, res.MediaTransform)
+		su, serr := openPluginCoreStream(ctx, scope, cand.URL, res.Headers, transform, mc, candSeekable)
 		if serr == nil {
 			res.StreamURL = cand.URL
 			if cand.URLKind != "" {
@@ -2085,6 +2131,9 @@ func (p *pluginMode) resolveAndOpenStream(ctx context.Context, scope *PlayScope,
 			}
 			if cand.Label != "" {
 				res.Label = cand.Label
+			}
+			if cand.MediaTransform != nil {
+				res.MediaTransform = cand.MediaTransform
 			}
 			return res, su, nil
 		}
@@ -2157,7 +2206,7 @@ func (p *pluginMode) resumePosition(variantID, episodeID, token string, epIdx in
 }
 
 func (p *pluginMode) emitPlayProgressAsync(ev plugin.PlayProgressEvent) {
-	if p.e != nil && p.e.hub != nil && p.e.hub.Paused() {
+	if p.e != nil && p.e.hub != nil && p.e.hub.Pause().For(hubSource(p.mode)) {
 		return
 	}
 	if !p.manifest().HasCapability(plugin.CapPlayProgress) {
@@ -2297,7 +2346,7 @@ func (p *pluginMode) Play(ctx context.Context, scope *PlayScope, req PlayRequest
 			ResumePositionSec: resumePos,
 			Qualities:         pluginQualities(res),
 			AudioTracks:       pluginAudioTracks(res.AudioTracks, req.AudioTrack),
-			Routes:            p.routeRefs(routeSpec.ID),
+			Routes:            p.routeRefs(p.activeRouteID(routeSpec, strings.TrimSpace(req.Quality), res)),
 			Episodes:          []Episode{},
 			Subtitles:         p.pluginSubtitles(scope, res),
 		}
@@ -2359,10 +2408,10 @@ func (p *pluginMode) Play(ctx context.Context, scope *PlayScope, req PlayRequest
 	realEpID := adaptFirst(res.EpisodeID, epID)
 	title := adaptFirst(card.Title, res.DisplayName, variantID)
 	subtitle := adaptFirst(epTitle, res.DisplayName)
-	rawCoverURL := adaptFirst(card.PosterURL, card.BackdropURL)
-	isVert := card.ContentKind == "short_drama" || p.manifest().IsVertical
+	rawCoverURL := p.posterURL(card)
+	isVert := card.ContentKind == "short_drama" || pluginPlaysVertically(p.manifest())
 	aspectRatio := 16.0 / 9.0
-	if isVert {
+	if card.ContentKind == "short_drama" || p.manifest().IsVertical {
 		aspectRatio = 9.0 / 16.0
 	}
 	author := strings.Join(card.Directors, " / ")
@@ -2374,6 +2423,7 @@ func (p *pluginMode) Play(ctx context.Context, scope *PlayScope, req PlayRequest
 	p.rememberPlay(variantID, pluginPlayMeta{
 		title:        title,
 		posterURL:    rawCoverURL,
+		counts:       plugin.EpisodeCounts{Current: bundle.Detail.CurrentEpisodeCount, Total: bundle.Detail.TotalEpisodeCount},
 		contentKind:  card.ContentKind,
 		kindLabel:    card.KindLabel,
 		remarks:      card.Remarks,
@@ -2408,7 +2458,7 @@ func (p *pluginMode) Play(ctx context.Context, scope *PlayScope, req PlayRequest
 		ResumePositionSec:   resumePos,
 		Qualities:           pluginQualities(res),
 		AudioTracks:         pluginAudioTracks(res.AudioTracks, req.AudioTrack),
-		Routes:              p.routeRefs(routeSpec.ID),
+		Routes:              p.routeRefs(p.activeRouteID(routeSpec, strings.TrimSpace(req.Quality), res)),
 		Episodes:            eps,
 		CurrentEpisodeIndex: idx,
 		Subtitles:           p.pluginSubtitles(scope, res),
@@ -2422,6 +2472,11 @@ func (p *pluginMode) Play(ctx context.Context, scope *PlayScope, req PlayRequest
 		sess.AuthorID, sess.AuthorToken = s.AuthorID, s.AuthorToken
 		sess.AuthorAvatar = p.e.ImageURL(p.mode, s.AuthorAvatar)
 		sess.Actions = p.noteActions(*s)
+		// The note's own text: a phone's swipe player has no detail page to read it on (#1484).
+		if text := pluginDetailDescription(bundle.Detail); text != title {
+			sess.Description = text
+		}
+		sess.PubTime, sess.IPLabel = s.TimeText, s.Location
 	}
 	if p.mode == "radio" {
 		sess.Actions = PlayActions{CanCollect: true, Collected: p.e.hub.IsBookmarked(hubSource(p.mode), variantID)}
@@ -2758,6 +2813,7 @@ func (p *pluginMode) Report(_ context.Context, r ProgressReport) error {
 		DurationSec:  durSec,
 		UpdatedAt:    time.Now().UTC(),
 		Watched:      watched,
+		Counts:       meta.counts,
 	})
 	return hStore.Flush()
 }
@@ -3430,14 +3486,18 @@ func (c *Core) listPlugins(*http.Request) (any, error) {
 	return map[string]any{"plugins": list}, nil
 }
 
-// installPlugin serves POST /api/v1/plugins.
+// installPlugin serves POST /api/v1/plugins: a .zip / .mdp package, or its
+// JSON form.
 func (c *Core) installPlugin(r *http.Request) (any, error) {
 	if c.plugins == nil {
 		return nil, ErrUnsupported("插件注册表未启用")
 	}
-	raw, err := io.ReadAll(io.LimitReader(r.Body, maxBody))
+	raw, err := io.ReadAll(io.LimitReader(r.Body, plugin.MaxArchiveBytes+1))
 	if err != nil {
 		return nil, errBadRequest("请求没有传完：" + err.Error())
+	}
+	if len(raw) > plugin.MaxArchiveBytes {
+		return nil, errBadRequest(fmt.Sprintf("插件包超过 %d MB", plugin.MaxArchiveBytes>>20))
 	}
 	bundle, err := decodePluginBundle(raw)
 	if err != nil {
@@ -3477,20 +3537,28 @@ func (c *Core) removePlugin(r *http.Request) (any, error) {
 	if id == "" {
 		return nil, errBadRequest("缺少插件 id")
 	}
-	c.profileMu.Lock()
-	defer c.profileMu.Unlock()
 	if _, ok := c.plugins.Manifest(id); !ok {
 		return nil, errNotFound("未知插件：" + id)
 	}
+	if err := c.dropPlugin(id, c.plugins.Uninstall); err != nil {
+		return nil, errBadRequest(err.Error())
+	}
+	return map[string]bool{"ok": true}, nil
+}
+
+// dropPlugin closes plugin id's mode and removes it with remove.
+func (c *Core) dropPlugin(id string, remove func(string) error) error {
+	c.profileMu.Lock()
+	defer c.profileMu.Unlock()
 	if l := c.lazyModeOf(Mode(id)); l != nil {
 		l.reset()
 	}
-	if err := c.plugins.Uninstall(id); err != nil {
-		return nil, errBadRequest(err.Error())
+	if err := remove(id); err != nil {
+		return err
 	}
 	c.syncPluginModes()
 	c.env.settings.updateAllModes(c.allModes())
-	return map[string]bool{"ok": true}, nil
+	return nil
 }
 
 // verifyPlugin serves POST /api/v1/plugins/{id}/verify.
@@ -3526,6 +3594,9 @@ func bytesTrimSpace(b []byte) []byte {
 }
 
 func decodePluginBundle(raw []byte) (plugin.Bundle, error) {
+	if bytes.HasPrefix(raw, []byte("PK\x03\x04")) {
+		return plugin.BundleFromZipBytes(raw)
+	}
 	var b plugin.Bundle
 	if err := json.Unmarshal(raw, &b); err == nil && len(bytesTrimSpace(b.ManifestJSON)) > 0 && json.Valid(b.ManifestJSON) {
 		return b, nil
@@ -3537,14 +3608,14 @@ func decodePluginBundle(raw []byte) (plugin.Bundle, error) {
 		Files        map[string]json.RawMessage `json:"files"`
 	}
 	if err := json.Unmarshal(raw, &flex); err != nil {
-		return plugin.Bundle{}, fmt.Errorf("插件包 JSON 格式无效：%w", err)
+		return plugin.Bundle{}, fmt.Errorf("这不是插件包，请选择 .zip 或 .mdp 文件：%w", err)
 	}
 	mraw := bytesTrimSpace(flex.ManifestJSON)
 	if len(mraw) == 0 {
 		mraw = bytesTrimSpace(flex.Manifest)
 	}
 	if len(mraw) == 0 {
-		return plugin.Bundle{}, errors.New("缺少 manifestJson")
+		return plugin.Bundle{}, errors.New("这个文件里没有插件脚本，请把 manifest.json 和脚本一起打成 .zip 再导入")
 	}
 	var manifestBytes []byte
 	if mraw[0] == '{' {
@@ -3647,7 +3718,7 @@ func (p *pluginMode) Chapter(ctx context.Context, bookID, itemID string) (ReadCh
 func (p *pluginMode) privatePlace(bookID string) (ReadProgress, bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if !p.e.hub.Paused() {
+	if !p.e.hub.Pause().For(hubSource(p.mode)) {
 		p.private = nil
 	}
 	rp, ok := p.private[bookID]
@@ -3661,7 +3732,7 @@ func (p *pluginMode) SaveProgress(ctx context.Context, rp ReadProgress) error {
 	if err != nil {
 		return err
 	}
-	if p.e.hub.Paused() {
+	if p.e.hub.Pause().For(hubSource(p.mode)) {
 		if _, epID := decodePluginEpisodeID(rp.ItemID); epID != "" {
 			rp.ItemID = epID
 		}

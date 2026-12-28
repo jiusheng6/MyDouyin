@@ -27,6 +27,7 @@ func isDarkCorner(px color.RGBA) bool {
 // corners (radius = 0) instead of clipping rounded corners to expose white
 // window background across Douyin, Hongguo, and Bilibili stages.
 func TestWave11TheaterNoWhiteRoundedCorners(t *testing.T) {
+	t.Parallel()
 	t.Run("douyin", func(t *testing.T) {
 		p := stub("推荐", 1)
 		p.list[0].v.Duration = 60 * time.Second
@@ -112,6 +113,7 @@ func TestWave11TheaterNoWhiteRoundedCorners(t *testing.T) {
 // cleanly when controls reveal, and stays hidden for live, album, or
 // zero-duration videos.
 func TestWave11ClearScreenMiniProgressBar(t *testing.T) {
+	t.Parallel()
 	p := stub("推荐", 1)
 	s := p.list[0]
 	s.v.Duration = 60 * time.Second
@@ -221,6 +223,7 @@ func TestWave11ClearScreenMiniProgressBar(t *testing.T) {
 // without snapping back to 960, renders shelf & reader cleanly at 500x620, and
 // supports widening the text column up to fqMaxPageWidth (1800).
 func TestWave11MyFanqieNarrowWindowAndMaxPageWidth(t *testing.T) {
+	t.Parallel()
 	const bookID = "7200000000000011001"
 	const ch1ID = "7200000000000011101"
 	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -305,6 +308,7 @@ func TestWave11MyFanqieNarrowWindowAndMaxPageWidth(t *testing.T) {
 // chapter, while mid-chapter scrolls, upward scrolls, momentum coasting,
 // loading state, last chapter, and paged mode do not misfire.
 func TestWave11MyFanqieScrollModeChapterEndAutoAdvance(t *testing.T) {
+	t.Parallel()
 	const bookID = "7200000000000012001"
 	const ch1ID = "7200000000000012101"
 	const ch2ID = "7200000000000012102"
@@ -386,13 +390,18 @@ func TestWave11MyFanqieScrollModeChapterEndAutoAdvance(t *testing.T) {
 		t.Fatalf("upward scroll at bottom should stay on ch1, got itemID=%q loading=%v", rd.itemID, rd.loading)
 	}
 
-	// Position at bottom, settle frame, then a fresh downward wheel advances to chapter 2.
-	rd.scroll.Y = rd.scroll.MaxY
-	tt.Frame()
-	tt.Wheel(cx, cy, 0, 120)
-	waitFQ(t, a, tt, func() bool { return a.fq.reader.itemID == ch2ID && a.fq.reader.chapter != nil }, "auto-advance to chapter 2")
-	tt.Frame()
-	tt.Frame()
+	// Chapter 2 follows below (#1534): scrolling on reaches it without a load.
+	waitFQ(t, a, tt, func() bool { return rd.next != nil && !rd.next.loading }, "chapter 2 prefetched")
+	for range 40 {
+		tt.Scroll(cx, cy, 0, 120)
+		tt.Frame()
+		if rd.itemID == ch2ID {
+			break
+		}
+	}
+	if rd.itemID != ch2ID || rd.loading {
+		t.Fatalf("scrolled on from ch1 to itemID=%q loading=%v", rd.itemID, rd.loading)
+	}
 
 	// On last chapter (nextID == ""), downward wheel at bottom stays on chapter 2.
 	rd.scroll.Y = rd.scroll.MaxY

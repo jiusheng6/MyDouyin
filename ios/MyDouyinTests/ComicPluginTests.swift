@@ -374,6 +374,13 @@ final class ComicPluginTests: XCTestCase {
         )
         XCTAssertEqual(nonComic, ["source": "b", "category": "drama", "opt0": "2026"])
 
+        // 番茄's categories go by 频道, and a category's own filters do not fit another (#1718).
+        let fanqie = ["gender": "1", "category": "7", "status": "0", "score": "9.0", "sub_category": "262"]
+        XCTAssertEqual(BrowseViewController.updatedFilter(fanqie, selecting: "1", forKey: "category", mode: .fanqie),
+                       ["gender": "1", "category": "1", "status": "0", "score": "9.0"])
+        XCTAssertEqual(BrowseViewController.updatedFilter(fanqie, selecting: "0", forKey: "gender", mode: .fanqie),
+                       ["gender": "0", "status": "0", "score": "9.0"])
+
         // Comic explore & category expand multi-row filters by default; shelf & other modes stay folded.
         XCTAssertTrue(BrowseViewController.defaultFiltersExpanded(mode: comic, channelId: "explore"))
         XCTAssertTrue(BrowseViewController.defaultFiltersExpanded(mode: comic, channelId: "category"))

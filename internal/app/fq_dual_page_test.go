@@ -23,6 +23,7 @@ import (
 )
 
 func TestFQReaderDualPageSpreadNavigationSpinePersistenceAndChapterTurn(t *testing.T) {
+	t.Parallel()
 	const bookID = "7200000000000090001"
 	const ch1ID = "7200000000000090101"
 	const ch2ID = "7200000000000090102"
@@ -216,6 +217,7 @@ func TestFQReaderDualPageSpreadNavigationSpinePersistenceAndChapterTurn(t *testi
 }
 
 func TestFQReaderDualPageCrossPageParagraphSplitNoContinuationIndentAndSingleBubble(t *testing.T) {
+	t.Parallel()
 	const bookID = "7200000000000090002"
 	const ch1ID = "7200000000000090201"
 
@@ -312,6 +314,7 @@ func TestFQReaderDualPageCrossPageParagraphSplitNoContinuationIndentAndSingleBub
 }
 
 func TestFQReaderDualPageFacingColophonOnRightLeaf(t *testing.T) {
+	t.Parallel()
 	const bookID = "7200000000000090003"
 	const ch1ID = "7200000000000090301"
 	const ch2ID = "7200000000000090302"
@@ -368,6 +371,7 @@ func TestFQReaderDualPageFacingColophonOnRightLeaf(t *testing.T) {
 }
 
 func TestFQReaderDualPageResponsiveFallbackSplitPaneAndAnchorPreservation(t *testing.T) {
+	t.Parallel()
 	const bookID = "7200000000000090004"
 	const ch1ID = "7200000000000090401"
 
@@ -447,7 +451,8 @@ func TestFQReaderDualPageResponsiveFallbackSplitPaneAndAnchorPreservation(t *tes
 		tt.Frame()
 	}
 	scrollPara := rd.currentParagraphIndex()
-	if scrollPara < anchorPara-2 || scrollPara > anchorPara+2 {
+	atEnd := rd.scroll.Y >= rd.scroll.MaxY-1 && scrollPara < anchorPara // shown, with too little after it to reach the top
+	if (scrollPara < anchorPara-2 || scrollPara > anchorPara+2) && !(atEnd && tt.HasText(anchorSnippet)) {
 		t.Fatalf("double -> scroll lost position: got para %d, want near %d (Y=%v MaxY=%v)",
 			scrollPara, anchorPara, rd.scroll.Y, rd.scroll.MaxY)
 	}
@@ -674,6 +679,7 @@ func TestFQReaderDualPageSearchBookmarksAutoReadAndEnglishI18n(t *testing.T) {
 }
 
 func TestFQReaderDualPageInlineBubblePlacementAndStableTTSSpeedControl(t *testing.T) {
+	t.Parallel()
 	const bookID = "7200000000000090006"
 	const ch1ID = "7200000000000090601"
 
@@ -798,11 +804,13 @@ func TestFQReaderDualPageInlineBubblePlacementAndStableTTSSpeedControl(t *testin
 	if !okSpd || !okPause || !okStop {
 		t.Fatalf("missing TTS floating bar controls: speed=%v pause=%v stop=%v", okSpd, okPause, okStop)
 	}
-	for range len(tts.SpeedPresets) + 1 {
-		if err := tt.Click("切换语速"); err != nil {
-			t.Fatalf("click 切换语速: %v", err)
-		}
+	for _, rate := range tts.SpeedPresets {
+		click(t, tt, "切换语速")
+		click(t, tt, fqTTSSpeedLabel(rate))
 		tt.Frame()
+		if got := a.fqTTSSpeedValue(); got != rate {
+			t.Fatalf("speed = %v, want %v", got, rate)
+		}
 		curSpd, _ := tt.Access("切换语速")
 		curPause, _ := tt.Access("暂停朗读")
 		curStop, _ := tt.Access("停止听书")
@@ -820,9 +828,8 @@ func TestFQReaderDualPageInlineBubblePlacementAndStableTTSSpeedControl(t *testin
 	tt.Frame()
 	narrowSpdBase, _ := tt.Access("切换语速")
 	narrowPauseBase, _ := tt.Access("暂停朗读")
-	if err := tt.Click("切换语速"); err != nil {
-		t.Fatalf("narrow click 切换语速: %v", err)
-	}
+	click(t, tt, "切换语速")
+	click(t, tt, "1.25x")
 	tt.Frame()
 	narrowSpdNext, _ := tt.Access("切换语速")
 	narrowPauseNext, _ := tt.Access("暂停朗读")
@@ -844,6 +851,7 @@ func TestFQReaderDualPageInlineBubblePlacementAndStableTTSSpeedControl(t *testin
 }
 
 func TestFQReaderDualPageTapTurnSwipeChromeHideAndAlwaysVisibleEdges(t *testing.T) {
+	t.Parallel()
 	const bookID = "7200000000000096001"
 	const ch1ID = "7200000000000096101"
 	const ch2ID = "7200000000000096102"

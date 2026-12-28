@@ -349,9 +349,7 @@ func TestCompanionDockerWorkflowInvariants(t *testing.T) {
 	wf := readRepoFile(t, filepath.Join("..", ".github", "workflows", "companion-docker.yml"))
 	for _, needle := range []string{
 		"packages: write",
-		`tags:`,
-		`"v*"`,
-		"cmd/mydouyin-companion/**",
+		"workflow_dispatch:",
 		"linux/amd64,linux/arm64",
 		"ghcr.io/margbug01/mydouyin-companion",
 		"org.opencontainers.image.source=https://github.com/margbug01/MyDouyin",

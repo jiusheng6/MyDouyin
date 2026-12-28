@@ -2,6 +2,9 @@ package dev.margbug.mydouyin.tv.ui
 
 import android.content.ClipboardManager
 import android.content.Context
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasClickAction
@@ -24,6 +27,7 @@ import dev.margbug.mydouyin.tv.core.CoreJson
 import dev.margbug.mydouyin.tv.core.Episode
 import dev.margbug.mydouyin.tv.core.Mode
 import dev.margbug.mydouyin.tv.core.PlaySession
+import dev.margbug.mydouyin.tv.ui.phone.AutoTranslateSwitch
 import dev.margbug.mydouyin.tv.ui.phone.CommentRow
 import dev.margbug.mydouyin.tv.ui.phone.CommentScope
 import dev.margbug.mydouyin.tv.ui.phone.CommentThread
@@ -61,6 +65,8 @@ class PhoneCommentsTest {
     private lateinit var server: MockWebServer
     private val posts = CopyOnWriteArrayList<String>()
     @Volatile private var likeFails = false
+    @Volatile private var translateFails = false
+    @Volatile private var heldBack = false
 
     @Before fun setUp() {
         server = MockWebServer()
@@ -86,6 +92,23 @@ class PhoneCommentsTest {
                     "/api/v1/modes/douyin/comments/like" ->
                         if (likeFails) MockResponse().addHeader("Connection", "close").setResponseCode(500).setBody("""{"code":"upstream","message":"点赞失败"}""")
                         else MockResponse().addHeader("Connection", "close").setBody(CoreJson.encodeToString(CommentLikeResult(liked = true)))
+                    "/api/v1/modes/youtube/comments" -> MockResponse().addHeader("Connection", "close").setBody(CoreJson.encodeToString(
+                        if (url.queryParameter("replyId") == null) CommentPage(items = listOf(
+                            Comment("en", text = "So good", replyCount = 1, translatable = true),
+                            Comment("zh", text = "真不错"),
+                        )) else CommentPage(items = listOf(Comment("en1", text = "Agreed", translatable = true))),
+                    ))
+                    "/api/v1/modes/youtube/comments/translate" -> {
+                        val text = request.body.readUtf8()
+                        if (translateFails) MockResponse().addHeader("Connection", "close").setResponseCode(502).setBody("""{"error":{"code":"upstream","message":"翻译服务暂不可用"}}""")
+                        else MockResponse().addHeader("Connection", "close").setBody("""{"texts":["${if ("Agreed" in text) "同意" else "太棒了"}"]}""")
+                    }
+                    "/api/v1/modes/tiktok/comments" ->
+                        if (heldBack) MockResponse().addHeader("Connection", "close").setResponseCode(503).setBody(
+                            """{"error":{"code":"need_verify","message":"TikTok 要求先完成验证","action":"retry",""" +
+                                """"verify":{"pageUrl":"https://www.tiktok.com/explore","probeUrl":"https://www.tiktok.com/api/comment/list/?aweme_id=v1"}}}""",
+                        )
+                        else MockResponse().addHeader("Connection", "close").setBody(CoreJson.encodeToString(CommentPage(listOf(Comment("t", text = "hello")))))
                     else -> MockResponse().addHeader("Connection", "close").setBody("{}")
                 }
             }
@@ -171,6 +194,82 @@ class PhoneCommentsTest {
         waitFor { posts.isNotEmpty() && compose.onAllNodes(hasText("新评论")).fetchSemanticsNodes().isNotEmpty() }
         assertTrue(posts.single(), posts.single().contains("\"text\":\"新评论\""))
         assertTrue(messages.contains("评论已发布"))
+    }
+
+    /** #1605: a foreign comment or reply turns Chinese in place and back; a Chinese one offers nothing. */
+    @Test fun foreignCommentsAndRepliesTranslateInPlaceAndBack() {
+        val core = CoreClient(CoreEndpoint(apiBaseUrl = server.url("/").toString(), token = "t"))
+        compose.setContent {
+            val scope = rememberCoroutineScope()
+            val controller = androidx.compose.runtime.remember {
+                CommentsController(core, scope, commentTargetFor(PlaySession("s", Mode.YOUTUBE, "v1", streamUrl = "")))
+            }
+            PhoneCommentsSheet(controller, core) {}
+        }
+        fun shown(text: String) = compose.onAllNodes(hasText(text)).fetchSemanticsNodes().size
+        waitFor { shown("So good") == 1 && shown("真不错") == 1 }
+        assertEquals("only the foreign comment", 1, shown("翻译"))
+
+        translateFails = true
+        compose.onNodeWithText("翻译").performClick()
+        waitFor { shown("翻译失败，重试") == 1 }
+        translateFails = false
+        compose.onNodeWithText("翻译失败，重试").performClick()
+        waitFor { shown("太棒了") == 1 && shown("So good") == 0 }
+        compose.onNodeWithText("查看原文").performClick()
+        compose.onNodeWithText("So good").assertExists()
+
+        compose.onNodeWithText("翻译").performClick()
+        compose.onNodeWithText("太棒了").assertExists()
+        compose.onNodeWithText("展开 1 条回复").performClick()
+        waitFor { shown("Agreed") == 1 }
+        compose.onNodeWithText("翻译").performClick()
+        waitFor { shown("同意") == 1 }
+        assertEquals(2, shown("查看原文"))
+    }
+
+    /** #1651: with 自动翻译 on, the foreign comments, and replies once open, are Chinese without a tap, and back when it goes off. */
+    @Test fun autoTranslateShowsForeignCommentsInChinese() {
+        val core = CoreClient(CoreEndpoint(apiBaseUrl = server.url("/").toString(), token = "t"))
+        val auto = object : AutoTranslateSwitch { override var on by mutableStateOf(false) }
+        compose.setContent {
+            val scope = rememberCoroutineScope()
+            val controller = androidx.compose.runtime.remember {
+                CommentsController(core, scope, commentTargetFor(PlaySession("s", Mode.YOUTUBE, "v1", streamUrl = "")), autoTranslate = auto)
+            }
+            PhoneCommentsSheet(controller, core) {}
+        }
+        fun shown(text: String) = compose.onAllNodes(hasText(text)).fetchSemanticsNodes().size
+        waitFor { shown("So good") == 1 }
+        compose.onNodeWithText("自动翻译").performClick()
+        waitFor { shown("太棒了") == 1 && shown("So good") == 0 }
+        compose.onNodeWithText("展开 1 条回复").performClick()
+        waitFor { shown("同意") == 1 }
+        compose.onNodeWithText("自动翻译").performClick()
+        waitFor { shown("So good") == 1 && shown("Agreed") == 1 }
+    }
+
+    /** #1616: TikTok holding back the comments themselves is passed on the phone, which then loads them. */
+    @Test fun heldBackCommentsOfferVerificationAndLoadOncePassed() {
+        heldBack = true
+        val core = CoreClient(CoreEndpoint(apiBaseUrl = server.url("/").toString(), token = "t"))
+        val asked = CopyOnWriteArrayList<Mode>()
+        compose.setContent {
+            val scope = rememberCoroutineScope()
+            val controller = androidx.compose.runtime.remember {
+                CommentsController(core, scope, commentTargetFor(PlaySession("s", Mode.TIKTOK, "v1", streamUrl = "")))
+            }
+            PhoneCommentsSheet(controller, core, onVerify = { mode, _, retry ->
+                asked += mode
+                heldBack = false
+                retry()
+            }) {}
+        }
+        fun shown(text: String) = compose.onAllNodes(hasText(text)).fetchSemanticsNodes().size
+        waitFor { shown("去验证") == 1 }
+        compose.onNodeWithText("去验证").performClick()
+        waitFor { shown("hello") == 1 }
+        assertEquals(listOf(Mode.TIKTOK), asked.toList())
     }
 
     @Test fun douyinCommentTimeFormatsLikeIos() {

@@ -288,15 +288,36 @@ func hasPreroll(player map[string]any) bool {
 
 // Renew watches ws's video again after its stream was turned away. When
 // that was an account's stream that had only just been fetched, playback
-// goes back to asking anonymously first.
-func Renew(ctx context.Context, svc Service, ws *WatchSession) (*WatchSession, error) {
-	if c, ok := svc.(*Client); ok && c.now().Sub(ws.fetched) < accountTrial {
+// goes back to asking anonymously first. rejected tells that YouTube takes no
+// poToken for the stream: the TV login's needs none, so it plays that where
+// there is one (#1642).
+func Renew(ctx context.Context, svc Service, ws *WatchSession, rejected bool) (*WatchSession, error) {
+	c, ok := svc.(*Client)
+	if !ok {
+		return svc.Watch(ctx, ws.VideoID)
+	}
+	if rejected || c.now().Sub(ws.fetched) < accountTrial {
 		switch {
 		case ws.TVClient:
 			c.refuse(c.tvLogin())
 		case ws.SignedIn:
 			c.refuse(webLogin(c.webCookie()))
 		}
+	}
+	if rejected && !ws.TVClient && c.hasOAuth() {
+		c.mu.RLock()
+		sts := c.sts
+		c.mu.RUnlock()
+		if sts <= 0 {
+			sts = c.stsOf(ctx, ws.PlayerJSURL)
+		}
+		acc, err := c.watchAccount(ctx, ws.VideoID, sts)
+		if err == nil {
+			next := *ws
+			next.playAs(acc)
+			return &next, nil
+		}
+		log.Printf("youtube: %s poToken rejected, TV login: %v", ws.VideoID, err)
 	}
 	return svc.Watch(ctx, ws.VideoID)
 }

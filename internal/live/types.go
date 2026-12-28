@@ -26,6 +26,8 @@ const (
 	PlatformYouTube   Platform = "youtube"
 	PlatformTwitch    Platform = "twitch"
 	PlatformPandaLive Platform = "pandalive"
+	PlatformKick      Platform = "kick"
+	PlatformSOOP      Platform = "soop"
 	PlatformWeb       Platform = "web"
 )
 
@@ -36,7 +38,7 @@ var (
 
 func IsLivePlatform(p Platform) bool {
 	switch p {
-	case PlatformHuya, PlatformDouyu, PlatformBili, PlatformDouyin, PlatformYouTube, PlatformTwitch, PlatformPandaLive:
+	case PlatformHuya, PlatformDouyu, PlatformBili, PlatformDouyin, PlatformYouTube, PlatformTwitch, PlatformPandaLive, PlatformKick, PlatformSOOP:
 		return true
 	default:
 		return false
@@ -46,14 +48,18 @@ func IsLivePlatform(p Platform) bool {
 // Overseas tells whether p is reached through the overseas proxy that TikTok
 // and YouTube use; the domestic platforms connect directly.
 func Overseas(p Platform) bool {
-	return p == PlatformTwitch || p == PlatformPandaLive
+	return p == PlatformTwitch || p == PlatformPandaLive || p == PlatformKick || p == PlatformSOOP
 }
 
 // OverseasImageHost tells whether host serves an overseas platform's covers
 // and avatars (Twitch's jtvnw.net), which the overseas proxy fetches too.
 func OverseasImageHost(host string) bool {
 	host = strings.ToLower(host)
-	return host == "jtvnw.net" || strings.HasSuffix(host, ".jtvnw.net")
+	return host == "jtvnw.net" || strings.HasSuffix(host, ".jtvnw.net") ||
+		host == "files.kick.com" || strings.HasSuffix(host, ".files.kick.com") ||
+		host == "liveimg.sooplive.com" || strings.HasSuffix(host, ".liveimg.sooplive.com") ||
+		host == "res.sooplive.com" || strings.HasSuffix(host, ".res.sooplive.com") ||
+		host == "profile.img.sooplive.com" || strings.HasSuffix(host, ".profile.img.sooplive.com")
 }
 
 func IsValidPlatform(p Platform) bool {
@@ -118,6 +124,16 @@ func CanonicalURL(platform Platform, roomID string) string {
 			return ""
 		}
 		return "https://www.pandalive.co.kr/play/" + cleanID
+	case PlatformKick:
+		if cleanID == "" {
+			return "https://kick.com"
+		}
+		return "https://kick.com/" + strings.ToLower(cleanID)
+	case PlatformSOOP:
+		if cleanID == "" {
+			return "https://play.sooplive.com"
+		}
+		return "https://play.sooplive.com/" + strings.ToLower(cleanID)
 	case PlatformYouTube:
 		switch {
 		case IsYouTubeChannelID(cleanID):
@@ -287,6 +303,14 @@ type DanmakuMsg struct {
 	HeaderColor       uint32      `json:"headerColor,omitempty"`
 	BgColor           uint32      `json:"bgColor,omitempty"`
 	At                time.Time   `json:"at"`
+}
+
+// Area is a part of a platform's rooms on air, such as 网游 or, under it,
+// 英雄联盟. One without an ID only holds its Children.
+type Area struct {
+	ID       string
+	Name     string
+	Children []Area
 }
 
 type SearchRoom struct {

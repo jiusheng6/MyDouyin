@@ -395,6 +395,36 @@ func (c *Client) SetAuthorBlocked(ctx context.Context, mid int64, blocked bool) 
 	return err
 }
 
+// BlockedAuthors is the signed-in account's whole blacklist.
+func (c *Client) BlockedAuthors(ctx context.Context) ([]Author, error) {
+	if err := c.requireLogin(); err != nil {
+		return nil, err
+	}
+	var out []Author
+	for page := 1; ; page++ {
+		data, _, err := c.getAPI(ctx, "/x/relation/blacks", map[string]string{"pn": strconv.Itoa(page), "ps": "50"}, false, defaultReferer)
+		if err != nil {
+			return nil, err
+		}
+		var payload struct {
+			List []struct {
+				MID  int64  `json:"mid"`
+				Name string `json:"uname"`
+			} `json:"list"`
+			Total int `json:"total"`
+		}
+		if err := json.Unmarshal(data, &payload); err != nil {
+			return nil, err
+		}
+		for _, u := range payload.List {
+			out = append(out, Author{MID: u.MID, Name: u.Name})
+		}
+		if len(payload.List) == 0 || len(out) >= payload.Total {
+			return out, nil
+		}
+	}
+}
+
 // PostComment publishes a top-level video comment (rootRPID==0) or reply.
 func (c *Client) PostComment(ctx context.Context, aid, rootRPID, parentRPID int64, message string) (Comment, error) {
 	return c.PostCommentByType(ctx, 1, aid, rootRPID, parentRPID, message)

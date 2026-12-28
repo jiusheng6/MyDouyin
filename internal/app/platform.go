@@ -31,6 +31,12 @@ func (a *app) ensureTikTokClient() desktopTikTok {
 	if a.tt != nil {
 		return a.tt
 	}
+	if a.host != nil {
+		if c := a.host.ensureTikTokClient(); c != nil {
+			a.useTikTok(c)
+		}
+		return a.tt
+	}
 	if api := a.nativeTransport(remoteTikTok); api != nil {
 		c := &serverTT{serverVideoClient{api: api, mode: "tiktok"}}
 		a.tt = c
@@ -55,11 +61,15 @@ func (a *app) ensureTikTokClient() desktopTikTok {
 	if a.ttRegion != "" {
 		c.SetRegion(a.ttRegion, regionDefaultLang(a.ttRegion))
 	}
+	a.useTikTok(c)
+	return c
+}
+
+func (a *app) useTikTok(c desktopTikTok) {
 	a.tt = c
 	a.ttFeed = &page{title: "For You", next: c.ForYou(), restart: c.ForYou}
 	a.ttFollow = &page{title: "关注", next: c.FollowFeed(), grid: true, restart: c.FollowFeed}
 	a.ttLive = &page{title: "直播", next: c.LiveRooms(), grid: true, liveOnly: true, restart: c.LiveRooms, covers: liveCovers}
-	return c
 }
 
 func regionDefaultLang(region string) string {
@@ -684,7 +694,7 @@ func (a *app) swapVideoState(toTikTok bool) {
 			a.mine = a.ttSnap.mine
 			a.mineTab = a.ttSnap.mineTab
 		} else {
-			a.pages = []*page{a.ttFeed}
+			a.pages = []*page{a.ttStartPage(a.ttFeed, a.ttFollow, a.ttLive)}
 			a.stacks = map[*page][]*page{}
 			a.me = dy.User{}
 			a.signedIn = false

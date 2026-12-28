@@ -375,12 +375,12 @@ func TestDyScaleEnglishTranslation(t *testing.T) {
 	t.Cleanup(func() { setUILang(prev) })
 
 	for zh, want := range map[string]string{
-		"画面":      "Scale",
-		"画面 · 铺满": "Scale · Fill",
-		"画面 · 拉伸": "Scale · Stretch",
+		"画面":        "Scale",
+		"画面 · 铺满":   "Scale · Fill",
+		"画面 · 拉伸":   "Scale · Stretch",
 		"画面 · 150%": "Scale · 150%",
-		"画面：适应":   "Scale: Fit",
-		"画面：拉伸":   "Scale: Stretch",
+		"画面：适应":     "Scale: Fit",
+		"画面：拉伸":     "Scale: Stretch",
 	} {
 		if got := tl(zh); got != want {
 			t.Fatalf("tl(%q) = %q, want %q", zh, got, want)

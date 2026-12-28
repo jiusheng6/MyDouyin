@@ -5,6 +5,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import dev.margbug.mydouyin.tv.core.CoreClient
 import dev.margbug.mydouyin.tv.core.CoreException
+import dev.margbug.mydouyin.tv.core.unit
 import dev.margbug.mydouyin.tv.core.DownloadItem
 import dev.margbug.mydouyin.tv.core.DownloadRequest
 import kotlinx.coroutines.CancellationException
@@ -90,9 +91,10 @@ internal class DownloadsStore(
             }
             if (fresh.isEmpty()) return@launch notify(if (requests.size == 1) "已在离线下载中" else "所选剧集已在离线下载中")
             var added = 0
+            var unit = "集"
             for (request in fresh) {
                 try {
-                    onUpdated(c.enqueueDownload(request))
+                    onUpdated(c.enqueueDownload(request).also { unit = it.unit })
                     added++
                 } catch (e: CancellationException) {
                     throw e
@@ -104,8 +106,8 @@ internal class DownloadsStore(
                 when {
                     added == 0 -> "加入离线下载失败，请稍后重试"
                     requests.size == 1 -> "已加入离线下载"
-                    failed > 0 -> "已加入 $added 集到下载队列，$failed 集失败"
-                    else -> "已加入 $added 集到下载队列"
+                    failed > 0 -> "已加入 $added ${unit}到下载队列，$failed ${unit}失败"
+                    else -> "已加入 $added ${unit}到下载队列"
                 },
             )
         }
@@ -140,12 +142,13 @@ internal class DownloadsStore(
                 if (action == DownloadAction.DELETE) items = items.filterNot { it.jobId == current.jobId }
                 done++
             }
+            val unit = targets.firstOrNull()?.unit ?: "集"
             val summary = when {
-                wholeDrama && failed == 0 && done == targets.size -> "已删除整部剧 $done 集"
+                wholeDrama && failed == 0 && done == targets.size -> "已删除整部${if (unit == "话") "漫画" else "剧"} $done $unit"
                 done == 0 && failed == 0 -> "没有可操作的下载"
-                else -> "已${action.label} $done 集"
+                else -> "已${action.label} $done $unit"
             }
-            notify(summary + if (failed > 0) "，$failed 集失败" else "")
+            notify(summary + if (failed > 0) "，$failed ${unit}失败" else "")
         }
     }
 

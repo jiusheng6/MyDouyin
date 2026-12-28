@@ -2,9 +2,30 @@ package core
 
 import (
 	"testing"
+	"time"
 
 	"douyin/internal/hub"
 )
+
+// #1586: a series saved at episode 2 and watched on to 5 opens from 本地收藏 at 5.
+func TestLocalBookmarkFollowsWhatWasWatchedSince(t *testing.T) {
+	c, err := Start(t.TempDir(), t.TempDir(), Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(c.Stop)
+	const path = "/api/v1/hub/bookmarks"
+	call(t, c, "PUT", path, MediaCard{Source: "dongpian", ID: "av_1", Title: "剧", Episode: 2, TotalEpisodes: 12}, nil)
+	c.env.hub.Record(hub.Item{
+		Source: "dongpian", ID: "av_1", Episode: 5, Progress: 90 * time.Second, Duration: 40 * time.Minute,
+		WatchedAt: time.Now().Add(time.Minute),
+	})
+	var cards []MediaCard
+	call(t, c, "GET", path, nil, &cards)
+	if len(cards) != 1 || cards[0].Episode != 5 || cards[0].ProgressSec != 90 || cards[0].TotalEpisodes != 12 {
+		t.Fatalf("bookmark: %+v", cards)
+	}
+}
 
 func TestLocalBookmarksSurviveHistoryClearAndRestart(t *testing.T) {
 	data, cache := t.TempDir(), t.TempDir()

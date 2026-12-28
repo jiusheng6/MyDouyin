@@ -35,7 +35,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
@@ -291,7 +291,8 @@ internal class DanmakuTab(
 
 /**
  * Comments as a modal sheet at 68% of the window: the short feed's comment button and a detail
- * page open it. Dragging down, the scrim and back close it. With [danmaku] the header also offers 弹幕.
+ * page open it. Dragging down, the scrim and back close it. With [danmaku] the header also offers 弹幕, and with
+ * [onSearch] 大家都在搜 above it, a tap closing the sheet to search the word.
  */
 @Composable
 internal fun PhoneCommentsSheet(
@@ -300,16 +301,19 @@ internal fun PhoneCommentsSheet(
     onVerify: ((Mode, VerifyChallenge, () -> Unit) -> Unit)? = null,
     swipe: CommentSwipe? = null,
     danmaku: DanmakuTab? = null,
+    slide: PhoneSheetSlide = remember { PhoneSheetSlide() },
+    scrimColor: Color = MyDouyinColors.current.scrim,
+    onSearch: ((String) -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
-    val slide = remember { PhoneSheetSlide() }
-    PhoneBottomSheet(onDismiss = onDismiss, detent = 0.68f, containerColor = overVideoSheetColor(), slide = slide) {
+    PhoneBottomSheet(onDismiss = onDismiss, detent = 0.68f, containerColor = overVideoSheetColor(), slide = slide, scrimColor = scrimColor) {
         // The swipe has already carried the sheet out of the window: it closes without sliding down (#1212).
         val gestures = if (swipe == null) Modifier else Modifier.commentSwipe(slide, swipe.onOpenAuthor != null) { toAuthor ->
             onDismiss()
             if (toAuthor) swipe.onOpenAuthor?.invoke()
         }
-        CommentsPanel(controller, core, onClose = { dismiss() }, inlineMode = false, onVerify = onVerify, modifier = Modifier.weight(1f).then(gestures), danmaku = danmaku)
+        CommentsPanel(controller, core, onClose = { dismiss() }, inlineMode = false, onVerify = onVerify, modifier = Modifier.weight(1f).then(gestures), danmaku = danmaku,
+            onSearch = onSearch?.let { search -> { word -> dismiss { search(word) } } })
     }
 }
 
@@ -323,9 +327,16 @@ internal fun PhoneCommentsInlineContent(
     core: CoreClient?,
     modifier: Modifier = Modifier,
     onVerify: ((Mode, VerifyChallenge, () -> Unit) -> Unit)? = null,
+    lead: CommentsLead? = null,
 ) {
-    CommentsPanel(controller, core, onClose = null, inlineMode = true, onVerify = onVerify, modifier = modifier)
+    CommentsPanel(controller, core, onClose = null, inlineMode = true, onVerify = onVerify, modifier = modifier, lead = lead)
 }
+
+/**
+ * What a note's page shows above its comments and scrolls away with them (#1484): keyed [rows], then the
+ * comments' own header with the site's [commentCount].
+ */
+internal class CommentsLead(val commentCount: Long, val rows: List<Pair<String, @Composable () -> Unit>>)
 
 private data class GalleryRequest(val images: List<String>, val index: Int)
 
@@ -340,6 +351,8 @@ private fun CommentsPanel(
     onVerify: ((Mode, VerifyChallenge, () -> Unit) -> Unit)?,
     modifier: Modifier,
     danmaku: DanmakuTab? = null,
+    lead: CommentsLead? = null,
+    onSearch: ((String) -> Unit)? = null,
 ) {
     val tokens = MyDouyinColors.current
     val context = LocalContext.current
@@ -348,7 +361,7 @@ private fun CommentsPanel(
     val shownDanmaku = danmaku?.takeIf { danmakuSelected }
     val keyboard = LocalSoftwareKeyboardController.current
     val scope = rememberCoroutineScope()
-    val listState = rememberLazyListState()
+    val listState = controller.listState
     var emotePanel by remember { mutableStateOf(false) }
     var gallery by remember { mutableStateOf<GalleryRequest?>(null) }
     var menu by remember { mutableStateOf<MenuRequest?>(null) }
@@ -372,16 +385,21 @@ private fun CommentsPanel(
         keyboard?.hide()
     }
     fun collapse(parentId: String) {
-        val target = collapseScrollTarget(rows, parentId, listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset)
+        val above = lead?.let { it.rows.size + 1 } ?: 0
+        val target = collapseScrollTarget(rows, parentId, listState.firstVisibleItemIndex - above, listState.firstVisibleItemScrollOffset)
         controller.collapseReplies(parentId)
-        if (target != null) scope.launch { listState.scrollToItem(target) }
+        if (target != null) scope.launch { listState.scrollToItem(target + above) }
     }
+
+    val autoTranslates = controller.autoTranslate?.on == true
+    LaunchedEffect(autoTranslates, rows) { if (autoTranslates) controller.translateShown() }
 
     val panelBg = if (inlineMode && !tokens.isDark) tokens.surface else Color.Transparent
     Column(modifier.fillMaxWidth().background(panelBg).imePadding()) {
         if (inlineMode) {
-            InlineCommentsHeader(controller)
+            if (lead == null) InlineCommentsHeader(controller) // else it scrolls with the comments, under the lead
         } else {
+            if (onSearch != null && controller.searchWord.isNotBlank()) CommentSearchBar(controller.searchWord, onSearch)
             CommentsHeader(controller, onClose, danmaku, danmakuSelected) { danmakuSelected = it }
             PhoneHairlineDivider(Modifier)
         }
@@ -394,32 +412,28 @@ private fun CommentsPanel(
             },
         ) {
             val thread = controller.thread
+            val verify = thread.verify?.let { challenge ->
+                onVerify?.let { start -> { start(controller.target.mode, challenge, controller::retry) } }
+            }
             when {
                 shownDanmaku != null -> DanmakuList(shownDanmaku)
-                !thread.loadedOnce && thread.error != null -> Column(
-                    Modifier.align(Alignment.Center),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    PhoneText(thread.error, style = PhoneTypography.caption, color = tokens.textSecondary)
-                    PhoneText(
-                        "重试",
-                        Modifier.clip(CircleShape).border(1.dp, tokens.hairlineStrong, CircleShape)
-                            .clickable(role = Role.Button) { controller.retry() }.padding(horizontal = 18.dp, vertical = 7.dp),
-                        style = PhoneTypography.label,
-                    )
-                }
-                !thread.loadedOnce -> PhoneText("加载评论…", Modifier.align(Alignment.Center), style = PhoneTypography.caption, color = tokens.textTertiary)
-                rows.isEmpty() -> PhoneText("还没有评论", Modifier.align(Alignment.Center), style = PhoneTypography.caption, color = tokens.textTertiary)
+                lead == null && rows.isEmpty() -> NoCommentsYet(thread, verify, controller::retry, Modifier.align(Alignment.Center))
                 else -> LazyColumn(Modifier.fillMaxSize(), state = listState) {
+                    lead?.rows?.forEach { (key, content) -> item(key = "lead:$key") { content() } }
+                    if (lead != null) item(key = "comments-header") { InlineCommentsHeader(controller, lead.commentCount) }
+                    if (rows.isEmpty()) item(key = "no-comments") {
+                        Box(Modifier.fillMaxWidth().padding(vertical = 36.dp), contentAlignment = Alignment.Center) { NoCommentsYet(thread, verify, controller::retry) }
+                    }
                     itemsIndexed(rows, key = { _, row -> row.key }) { _, row ->
                         when (row) {
                             is CommentRow.Root -> RootCommentRow(
                                 comment = row.comment,
+                                translation = controller.translations[row.key],
                                 canReply = controller.showsCompose,
                                 imageUrl = imageUrl,
                                 onReply = { controller.setReply(ReplyTarget(row.comment, null, row.comment.author)) },
                                 onLike = { controller.toggleLike(row.comment.id) },
+                                onTranslate = { controller.toggleTranslation(row.key, row.comment.text) },
                                 onImage = { images, i -> gallery = GalleryRequest(images.map(imageUrl), i) },
                                 onMenu = { at -> menu = MenuRequest(row.comment, null, at) },
                             )
@@ -427,10 +441,12 @@ private fun CommentsPanel(
                                 val parent = controller.thread.items.firstOrNull { it.id == row.parentId }
                                 ReplyCommentRow(
                                     reply = row.reply,
+                                    translation = controller.translations[row.key],
                                     canReply = controller.showsCompose,
                                     imageUrl = imageUrl,
                                     onReply = { parent?.let { controller.setReply(ReplyTarget(it, row.reply.id.ifEmpty { null }, row.reply.author)) } },
                                     onLike = { controller.toggleReplyLike(row.parentId, row.reply.id) },
+                                    onTranslate = { controller.toggleTranslation(row.key, row.reply.text) },
                                     onImage = { images, i -> gallery = GalleryRequest(images.map(imageUrl), i) },
                                     onMenu = { at -> parent?.let { menu = MenuRequest(it, row.reply, at) } },
                                 )
@@ -531,6 +547,25 @@ private fun CommentsPanel(
     }
 }
 
+/** Where the comments go while there are none: loading, failed or empty. */
+@Composable
+private fun NoCommentsYet(thread: CommentThread, onVerify: (() -> Unit)?, onRetry: () -> Unit, modifier: Modifier = Modifier) {
+    val tokens = MyDouyinColors.current
+    if (thread.loadedOnce || thread.error == null) {
+        PhoneText(if (thread.loadedOnce) "还没有评论" else "加载评论…", modifier, style = PhoneTypography.caption, color = tokens.textTertiary)
+        return
+    }
+    Column(modifier, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        PhoneText(thread.error, style = PhoneTypography.caption, color = tokens.textSecondary)
+        PhoneText(
+            if (onVerify != null) "去验证" else "重试",
+            Modifier.clip(CircleShape).border(1.dp, tokens.hairlineStrong, CircleShape)
+                .clickable(role = Role.Button, onClick = onVerify ?: onRetry).padding(horizontal = 18.dp, vertical = 7.dp),
+            style = PhoneTypography.label,
+        )
+    }
+}
+
 @Composable
 private fun MenuItem(label: String, onClick: () -> Unit) {
     PhoneText(
@@ -578,18 +613,19 @@ private fun SmileyIcon(tint: Color, modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun InlineCommentsHeader(controller: CommentsController) {
+private fun InlineCommentsHeader(controller: CommentsController, count: Long = 0) {
     val tokens = MyDouyinColors.current
     Row(
         Modifier.fillMaxWidth().padding(start = 16.dp, end = 12.dp, top = 12.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         PhoneText(
-            if (controller.sortByTime) "最新评论" else "热门评论",
+            (if (controller.sortByTime) "最新评论" else "热门评论") + if (count > 0) " ${compactCount(count)}" else "",
             Modifier.weight(1f),
             style = PhoneTypography.label.copy(fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold),
             color = tokens.textPrimary,
         )
+        AutoTranslateToggle(controller)
         Row(
             Modifier.clip(CircleShape).clickable(role = Role.Button) { controller.toggleSort() }
                 .semantics { contentDescription = if (controller.sortByTime) "按时间排序" else "按热度排序" }
@@ -603,6 +639,35 @@ private fun InlineCommentsHeader(controller: CommentsController) {
     }
 }
 
+/** 自动翻译 over TikTok's and YouTube's comments, lit while on: every foreign one shows in Chinese (#1651). */
+@Composable
+private fun AutoTranslateToggle(controller: CommentsController) {
+    val auto = controller.autoTranslate ?: return
+    val on = auto.on
+    PhoneText(
+        "自动翻译",
+        Modifier.clip(CircleShape).toggleable(on, role = Role.Switch) { controller.toggleAutoTranslate() }.padding(horizontal = 8.dp, vertical = 6.dp),
+        style = PhoneTypography.meta.copy(fontSize = 12.5.sp, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal),
+        color = if (on) LocalAccent.current else MyDouyinColors.current.textSecondary,
+        maxLines = 1,
+    )
+}
+
+/** Douyin's 大家都在搜, a line of its own above the comments' header (#1683). */
+@Composable
+private fun CommentSearchBar(word: String, onSearch: (String) -> Unit) {
+    val accent = LocalAccent.current
+    Row(
+        Modifier.fillMaxWidth().clickable(onClickLabel = "搜索", role = Role.Button) { onSearch(word) }.height(38.dp).padding(horizontal = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        PhoneText("大家都在搜：", style = PhoneTypography.meta.copy(fontSize = 13.5.sp), color = MyDouyinColors.current.textSecondary, maxLines = 1)
+        PhoneText(word, Modifier.weight(1f, fill = false), style = PhoneTypography.meta.copy(fontSize = 13.5.sp, fontWeight = FontWeight.Medium), color = accent, maxLines = 1)
+        PhoneIcon(PhoneIcons.Search, null, Modifier.size(12.dp), tint = accent)
+    }
+}
+
 @Composable
 private fun CommentsHeader(
     controller: CommentsController,
@@ -612,22 +677,10 @@ private fun CommentsHeader(
     onDanmakuSelected: (Boolean) -> Unit,
 ) {
     val tokens = MyDouyinColors.current
-    val accent = LocalAccent.current
     val target = controller.target
     val showComments = danmaku == null || !danmakuSelected
     val underline = target.hasEpisodeTab || danmaku != null
     Column(Modifier.fillMaxWidth()) {
-        if (target.searchWord.isNotBlank()) {
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                PhoneText("大家都在搜：", style = PhoneTypography.meta, color = tokens.textTertiary, maxLines = 1)
-                PhoneText(target.searchWord, Modifier.weight(1f, fill = false), style = PhoneTypography.meta.copy(fontWeight = FontWeight.Medium), color = accent, maxLines = 1)
-                PhoneIcon(PhoneIcons.Search, null, Modifier.size(12.dp), tint = accent)
-            }
-        }
         Row(
             Modifier.fillMaxWidth().height(44.dp).padding(start = 16.dp, end = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -658,6 +711,7 @@ private fun CommentsHeader(
                 showUnderline = true,
             ) { onDanmakuSelected(true) }
             Spacer(Modifier.weight(1f))
+            if (showComments) AutoTranslateToggle(controller)
             if (showComments) Row(
                 Modifier.clip(CircleShape).clickable(role = Role.Button) { controller.toggleSort() }
                     .semantics { contentDescription = if (controller.sortByTime) "按时间排序" else "按热度排序" }
@@ -808,10 +862,12 @@ private fun Modifier.commentGestures(onTap: () -> Unit, onMenu: (Offset) -> Unit
 @Composable
 private fun RootCommentRow(
     comment: Comment,
+    translation: CommentTranslation?,
     canReply: Boolean,
     imageUrl: (String) -> String,
     onReply: () -> Unit,
     onLike: () -> Unit,
+    onTranslate: () -> Unit,
     onImage: (List<String>, Int) -> Unit,
     onMenu: (Offset) -> Unit,
 ) {
@@ -824,8 +880,9 @@ private fun RootCommentRow(
                 CommentBadge(comment)
             }
             if (comment.text.isNotEmpty() || comment.segments.isNotEmpty()) {
+                val translated = translation.shownText()
                 CommentRichText(
-                    comment.text, comment.segments,
+                    translated ?: comment.text, if (translated == null) comment.segments else emptyList(),
                     style = PhoneTypography.body.copy(fontSize = 15.sp, lineHeight = 22.sp),
                     color = tokens.textPrimary,
                     imageUrl = imageUrl,
@@ -834,6 +891,7 @@ private fun RootCommentRow(
             }
             if (comment.images.isNotEmpty()) CommentPictures(comment.images, imageUrl, Modifier.padding(top = 8.dp)) { onImage(comment.images, it) }
             MetaRow(listOf(douyinCommentTime(comment.timeText), comment.location), canReply, Modifier.padding(top = 6.dp)) {
+                if (comment.translatable) TranslateLabel(translation, onTranslate)
                 HeartCount(comment.liked, comment.likeCount, 14.dp, onLike)
             }
         }
@@ -843,10 +901,12 @@ private fun RootCommentRow(
 @Composable
 private fun ReplyCommentRow(
     reply: CommentReply,
+    translation: CommentTranslation?,
     canReply: Boolean,
     imageUrl: (String) -> String,
     onReply: () -> Unit,
     onLike: () -> Unit,
+    onTranslate: () -> Unit,
     onImage: (List<String>, Int) -> Unit,
     onMenu: (Offset) -> Unit,
 ) {
@@ -863,8 +923,9 @@ private fun ReplyCommentRow(
                 }
             }
             if (reply.text.isNotEmpty() || reply.segments.isNotEmpty()) {
+                val translated = translation.shownText()
                 CommentRichText(
-                    reply.text, reply.segments,
+                    translated ?: reply.text, if (translated == null) reply.segments else emptyList(),
                     style = PhoneTypography.body.copy(fontSize = 14.5.sp, lineHeight = 21.sp),
                     color = tokens.textPrimary,
                     imageUrl = imageUrl,
@@ -879,10 +940,30 @@ private fun ReplyCommentRow(
                 }
             }
             MetaRow(listOf(douyinCommentTime(reply.timeText), reply.location), canReply, Modifier.padding(top = 4.dp)) {
+                if (reply.translatable) TranslateLabel(translation, onTranslate)
                 HeartCount(reply.liked, reply.likeCount, 12.5.dp, onLike)
             }
         }
     }
+}
+
+private fun CommentTranslation?.shownText(): String? = (this as? CommentTranslation.Ready)?.takeIf { it.shown }?.text
+
+/** 翻译 / 查看原文, by the like button: next to 回复 its touch area would take the last line's long presses. */
+@Composable
+private fun TranslateLabel(translation: CommentTranslation?, onClick: () -> Unit) {
+    PhoneText(
+        when (translation) {
+            CommentTranslation.Loading -> "翻译中…"
+            CommentTranslation.Failed -> "翻译失败，重试"
+            is CommentTranslation.Ready if translation.shown -> "查看原文"
+            else -> "翻译"
+        },
+        Modifier.clip(CircleShape).clickable(role = Role.Button, onClick = onClick).padding(horizontal = 6.dp, vertical = 4.dp),
+        style = PhoneTypography.meta.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),
+        color = MyDouyinColors.current.textSecondary,
+        maxLines = 1,
+    )
 }
 
 @Composable
@@ -922,7 +1003,7 @@ private fun ReplyControlsRow(
         val style = PhoneTypography.meta.copy(fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
         if (onVerify != null) {
             PhoneText(
-                "去验证",
+                row.verify?.actionLabel.orEmpty(),
                 Modifier
                     .clip(CircleShape)
                     .background(accent.copy(alpha = 0.14f))

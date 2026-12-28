@@ -34,7 +34,7 @@ func (a *app) tikTokAccountDialog(c *ui.Context) {
 		card.Width(min(440, w-32)).Padding(18, 20).Gap(14).Radius(16).Background(pal.popover).
 			Border(1, pal.popoverBd).Label(tl("TikTok 账号"))
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, tl("TikTok 账号")).FontSize(16).FontWeight(700).TextColor(pal.strong).Grow(1)
+			ui.Text(c, tl("TikTok 账号")).FontSize(16).FontWeight(boldWeight(700)).TextColor(pal.strong).Grow(1)
 			ui.Text(c, tl("远程服务器")).FontSize(12).TextColor(pal.muted)
 			if iconButton(c.Key("close"), iconClose, 16, pal.muted, "关闭").Clicked() {
 				a.ttAccountOpen = false
@@ -44,7 +44,7 @@ func (a *app) tikTokAccountDialog(c *ui.Context) {
 			name := firstNonEmptyStr(a.me.Name, "TikTok")
 			a.avatar(c, pal, a.me.Avatar, name, 44)
 			ui.Column(c).Gap(4).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-				ui.Text(c, tl(name)).FontSize(15).FontWeight(600).SingleLine().TextColor(pal.text)
+				ui.Text(c, tl(name)).FontSize(15).FontWeight(boldWeight(600)).SingleLine().TextColor(pal.text)
 				if handle := strings.TrimPrefix(a.me.Handle, "@"); handle != "" {
 					ui.Text(c, tl("@"+handle)).FontSize(12).TextColor(pal.muted).SingleLine()
 				}

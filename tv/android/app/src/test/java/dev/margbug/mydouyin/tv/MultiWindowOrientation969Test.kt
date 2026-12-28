@@ -80,9 +80,9 @@ class MultiWindowOrientation969Test {
     }
 
     @Test fun hongguoFullScreenInAFloatingWindowFillsItWithoutTurningAndTurnsAgainOutsideIt() {
-        val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
+        val controller = Robolectric.buildActivity(AppActivity::class.java).setup()
         val activity = controller.get()
-        val vm = ready(MainActivity::class.java.getDeclaredMethod("getVm").apply { isAccessible = true }.invoke(activity) as AppViewModel)
+        val vm = ready(AppActivity::class.java.getDeclaredMethod("getVm").apply { isAccessible = true }.invoke(activity) as AppViewModel)
         fun requested() = compose.runOnIdle { activity.requestedOrientation }
         fun setMultiWindow(on: Boolean) = compose.runOnIdle {
             Shadows.shadowOf(activity).setInMultiWindowMode(on)

@@ -804,7 +804,7 @@ func browserMatchClipboardURL(raw string) (candidate string, platformLabel strin
 		case hostMatchesDomain(host, "fanqienovel.com"):
 			return cand, "番茄小说", true
 		case strings.Contains(host, "hongguo"):
-			return cand, "红果短剧", true
+			return cand, "红果", true
 		case hostMatchesDomain(host, "xiaohongshu.com") || hostMatchesDomain(host, "xhslink.com"):
 			return cand, "小红书", true
 		case hostMatchesDomain(host, "instagram.com") || host == "instagr.am":
@@ -855,8 +855,11 @@ func (a *app) browserMatchClipboardURLForApp(raw string) (candidate, platformLab
 // --- Smart Omnibox URL & Prefix Router ---
 
 func (a *app) browserTargetTab(mode appMode, customTitle string, background bool) *browserTab {
-	if !a.browser.on {
-		a.setBrowserMode(true)
+	if !a.browser.on { // the one window goes to mode, and browserRunInTab runs there
+		if a.mode != mode {
+			a.switchMainMode(mode)
+		}
+		return &browserTab{kind: browserTabMode, mode: mode}
 	}
 	title := browserSingleLineTitle(customTitle)
 	if background {
@@ -1172,7 +1175,7 @@ func (a *app) browserOpenOmnibox(raw string, background bool) bool {
 						return
 					}
 					if !background {
-						a.biliFollowLink(candidate)
+						a.followLink(modeBili, candidate, 0)
 						return
 					}
 					svc := b.svc
@@ -1249,7 +1252,7 @@ func (a *app) browserOpenOmnibox(raw string, background bool) bool {
 							return
 						}
 						if !background {
-							a.followDouyinShort(candidate)
+							a.followLink(modeDouyin, candidate, 0)
 							return
 						}
 						client := a.c
@@ -1274,6 +1277,10 @@ func (a *app) browserOpenOmnibox(raw string, background bool) bool {
 				}
 				if m := browserDouyinLiveRe.FindStringSubmatch(candidate); len(m) == 2 {
 					t := a.browserTargetTab(modeDouyin, m[1], background)
+					if room := douyinLiveRoom(candidate); room != "" && !background {
+						a.browserRunInTab(t, func() { a.hubOpenDouyinLive(hub.Item{ID: room, Title: "直播"}) })
+						return true
+					}
 					a.browserRunSearchInTab(t, modeDouyin, m[1], background)
 					return true
 				}
@@ -1347,7 +1354,7 @@ func (a *app) browserOpenOmnibox(raw string, background bool) bool {
 					})
 					return true
 				}
-				t := a.browserTargetTab(modeHongguo, "红果短剧", background)
+				t := a.browserTargetTab(modeHongguo, "红果", background)
 				a.browserRunBackgroundSafe(t, background, func() {
 					a.hgSearch(candidate)
 				})

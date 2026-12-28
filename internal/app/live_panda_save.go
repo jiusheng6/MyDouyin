@@ -193,7 +193,7 @@ func (m *pandaSaveMenu) option(c *ui.Context, now time.Time, id string, icon *ui
 		if saved && !armed {
 			ui.Icon(c, iconLiveCheck).Size(12, 12).TextColor(ink)
 		}
-		ui.Text(c, tl(state)).FontSize(11.5).FontWeight(600).SingleLine().TextColor(ink)
+		ui.Text(c, tl(state)).FontSize(11.5).FontWeight(boldWeight(600)).SingleLine().TextColor(ink)
 	})
 	if !item.Clicked() || disabled {
 		return false

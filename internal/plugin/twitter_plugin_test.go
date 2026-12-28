@@ -3,7 +3,9 @@ package plugin
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -51,6 +53,7 @@ func openTwitterTestInstance(t *testing.T, baseURL string) *scriptInstance {
 }
 
 func TestTwitterBundleMarketAndMatchOpen(t *testing.T) {
+	t.Parallel()
 	b, ok := BuiltinBundle("twitter")
 	if !ok {
 		t.Fatal("BuiltinBundle(\"twitter\") not found")
@@ -344,6 +347,7 @@ func xWebTimelineResponse(rootKey, subKey string, tweets []map[string]any, botto
 }
 
 func TestTwitterGuestFlowRefreshAndMediaNormalization(t *testing.T) {
+	t.Parallel()
 	var guestActivations atomic.Int32
 	var trendingHits atomic.Int32
 	var lastTopicTag string
@@ -454,7 +458,7 @@ func TestTwitterGuestFlowRefreshAndMediaNormalization(t *testing.T) {
 	if guestActivations.Load() != 2 {
 		t.Fatalf("guestActivations = %d, want 2 (initial + 403 refresh)", guestActivations.Load())
 	}
-	if len(feed.Sections) != 1 || len(feed.Sections[0].Cards) != 3 || feed.NextCursor != "guest-cur-2" {
+	if len(feed.Sections) != 1 || len(feed.Sections[0].Cards) != 3 {
 		t.Fatalf("unexpected guest HomeFeed: sections=%d cursor=%q", len(feed.Sections), feed.NextCursor)
 	}
 	cards := feed.Sections[0].Cards
@@ -555,6 +559,7 @@ func TestTwitterGuestFlowRefreshAndMediaNormalization(t *testing.T) {
 }
 
 func TestTwitterAuthenticatedFlowCommentsAndInteract(t *testing.T) {
+	t.Parallel()
 	var (
 		sawHome        bool
 		sawFollowing   bool
@@ -1030,6 +1035,7 @@ func TestTwitterAuthenticatedFlowCommentsAndInteract(t *testing.T) {
 }
 
 func TestTwitterVerifyGifRetweetPaginationAndSettingsFallback(t *testing.T) {
+	t.Parallel()
 	var seenCursors []string
 
 	gifTweet := map[string]any{
@@ -1171,6 +1177,7 @@ func TestTwitterVerifyGifRetweetPaginationAndSettingsFallback(t *testing.T) {
 }
 
 func TestTwitterLiveXWebDetailAndFlatEntities(t *testing.T) {
+	t.Parallel()
 	// Live 2026 x-web TweetDetail returns a shallow summary in data.tweet_result_by_rest_id
 	// (omitting video_info) while threaded_conversation_with_injections_v2 holds the full
 	// focal tweet with video_info, flat url_entities/mention_entities/details.hashtag_entities,
@@ -1318,6 +1325,7 @@ func TestTwitterLiveXWebDetailAndFlatEntities(t *testing.T) {
 }
 
 func TestTwitterImportCookieFormatsDomainAndExpiry(t *testing.T) {
+	t.Parallel()
 	var lastCookieHeader string
 	var lastCSRFHeader string
 
@@ -1499,6 +1507,7 @@ func TestTwitterImportCookieFormatsDomainAndExpiry(t *testing.T) {
 }
 
 func TestTwitterProxyPolicyHonorsSystemProxyWithoutExplicitProxyURL(t *testing.T) {
+	t.Parallel()
 	b, ok := BuiltinBundle("twitter")
 	if !ok {
 		t.Fatal("BuiltinBundle(twitter) missing")
@@ -1533,6 +1542,7 @@ func TestTwitterProxyPolicyHonorsSystemProxyWithoutExplicitProxyURL(t *testing.T
 }
 
 func TestTwitterNativeAutoTranslationAndStratoOnDemand(t *testing.T) {
+	t.Parallel()
 	var (
 		sawClientLang        string
 		sawAcceptLang        string
@@ -1912,6 +1922,7 @@ func TestTwitterNativeAutoTranslationAndStratoOnDemand(t *testing.T) {
 }
 
 func TestTwitterVerifiedBadgesRetweetPinnedAndLinkCards(t *testing.T) {
+	t.Parallel()
 	blueUser := xWebUser("51001", "blue_dev", "Blue Dev", false)
 	blueUser["verification"] = map[string]any{"is_blue_verified": true}
 
@@ -2226,6 +2237,7 @@ func TestTwitterVerifiedBadgesRetweetPinnedAndLinkCards(t *testing.T) {
 }
 
 func TestTwitterMutationFallbacksMeAndProfileFeeds(t *testing.T) {
+	t.Parallel()
 	var (
 		retweetPrimaryHit  bool
 		retweetFallbackHit bool
@@ -2526,5 +2538,153 @@ func TestTwitterMutationFallbacksMeAndProfileFeeds(t *testing.T) {
 	}
 	if err := inst.Interact(ctx, "1890000000000000902", InteractCollect, true); err != nil || !bmFallbackHit {
 		t.Fatalf("bookmark fallback failed: hit=%v err=%v", bmFallbackHit, err)
+	}
+}
+
+// X shows a guest the same twenty trending posts all day (2026-12-24) and no
+// cursor to go on with, so 主页 and 视频 bring in its topic boards and leave
+// out what they gave before.
+func TestTwitterGuestHomeBringsNewPosts(t *testing.T) {
+	t.Parallel()
+	posts := func(board string) []map[string]any {
+		n := 0
+		for _, r := range board {
+			n = (n*31 + int(r)) % 9000
+		}
+		var out []map[string]any
+		for i := range 12 {
+			tw := xWebVideoTweet()
+			tw["rest_id"] = fmt.Sprintf("189%04d0000000%04d", n, i)
+			out = append(out, tw)
+		}
+		return out
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/1.1/guest/activate.json":
+			_ = json.NewEncoder(w).Encode(map[string]any{"guest_token": "gt"})
+		case strings.Contains(r.URL.Path, "/GlobalTrendingTimelineLoggedOut"):
+			_ = json.NewEncoder(w).Encode(xWebTimelineResponse("global_trending_timeline_logged_out", "timeline", posts("trending"), ""))
+		case strings.Contains(r.URL.Path, "/GlobalTrendingSearchTimelineLoggedOut"):
+			var vars struct{ Tag string }
+			_ = json.Unmarshal([]byte(r.URL.Query().Get("variables")), &vars)
+			_ = json.NewEncoder(w).Encode(xWebTimelineResponse("global_trending_search_timeline_logged_out", "timeline", posts(vars.Tag), ""))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	for _, kind := range []string{"home", "video"} {
+		t.Run(kind, func(t *testing.T) {
+			inst := openTwitterTestInstance(t, srv.URL)
+			seen := map[string]bool{}
+			load := func(page int) BrowsePage {
+				t.Helper()
+				pg, err := inst.BrowseCatalog(t.Context(), BrowseQuery{Kind: kind, Page: page})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return pg
+			}
+			fresh := func(what string, pg BrowsePage) {
+				t.Helper()
+				if len(pg.Cards) == 0 {
+					t.Fatalf("%s has no posts", what)
+				}
+				for _, c := range pg.Cards {
+					if seen[c.ID] {
+						t.Fatalf("%s repeats %s", what, c.ID)
+					}
+					seen[c.ID] = true
+				}
+			}
+			first := load(1)
+			fresh("the first page", first)
+			if want := posts("trending")[0]["rest_id"]; first.Cards[0].ID != want {
+				t.Errorf("the first post is %s, want trending's %s", first.Cards[0].ID, want)
+			}
+			fresh("a refresh", load(1))
+			pg := load(1)
+			fresh("another refresh", pg)
+			for page := 2; pg.HasMore; page++ {
+				if page > 30 {
+					t.Fatal("the list has no end")
+				}
+				if pg = load(page); len(pg.Cards) == 0 && !pg.HasMore {
+					break // the topics left had nothing unseen
+				}
+				fresh(fmt.Sprintf("page %d", page), pg)
+			}
+			if len(seen) != 16*12 {
+				t.Errorf("gave %d posts, want all of trending's and the topics' %d", len(seen), 16*12)
+			}
+			if again := load(1); len(again.Cards) == 0 || !again.HasMore {
+				t.Errorf("a refresh once everything was seen gives %d posts, more=%v", len(again.Cards), again.HasMore)
+			}
+		})
+	}
+}
+
+// X puts "@author" before a reply's words and says where they start in
+// display_text_range, as x.com shows them (checked 2026-12-24).
+func TestTwitterReplyHidesLeadingMentions(t *testing.T) {
+	t.Parallel()
+	reply := func(id, text string, start int, more map[string]any) map[string]any {
+		tw := map[string]any{
+			"__typename": "Tweet", "rest_id": id, "is_translatable": true,
+			"core":                  map[string]any{"user_results": map[string]any{"result": xWebUser("42008", "teewhy", "teewhy", false)}},
+			"details":               map[string]any{"full_text": text, "display_text_range": []any{start, len([]rune(text))}, "created_at_ms": 1735690000000},
+			"reply_to_user_results": map[string]any{"result": map[string]any{"core": map[string]any{"screen_name": "nasa"}}},
+		}
+		maps.Copy(tw, more)
+		return tw
+	}
+	replies := []map[string]any{
+		reply("1890000000000000301", "@nasa it fits. ask @SpaceX too", 6, map[string]any{
+			"grok_translated_post_with_availability": map[string]any{"is_available": true, "data": map[string]any{
+				"source_language": "en", "translation": "@nasa 很合适。也问问 @SpaceX"}},
+			"quoted_tweet_results": map[string]any{"result": xWebPhotoTweet()},
+		}),
+		reply("1890000000000000302", "@nasa @bob @nasa hello", 11, nil),
+		reply("1890000000000000303", "@nasa is who I mean", 0, nil),
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/1.1/guest/activate.json":
+			_ = json.NewEncoder(w).Encode(map[string]any{"guest_token": "gt"})
+		case strings.Contains(r.URL.Path, "/TweetDetail"):
+			page := xWebTimelineResponse("thread", "timeline", replies, "")["data"].(map[string]any)["thread"].(map[string]any)["timeline"]
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"threaded_conversation_with_injections_v2": page}})
+		case strings.Contains(r.URL.Path, "/translation/service/translateTweet"):
+			_ = json.NewEncoder(w).Encode(map[string]any{"translation": "@nasa @bob @nasa 你好", "sourceLanguage": "en"})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	inst := openTwitterTestInstance(t, srv.URL)
+	pg, err := inst.Comments(t.Context(), "1890000000000000101", "", "", "")
+	if err != nil || len(pg.Comments) != 3 {
+		t.Fatalf("comments = %+v, err=%v", pg.Comments, err)
+	}
+	for i, want := range []string{"it fits. ask @SpaceX too", "@nasa hello", "@nasa is who I mean"} {
+		c := pg.Comments[i]
+		if c.Text != want || c.Card == nil || c.Card.Description != want || c.Card.ReplyTo != "@nasa" {
+			t.Errorf("reply %d = %q, card %+v; want %q to @nasa", i, c.Text, c.Card, want)
+		}
+	}
+	first := pg.Comments[0]
+	if first.Translation == nil || first.Translation.Text != "很合适。也问问 @SpaceX" {
+		t.Errorf("translation = %+v", first.Translation)
+	}
+	if first.Card != nil && first.Card.Quoted == nil {
+		t.Error("the reply lost the post it quotes")
+	}
+	tr, err := inst.Translate(t.Context(), "1890000000000000302", "zh")
+	if err != nil || tr.Text != "@nasa 你好" {
+		t.Errorf("Translate = %+v, %v", tr, err)
 	}
 }

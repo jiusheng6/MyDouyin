@@ -361,3 +361,115 @@ func TestResumingBodyStallTimerRace(t *testing.T) {
 		t.Fatalf("download = %q, %v; want %q", got, err, file)
 	}
 }
+
+// jsDelivr caches @main files for hours on regional edge POPs: a stale copy of
+// plugins/index.json from jsDelivr must be rejected against the signed
+// ReleaseIndex so a fresh mirror wins instead of hiding newly published plugins.
+func TestReleaseMirrorRejectsStaleJSDelivrPluginsIndex(t *testing.T) {
+	pub, key, _ := ed25519.GenerateKey(nil)
+	const staleIdx = `{"plugins":[{"id":"old","version":"0.1.0"}]}`
+	const freshIdx = `{"plugins":[{"id":"old","version":"0.1.0"},{"id":"xiaoyuzhou","version":"0.1.1"}]}`
+	raw, err := ReleaseIndex{
+		Serial:  10,
+		Mirrors: defaultGitHubProxyMirrors,
+		Files:   map[string]string{"plugins/index.json": sum(freshIdx)},
+	}.Sign(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := &web{pages: map[string]func(*http.Request) *http.Response{
+		"https://margbug01.github.io/":                            text(string(raw)),
+		"https://cdn.jsdelivr.net/gh/margbug01/mydouyin-plugins@": text(staleIdx),
+		"https://wget.la/":                                        text(freshIdx),
+	}}
+	m := newReleaseMirror(w)
+	m.index = &indexCache{key: base64.StdEncoding.EncodeToString(pub)}
+	got, err := fetch(t, m, testPlugins+"index.json")
+	if err != nil || got != freshIdx {
+		t.Fatalf("plugins/index.json = %q, %v; want fresh %q", got, err, freshIdx)
+	}
+}
+
+// When direct Pages origins (mydouyin.pages.dev, github.io) cannot be reached,
+// a stale release-index.json from jsDelivr must not stop relayed mirrors from
+// supplying a newer signed serial.
+func TestReleaseIndexPrefersNewerRelayedOverStaleJSDelivr(t *testing.T) {
+	pub, key, _ := ed25519.GenerateKey(nil)
+	const oldIdx = `{"plugins":[{"id":"old"}]}`
+	const newIdx = `{"plugins":[{"id":"old"},{"id":"xiaoyuzhou"}]}`
+	sign := func(serial int64, body string) string {
+		raw, err := ReleaseIndex{
+			Serial:  serial,
+			Mirrors: defaultGitHubProxyMirrors,
+			Files:   map[string]string{"plugins/index.json": sum(body)},
+		}.Sign(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
+	w := &web{pages: map[string]func(*http.Request) *http.Response{
+		"https://cdn.jsdelivr.net/gh/margbug01/MyDouyin@":                 text(sign(1, oldIdx)),
+		"https://cdn.jsdelivr.net/gh/margbug01/mydouyin-plugins@":         text(oldIdx),
+		"https://gh-proxy.org/https://raw.githubusercontent.com/margbug01/MyDouyin/": text(sign(2, newIdx)),
+		"https://gh-proxy.org/https://raw.githubusercontent.com/margbug01/mydouyin-plugins/": text(newIdx),
+	}}
+	m := newReleaseMirror(w)
+	m.index = &indexCache{key: base64.StdEncoding.EncodeToString(pub)}
+	got, err := fetch(t, m, testPlugins+"index.json")
+	if err != nil || got != newIdx {
+		t.Fatalf("plugins/index.json = %q, %v; want newer %q", got, err, newIdx)
+	}
+}
+
+// Invalidate expires a cached ReleaseIndex immediately so a manual market
+// refresh picks up newly signed plugin hashes without waiting 10 minutes.
+func TestIndexCacheInvalidateForcesRefetch(t *testing.T) {
+	pub, key, _ := ed25519.GenerateKey(nil)
+	const v1 = `{"plugins":[{"id":"old"}]}`
+	const v2 = `{"plugins":[{"id":"old"},{"id":"xiaoyuzhou"}]}`
+	sign := func(serial int64, body string) string {
+		raw, err := ReleaseIndex{
+			Serial:  serial,
+			Mirrors: defaultGitHubProxyMirrors,
+			Files:   map[string]string{"plugins/index.json": sum(body)},
+		}.Sign(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
+	var currentRel, currentPlugins string
+	currentRel, currentPlugins = sign(1, v1), v1
+	var mu sync.Mutex
+	w := &web{pages: map[string]func(*http.Request) *http.Response{
+		"https://margbug01.github.io/": func(req *http.Request) *http.Response {
+			mu.Lock()
+			s := currentRel
+			mu.Unlock()
+			return text(s)(req)
+		},
+		"https://wget.la/": func(req *http.Request) *http.Response {
+			mu.Lock()
+			s := currentPlugins
+			mu.Unlock()
+			return text(s)(req)
+		},
+	}}
+	cache := &indexCache{key: base64.StdEncoding.EncodeToString(pub)}
+	m := newReleaseMirror(w)
+	m.index = cache
+
+	if got, err := fetch(t, m, testPlugins+"index.json"); err != nil || got != v1 {
+		t.Fatalf("first fetch = %q, %v; want %q", got, err, v1)
+	}
+
+	mu.Lock()
+	currentRel, currentPlugins = sign(2, v2), v2
+	mu.Unlock()
+
+	cache.invalidate()
+	if got, err := fetch(t, m, testPlugins+"index.json"); err != nil || got != v2 {
+		t.Fatalf("fetch after invalidate = %q, %v; want %q", got, err, v2)
+	}
+}

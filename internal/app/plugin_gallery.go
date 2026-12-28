@@ -58,6 +58,7 @@ func pluginGalleryAllowsTextOnly(waterfall bool, detail plugin.WorkDetail) bool 
 func (g *pluginGallery) applyDetail(waterfall bool, detail plugin.WorkDetail) {
 	hasText := pluginGalleryAllowsTextOnly(waterfall, detail)
 	g.card.Title = pluginFirstNonEmpty(detail.Card.Title, g.card.Title)
+	g.card.Area = pluginFirstNonEmpty(detail.Card.Area, g.card.Area)
 	g.card.Remarks = pluginFirstNonEmpty(detail.Card.Remarks, g.card.Remarks)
 	g.card.Description = pluginFirstNonEmpty(detail.Description, detail.Card.Description, g.card.Description)
 	if len(g.card.Actors) == 0 && len(detail.Card.Actors) > 0 {
@@ -68,6 +69,12 @@ func (g *pluginGallery) applyDetail(waterfall bool, detail plugin.WorkDetail) {
 	g.card.AuthorToken = pluginFirstNonEmpty(detail.Card.AuthorToken, g.card.AuthorToken)
 	g.card.AuthorHandle = pluginFirstNonEmpty(detail.Card.AuthorHandle, g.card.AuthorHandle)
 	g.card.TimeText = pluginFirstNonEmpty(detail.Card.TimeText, g.card.TimeText)
+	if len(detail.Card.Badges) > 0 {
+		g.card.Badges = detail.Card.Badges
+	}
+	if detail.Card.LinkCard != nil {
+		g.card.LinkCard = detail.Card.LinkCard
+	}
 	if len(g.card.Media) == 0 && len(detail.Card.Media) > 0 {
 		g.card.Media = detail.Card.Media
 	}
@@ -121,7 +128,7 @@ func (a *app) pluginGalleryView(c *ui.Context, p *pluginApp, pg *pluginPage) {
 				a.pluginGalleryPicture(c, p, g, prefix)
 				a.pluginGalleryImageActions(c, p, g, prefix)
 			case g.detail == nil:
-				ui.Text(c, tl("载入中…")).TextColor(pal.muted)
+				pluginGalleryCover(c, p, g, "载入中…")
 			default:
 				a.pluginGalleryTextStage(c, p, prefix, g, winH)
 			}
@@ -151,7 +158,7 @@ func (a *app) pluginGalleryView(c *ui.Context, p *pluginApp, pg *pluginPage) {
 				return
 			}
 			if g.detail == nil {
-				ui.Text(c, tl("载入中…")).TextColor(pal.muted)
+				pluginGalleryCover(c, p, g, "载入中…")
 				return
 			}
 			a.pluginGalleryTextStage(c, p, prefix, g, winH)
@@ -163,7 +170,7 @@ func (a *app) pluginGalleryView(c *ui.Context, p *pluginApp, pg *pluginPage) {
 			info.Width(min(380, width*0.34))
 		}
 		info.Children(func() {
-			rawText(c, g.card.Title).FontSize(19).FontWeight(700).TextColor(pal.strong)
+			rawText(c, g.card.Title).FontSize(19).FontWeight(boldWeight(700)).TextColor(pal.strong)
 			if g.card.Remarks != "" {
 				rawText(c, g.card.Remarks).FontSize(13).TextColor(pal.muted)
 			}
@@ -216,6 +223,16 @@ func (a *app) openPluginPicViewer(p *pluginApp, urls []string, idx int) {
 	a.picViewer.wheelSteps = len(pics) > 1
 }
 
+// pluginGalleryCover stands in for g's first picture while it loads: the
+// cover its card already shows, or text when that has not loaded either.
+func pluginGalleryCover(c *ui.Context, p *pluginApp, g *pluginGallery, text string) {
+	if bmp, _ := p.img.loadedCopy(g.card.PosterURL); bmp != nil {
+		ui.Image(c, bmp).Absolute().Top(0).Bottom(0).Left(0).Right(0).Fit(ui.Contain).PassThrough()
+		return
+	}
+	ui.Text(c, tl(text)).TextColor(pal.muted).PassThrough()
+}
+
 func (a *app) pluginGalleryPicture(c *ui.Context, p *pluginApp, g *pluginGallery, prefix string) {
 	n := len(g.images)
 	if !c.FocusTakesText() && !p.authOpen && !a.picViewer.open {
@@ -249,9 +266,12 @@ func (a *app) pluginGalleryPicture(c *ui.Context, p *pluginApp, g *pluginGallery
 		zoomBtn := ui.ButtonBase(c.Key(prefix + "-zoom")).Absolute().Top(0).Bottom(0).Left(0).Right(0).
 			Center().Cursor(ui.CursorPointer).FocusRing(false).Label(tl("查看原图"))
 		zoomBtn.Children(func() {
-			if bmp != nil {
+			switch {
+			case bmp != nil:
 				ui.Image(c, bmp).Absolute().Top(0).Bottom(0).Left(0).Right(0).Fit(ui.Contain).PassThrough()
-			} else {
+			case g.index == 0:
+				pluginGalleryCover(c, p, g, "图片载入中…")
+			default:
 				ui.Text(c, tl("图片载入中…")).TextColor(pal.muted).PassThrough()
 			}
 		})
@@ -267,7 +287,7 @@ func (a *app) pluginGalleryPicture(c *ui.Context, p *pluginApp, g *pluginGallery
 		return
 	}
 	ui.Box(c).Absolute().Bottom(12).Right(12).Radius(14).Padding(5, 11).Background(ui.RGBA(0, 0, 0, 0.58)).PassThrough().Children(func() {
-		rawText(c, fmt.Sprintf("%d / %d", g.index+1, n)).FontSize(12).FontWeight(600).TextColor(white)
+		rawText(c, fmt.Sprintf("%d / %d", g.index+1, n)).FontSize(12).FontWeight(boldWeight(600)).TextColor(white)
 	})
 	if isInsPlugin(p) {
 		dots := min(n, 10)
@@ -331,7 +351,7 @@ func (a *app) pluginGalleryTextStage(c *ui.Context, p *pluginApp, prefix string,
 				ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
 					a.pluginAvatar(c, p, avatar, author, 34)
 					ui.Column(c).Gap(2).Shrink(1).MinWidth(0).Children(func() {
-						rawText(c, author).FontSize(14.5).FontWeight(600).TextColor(pal.strong).SingleLine()
+						rawText(c, author).FontSize(14.5).FontWeight(boldWeight(600)).TextColor(pal.strong).SingleLine()
 						if meta != "" {
 							rawText(c, meta).FontSize(12).TextColor(pal.faint).SingleLine()
 						}
@@ -347,7 +367,7 @@ func (a *app) pluginGalleryTextStage(c *ui.Context, p *pluginApp, prefix string,
 					rawText(c, desc).FontSize(18).LineHeight(1.65).TextColor(pal.strong).Selectable()
 				} else {
 					if title != "" {
-						rawText(c, title).FontSize(19).FontWeight(700).LineHeight(1.45).TextColor(pal.strong).Selectable()
+						rawText(c, title).FontSize(19).FontWeight(boldWeight(700)).LineHeight(1.45).TextColor(pal.strong).Selectable()
 					}
 					if desc != "" {
 						rawText(c, desc).FontSize(16).LineHeight(1.65).TextColor(pal.text).Selectable()

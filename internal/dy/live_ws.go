@@ -23,12 +23,11 @@ import (
 )
 
 const (
-	defaultLiveWSURL         = "wss://webcast5-ws-web-lf.douyin.com/webcast/im/push/v2/"
-	defaultLiveHBInterval    = 10 * time.Second
-	livePushDecompressLimit  = 4 << 20
-	liveWSMaxReconnectTries  = 20
-	liveGuestUniqueIDBase    = int64(7319000000000000000)
-	liveGuestUniqueIDRange   = int64(1000000000)
+	defaultLiveWSURL        = "wss://webcast5-ws-web-lf.douyin.com/webcast/im/push/v2/"
+	defaultLiveHBInterval   = 10 * time.Second
+	livePushDecompressLimit = 4 << 20
+	liveGuestUniqueIDBase   = int64(7319000000000000000)
+	liveGuestUniqueIDRange  = int64(1000000000)
 )
 
 // LiveHeartbeatFrame returns the 4-byte Protobuf PushFrame payload_type="hb"
@@ -166,6 +165,29 @@ func buildLiveWSEndpoint(baseWS, realRoomID, userUniqueID, sig string, nowMs int
 		return base + "&" + qs
 	}
 	return base + "?" + qs
+}
+
+// LiveJoin puts the signed-in account in room as Douyin's own room page does:
+// it enters with the login, then keeps a push connection under the same login,
+// whose heartbeats hold the account among the viewers until ctx ends or stop is
+// called (#1622). LivePoll reads the same messages without being in the room.
+func (c *Client) LiveJoin(ctx context.Context, room Live, sign func(ctx context.Context, realRoomID, userUniqueID, stub string) (string, error), onMessages func([]LiveMessage)) (stop func(), err error) {
+	cookie := c.cookies().cookie
+	b, err := c.liveWebGetAs(ctx, cookie, liveEnterPath,
+		liveEnterQuery(room.WebRID)+"&enter_source=&is_need_double_stream=true&enter_type=1&version_code=251700&msToken="+url.QueryEscape(randString(107, token)), room.WebRID)
+	var entered status
+	if err := decodeReply(liveEnterPath, b, err, &entered); err != nil {
+		return nil, err
+	}
+	// The page's user_unique_id is the ID Douyin keeps for the login's ttwid.
+	var viewer struct {
+		status
+		ID string `json:"id"`
+	}
+	if err := c.callJSONContext(ctx, http.MethodGet, "/aweme/v1/web/query/user/", "", "", &viewer); err != nil {
+		return nil, err
+	}
+	return c.LiveConnectWS(ctx, LiveWSConfig{RoomID: room.RoomID, UserUniqueID: viewer.ID, Cookie: cookie, Sign: sign}, onMessages)
 }
 
 // LiveConnectWS connects to Douyin's live danmaku WebSocket push service in
@@ -334,9 +356,6 @@ func (c *Client) LiveConnectWS(ctx context.Context, cfg LiveWSConfig, onMessages
 				return
 			}
 			for {
-				if retries >= liveWSMaxReconnectTries || wsCtx.Err() != nil {
-					return
-				}
 				attempt := retries
 				retries++
 				if err := sleepLiveWSBackoff(wsCtx, cfg.Backoff, attempt); err != nil {

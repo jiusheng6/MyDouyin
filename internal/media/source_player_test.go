@@ -14,6 +14,7 @@ import (
 )
 
 func TestSourceReaderFallback(t *testing.T) {
+	t.Parallel()
 	dash := func(codec string) StreamOptions {
 		return StreamOptions{DASH: &DASHSource{Video: DASHTrack{Codecs: codec}}}
 	}
@@ -97,6 +98,7 @@ func (d *sourceClip) Seek(at time.Duration) (time.Duration, error) {
 func (d *sourceClip) Close() error { close(d.closed); return nil }
 
 func TestSourcePlayerControls(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		d := &sourceClip{closed: make(chan struct{})}
 		p, err := NewSourcePlayer(d)
@@ -140,6 +142,7 @@ func TestSourcePlayerControls(t *testing.T) {
 }
 
 func TestSourcePlayerCloseDuringDecode(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		d := &sourceClip{closed: make(chan struct{}), block: make(chan struct{})}
 		p, err := NewSourcePlayer(d)
@@ -163,6 +166,44 @@ func TestSourcePlayerCloseDuringDecode(t *testing.T) {
 		case <-d.closed:
 		default:
 			t.Fatal("reader still open after Next returned")
+		}
+	})
+}
+
+// An async player's Seek returns while the reader still decodes, shows the
+// picture there paused too, and only the last of several seeks (#1441).
+func TestSourcePlayerSeeksOffTheUIThread(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		d := &sourceClip{closed: make(chan struct{}), block: make(chan struct{})}
+		p, err := NewSourcePlayer(d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer p.Close()
+		p.async = true
+		tt := ui.NewTester(func(c *ui.Context) { p.Draw(c).Fill() }, 4, 4)
+		tt.Frame() // the reader now blocks in Next
+		synctest.Wait()
+		p.Pause()
+		p.Seek(500 * time.Millisecond)
+		p.Seek(1500 * time.Millisecond)
+		tt.Frame()
+		if p.Position() != 1500*time.Millisecond || p.PictureCount() != 1 {
+			t.Fatalf("seeking: at %v, %d pictures", p.Position(), p.PictureCount())
+		}
+		close(d.block)
+		synctest.Wait()
+		tt.Advance(20 * time.Millisecond)
+		if p.Position() != 1500*time.Millisecond || p.PictureCount() != 2 {
+			t.Fatalf("sought, paused: at %v, %d pictures", p.Position(), p.PictureCount())
+		}
+		p.Play()
+		tt.Frame()
+		synctest.Wait()
+		tt.Advance(500 * time.Millisecond)
+		if p.Position() != 2*time.Second || p.PictureCount() != 3 {
+			t.Fatalf("playing on: at %v, %d pictures", p.Position(), p.PictureCount())
 		}
 	})
 }

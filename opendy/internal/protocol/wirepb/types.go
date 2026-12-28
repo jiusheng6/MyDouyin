@@ -22,6 +22,7 @@ type Aweme struct {
 	IsAd          bool
 	CollectStatus int32
 	UserDigged    int32
+	RiskNotice    string
 	Author        User
 	Video         *Video
 	Music         *Music

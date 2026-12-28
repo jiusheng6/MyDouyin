@@ -89,6 +89,7 @@ func TestIncognitoHidesTVContinueWatching(t *testing.T) {
 // 无痕模式 on the desktop (#1151): saved on, the timeline neither records a
 // play nor lists the old one; switched off in 设置, both come back.
 func TestIncognitoPausesTheDesktopTimeline(t *testing.T) {
+	t.Parallel()
 	a := settingsApp(t, `{"incognito":true}`)
 	a.openHubLog()
 	old := hub.Item{Source: hub.Bili, ID: "BV1old", Title: "旧记录"}
@@ -251,8 +252,7 @@ func TestIncognitoHongguoGroupDoesNotResumeAnotherSeason(t *testing.T) {
 	if err := h.hist.RecordProgress(second, hg.Episode{Index: 5}, 17*time.Second); err != nil {
 		t.Fatal(err)
 	}
-	stale := hgMergedFavorites(h)[0]
-	if stale.next.SeriesID != second.ID {
+	if hgMergedFavorites(h)[0].next.SeriesID != second.ID {
 		t.Fatal("missing season resume before private mode")
 	}
 	a.incognito = true
@@ -264,8 +264,8 @@ func TestIncognitoHongguoGroupDoesNotResumeAnotherSeason(t *testing.T) {
 	if len(rows) != 1 || rows[0].next.SeriesID != "" || rows[0].EpisodeIndex != 0 || !tt.HasText(first.Title) || tt.HasText("已看完") {
 		t.Fatalf("private seasons: %+v, %q", rows, tt.Texts())
 	}
-	a.hgOpenTrackCard(0, stale)
+	click(t, tt, first.Title)
 	if h.top().kind != hgPageDetail || h.top().seriesID != first.ID {
-		t.Fatal("stale card resumed another season")
+		t.Fatal("the card resumed another season")
 	}
 }

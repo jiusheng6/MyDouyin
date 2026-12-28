@@ -20,6 +20,7 @@ import (
 )
 
 func TestBiliAppRecommendDefaultTogglePersistenceAndWebFallback(t *testing.T) {
+	t.Parallel()
 	var (
 		appCalls atomic.Int32
 		webCalls atomic.Int32
@@ -107,8 +108,10 @@ func TestBiliAppRecommendDefaultTogglePersistenceAndWebFallback(t *testing.T) {
 }
 
 func TestBiliCardDislikeMuteTopicBlockUPSyncPersistenceAndManageUI(t *testing.T) {
+	t.Parallel()
 	var (
 		mu         sync.Mutex
+		appCalls   atomic.Int32
 		blockCalls []struct {
 			mid     int64
 			blocked bool
@@ -118,8 +121,8 @@ func TestBiliCardDislikeMuteTopicBlockUPSyncPersistenceAndManageUI(t *testing.T)
 	svc := &stubBiliService{
 		loggedIn: true,
 		account:  bili.Account{MID: 10001, Name: "测试用户"},
-		appRecommendFn: func(_ context.Context, idx int, _ bool) ([]bili.Video, error) {
-			if idx <= 1 {
+		appRecommendFn: func(_ context.Context, _ int, _ bool) ([]bili.Video, error) {
+			if appCalls.Add(1) == 1 {
 				return []bili.Video{
 					{
 						AID: 1, BVID: "BV1app000001", CID: 11,
@@ -190,6 +193,9 @@ func TestBiliCardDislikeMuteTopicBlockUPSyncPersistenceAndManageUI(t *testing.T)
 	waitUntil(t, a, tt, "initial cards loaded", func() bool {
 		return tt.HasText("卡片甲_将被标记不感兴趣") && tt.HasText("卡片丙_将被拉黑UP主")
 	})
+	if tt.HasText("屏蔽管理") {
+		t.Fatal("homepage feed toolbar should not show content filter management")
+	}
 
 	// 1. Hover card 1 -> click ⋯ ("更多操作") -> click "不感兴趣" without opening player.
 	c1, ok := tt.Access("卡片甲_将被标记不感兴趣")
@@ -256,6 +262,9 @@ func TestBiliCardDislikeMuteTopicBlockUPSyncPersistenceAndManageUI(t *testing.T)
 	if tt.HasText("卡片丙_将被拉黑UP主") || tt.HasText("卡片丁_同UP主第二条视频") || tt.HasText("应被隐藏的游戏视频") || tt.HasText("应被隐藏的拉黑UP视频") {
 		t.Fatalf("filtered videos leaked into refilled feed: %q", tt.Texts())
 	}
+	if tt.HasText("屏蔽管理 (2)") {
+		t.Fatal("homepage feed toolbar should not show the count badge")
+	}
 
 	// 4. Switch to 热门 -> blocked UP video is automatically filtered out there too.
 	a.biliSelectRoot(biliRootPopular)
@@ -265,15 +274,21 @@ func TestBiliCardDislikeMuteTopicBlockUPSyncPersistenceAndManageUI(t *testing.T)
 	if tt.HasText("热门中被拉黑UP视频") {
 		t.Fatalf("blocked UP leaked into 热门 feed")
 	}
+	if tt.HasText("屏蔽管理 (2)") {
+		t.Fatal("popular feed toolbar should not show the count badge")
+	}
 
-	// 5. Verify dislike-filter.json persisted on disk, and open 屏蔽管理 to unblock UP (act=6) & unmute topic.
+	// 5. Verify dislike-filter.json persisted on disk. The management entry now lives in B站设置, away from feed toolbars.
 	filterPath := a.biliFilterPath(a.bili)
 	if raw, err := os.ReadFile(filterPath); err != nil || !strings.Contains(string(raw), "吵闹UP") || !strings.Contains(string(raw), "BV1app000001") {
 		t.Fatalf("dislike-filter.json missing expected entries: err=%v raw=%s", err, string(raw))
 	}
 
+	a.openModeSettings(modeBili)
+	a.settingsQuery = "推荐与屏蔽管理"
+	tt.Frame()
 	if err := tt.Click("屏蔽管理 (2)"); err != nil {
-		t.Fatalf("open 屏蔽管理: %v", err)
+		t.Fatalf("open 屏蔽管理 from 设置: %v", err)
 	}
 	tt.Frame()
 	if !tt.HasText("推荐与屏蔽管理") || !tt.HasText("吵闹UP") || !tt.HasText("频道:单机游戏") {

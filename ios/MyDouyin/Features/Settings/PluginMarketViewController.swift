@@ -1,4 +1,5 @@
 import UIKit
+import UniformTypeIdentifiers
 
 /// 设置 → 插件市场: the core's market (GET /api/v1/plugins/market) with install, update, open and
 /// uninstall. Every installed plugin opens on its own mode page.
@@ -47,7 +48,40 @@ final class PluginMarketViewController: UIViewController {
             tableView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             tableView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
         ])
+        showInstallFromFile()
         reload()
+    }
+
+    private func showInstallFromFile() {
+        let item = UIBarButtonItem(title: "从文件安装", style: .plain, target: self, action: #selector(pickPackage))
+        item.accessibilityLabel = "从本地文件安装（.zip）"
+        navigationItem.rightBarButtonItem = item
+    }
+
+    /// `asCopy` hands over a copy in the app's own container, so no security-scoped access is to be held.
+    @objc private func pickPackage() {
+        let types = [UTType.zip, UTType(filenameExtension: "mdp")].compactMap { $0 }
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: types, asCopy: true)
+        picker.delegate = self
+        present(picker, animated: true)
+    }
+
+    func install(packageAt file: URL) {
+        let spinner = UIActivityIndicatorView(style: .medium)
+        spinner.startAnimating()
+        navigationItem.rightBarButtonItem = UIBarButtonItem(customView: spinner)
+        Task { [weak self, store] in
+            do {
+                let plugin = try await store.installPlugin(at: file)
+                ToastPresenter.show("已安装「\(plugin.label)」，可在模式切换面板打开", in: self)
+                self?.reload()
+            } catch {
+                let alert = UIAlertController(title: "安装失败", message: error.localizedDescription, preferredStyle: .alert)
+                alert.addAction(UIAlertAction(title: "知道了", style: .cancel))
+                self?.present(alert, animated: true)
+            }
+            self?.showInstallFromFile()
+        }
     }
 
     private var entries: [PluginMarketEntry] {
@@ -99,7 +133,7 @@ final class PluginMarketViewController: UIViewController {
     private func confirmUninstall(_ entry: PluginMarketEntry) {
         let alert = UIAlertController(
             title: "卸载「\(entry.label)」？",
-            message: "它的模式会从切换面板消失，可以随时从插件市场重新安装。",
+            message: "它的模式会从切换面板消失。市场里的插件可以随时重装，本地插件要重新导入。",
             preferredStyle: .alert
         )
         alert.addAction(UIAlertAction(title: "取消", style: .cancel))
@@ -138,6 +172,12 @@ final class PluginMarketViewController: UIViewController {
     }
 }
 
+extension PluginMarketViewController: UIDocumentPickerDelegate {
+    func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+        if let file = urls.first { install(packageAt: file) }
+    }
+}
+
 extension PluginMarketViewController: UITableViewDataSource, UITableViewDelegate {
     func numberOfSections(in tableView: UITableView) -> Int { 1 }
 
@@ -147,7 +187,7 @@ extension PluginMarketViewController: UITableViewDataSource, UITableViewDelegate
     }
 
     func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
-        "插件在内核里运行，安装后出现在模式切换面板对应的分组里，点「打开」直达它的页面；左滑可卸载。声明 AI 找片的插件（如懂片帝）在搜索页可选「AI 找片」。"
+        "插件在内核里运行，安装后出现在模式切换面板对应的分组里，点「打开」直达它的页面；左滑可卸载。声明 AI 找片的插件（如懂片帝）在搜索页可选「AI 找片」。\n\n右上角「从文件安装」用的是和电脑上一样的 .zip 包，只装你信任的来源；也可以在电脑上装好，再用客厅伴侣同步过来。"
     }
 
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {

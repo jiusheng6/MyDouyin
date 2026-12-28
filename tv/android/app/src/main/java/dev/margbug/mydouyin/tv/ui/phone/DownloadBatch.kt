@@ -28,6 +28,7 @@ import androidx.compose.ui.semantics.toggleableState
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
+import dev.margbug.mydouyin.tv.core.unit
 import dev.margbug.mydouyin.tv.core.DownloadItem
 import dev.margbug.mydouyin.tv.ui.AppViewModel
 import dev.margbug.mydouyin.tv.ui.theme.LocalAccent
@@ -109,7 +110,7 @@ internal fun DownloadBatchBar(vm: AppViewModel, selected: List<DownloadItem>, vi
     Column(Modifier.fillMaxWidth().background(MyDouyinColors.current.surface).padding(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            PhoneText("已选 ${selected.size} 集 · 共 ${formatBytes(selected.sumOf { it.diskBytes })}", style = PhoneTypography.cardTitleCompact)
+            PhoneText("已选 ${selected.size} ${selected.firstOrNull()?.unit ?: "集"} · 共 ${formatBytes(selected.sumOf { it.diskBytes })}", style = PhoneTypography.cardTitleCompact)
             if (visible.isNotEmpty()) {
                 val all = visible.all { it.jobId in selection.ids.orEmpty() }
                 PhoneChip(if (all) "取消全选" else "全选", all, { selection.toggle(visible) })
@@ -136,7 +137,7 @@ internal fun DownloadBatchBar(vm: AppViewModel, selected: List<DownloadItem>, vi
         }
     }
     deleting?.let { targets ->
-        PhoneConfirmSheet("删除所选下载？", "共 ${targets.size} 集，将释放 ${formatBytes(targets.sumOf { it.diskBytes })}", onConfirm = {
+        PhoneConfirmSheet("删除所选下载？", "共 ${targets.size} ${targets.first().unit}，将释放 ${formatBytes(targets.sumOf { it.diskBytes })}", onConfirm = {
             vm.downloads.perform(DownloadAction.DELETE, targets)
             selection.ids = null
         }) { deleting = null }

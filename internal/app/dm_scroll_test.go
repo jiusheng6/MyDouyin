@@ -136,6 +136,7 @@ func TestDMChatScrollOverPicture(t *testing.T) {
 }
 
 func TestDMChatScroll(t *testing.T) {
+	t.Parallel()
 	a, _ := dmTestApp(t)
 	chat := dy.Chat{ID: "chat", ShortID: 1, Peer: dy.User{Name: "Alice"}}
 	for i := range 30 {
@@ -193,6 +194,7 @@ func TestDMChatScroll(t *testing.T) {
 }
 
 func TestDMChatWheel(t *testing.T) {
+	t.Parallel()
 	a, _ := dmTestApp(t)
 	chat := dy.Chat{ID: "group", ShortID: 1, Group: true, Peer: dy.User{Name: "Group"}}
 	for i := range 30 {
@@ -253,6 +255,7 @@ func TestDMChatWheel(t *testing.T) {
 
 // A window made taller brings the end into view: what comes next shows too.
 func TestDMChatFollowsAfterResize(t *testing.T) {
+	t.Parallel()
 	a, _ := dmTestApp(t)
 	chat := dy.Chat{ID: "chat", ShortID: 1, Peer: dy.User{Name: "Alice"}}
 	for i := range 30 {

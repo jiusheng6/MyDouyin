@@ -166,7 +166,7 @@ func TestTVBoxLocalT3ToggleAndMixedSites(t *testing.T) {
 	toggle(true)
 	_, libraryErr := a.Feed(ctx, FeedQuery{Channel: "library"})
 	_, searchErr := a.Search(ctx, "电影", "")
-	_, titleErr := a.(*tvboxMode).find(ctx, "电影")
+	_, _, _, titleErr := a.(*tvboxMode).openTitle(ctx, "电影")
 	for _, err := range []error{libraryErr, searchErr, titleErr} {
 		if err == nil || asError(err).Code != "unsupported" || !strings.Contains(err.Error(), "Python") {
 			t.Fatalf("script-only subscription: %v", err)
@@ -180,7 +180,7 @@ func TestTVBoxLocalT3ToggleAndMixedSites(t *testing.T) {
 	add("/only")
 	for range 2 {
 		_, err := a.Search(ctx, "电影", "")
-		if err == nil || asError(err).Action != ActionRetry || !strings.Contains(err.Error(), "本机") {
+		if err == nil || asError(err).Action != ActionRetry || !strings.Contains(err.Error(), "本机") || !strings.Contains(err.Error(), "init：LinkageError") {
 			t.Fatalf("local failure: %v", err)
 		}
 	}
@@ -340,5 +340,62 @@ func TestTVBoxPairedDexLoaderFailureOffersLocalT3(t *testing.T) {
 	_, err = a.Feed(context.Background(), FeedQuery{Channel: "library"})
 	if e := asError(err); e == nil || e.Code != "upstream" || !strings.Contains(e.Message, "dalvik.system.DexClassLoader") {
 		t.Fatalf("unpaired: %+v", e)
+	}
+}
+
+// The device's own engine shows no dialogs, so a play that wants a netdisk
+// login says so at once and leaves the config center's login card, whose
+// dialog crashed the engine, alone (#1611).
+func TestTVBoxLocalT3LoginNeedsDesktop(t *testing.T) {
+	c := startCore(t, Config{ConfigDir: t.TempDir()})
+	conn := dialWS(t, c, "/api/v1/native/bridge")
+	ctx := context.WithValue(context.Background(), tvboxClientKey{}, true)
+	var actions atomic.Int32
+	go func() {
+		for {
+			var req bridgeRequest
+			if wsjson.Read(ctx, conn, &req) != nil {
+				return
+			}
+			result := map[string]any{"code": 0, "data": "{}"}
+			if req.Method == "/spider/call" {
+				switch req.Params.(map[string]any)["method"] {
+				case "homeContent":
+					result["data"] = `{"list":[{"vod_id":"x","vod_name":"登入自己网盘","action":"LoginShow"}]}`
+				case "detailContent":
+					result["data"] = `{"list":[{"vod_id":"7","vod_name":"三体","vod_play_from":"优汐智1","vod_play_url":"第1集$pan/7"}]}`
+				case "playerContent":
+					result["data"] = `{"parse":0,"url":"","msg":"未扫码登录无法播放"}`
+				case "action":
+					actions.Add(1)
+				}
+			}
+			if wsjson.Write(ctx, conn, map[string]any{"id": req.ID, "result": result}) != nil {
+				return
+			}
+		}
+	}()
+	sub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"spider":"./lib.jar","sites":[{"key":"seed","name":"种子","api":"csp_SeedhubGuard","type":3},{"key":"MDrive","name":"我的云盘","api":"csp_MyDriveGuard","type":3}]}`)
+	}))
+	defer sub.Close()
+	a, err := c.mode(ModeTVBox)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st := call(t, c, "PUT", "/api/v1/settings", map[string]bool{"tvboxLocalT3": true}, nil); st != 200 {
+		t.Fatal(st)
+	}
+	if st := call(t, c, "POST", "/api/v1/tvbox/sources", TVSourceInput{Kind: "sub", URL: strings.Replace(sub.URL, "127.0.0.1", "localhost.", 1)}, nil); st != 200 {
+		t.Fatal(st)
+	}
+	limited, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	_, err = a.Play(limited, nil, PlayRequest{Source: ModeTVBox, ID: "seed::7"})
+	if err == nil || !strings.Contains(err.Error(), "桌面客厅伴侣") || !strings.Contains(err.Error(), "切换其他源") {
+		t.Errorf("play: %v", err)
+	}
+	if n := actions.Load(); n != 0 {
+		t.Errorf("%d login dialogs opened on the device", n)
 	}
 }

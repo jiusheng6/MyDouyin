@@ -24,6 +24,17 @@ struct CorePluginMarketResponse: Codable, Sendable, Hashable {
     @Lenient var plugins: [CorePluginMarketItem] = []
 }
 
+/// POST /api/v1/plugins: the plugin a package held.
+struct CoreInstalledPlugin: Codable, Sendable, Hashable {
+    var id: String
+    @Lenient var label: String = ""
+    @Lenient var version: String = ""
+}
+
+struct CorePluginInstallResult: Codable, Sendable, Hashable {
+    var plugin: CoreInstalledPlugin
+}
+
 struct CoreAISearchRequest: Codable, Sendable, Hashable {
     var prompt: String
 }
@@ -184,6 +195,13 @@ extension AppStore {
     func installPlugin(id: String) async throws {
         try await client().installMarketPlugin(id: id)
         await reloadPlugins()
+    }
+
+    /// Installs the plugin package at `file` (#1215), then reloads the modes it adds.
+    func installPlugin(at file: URL) async throws -> CoreInstalledPlugin {
+        let plugin = try await client().installPlugin(at: file)
+        await reloadPlugins()
+        return plugin
     }
 
     /// Removes the plugin; if its mode page is showing, `refreshModeStatuses` moves the app off it.

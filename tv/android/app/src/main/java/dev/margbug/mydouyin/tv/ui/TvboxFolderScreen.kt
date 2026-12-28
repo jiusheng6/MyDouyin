@@ -38,7 +38,7 @@ import dev.margbug.mydouyin.tv.ui.theme.Glyph
 import dev.margbug.mydouyin.tv.ui.theme.TvColors
 import dev.margbug.mydouyin.tv.ui.theme.TvDims
 
-/** What a MyTV [folder] holds, films and further folders, on a TV, phone and tablet alike (#1411). */
+/** What a [folder] of MyTV or a plugin holds, films and further folders, on a TV, phone and tablet alike (#1411). */
 @Composable
 internal fun TvboxFolderScreen(vm: AppViewModel, ui: CreatorUi, folder: MediaCard, blocked: Boolean) {
     val key = vm.feedKey(ui.source, ui.channel)

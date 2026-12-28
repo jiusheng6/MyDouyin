@@ -2,17 +2,14 @@ package app
 
 import (
 	"context"
-	"crypto/sha1"
 	"crypto/tls"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"net"
 	"net/http"
-	"os"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -39,7 +36,8 @@ const (
 	tvSearchMaxSites       = 24
 	tvHubSearchSites       = 8
 	tvProbeTimeout         = 12 * time.Second
-	tvRemotePrefix         = "remote:" // SiteKey of a search hit or history entry from a RemoteLibrary
+	tvSpiderProbeTimeout   = 3 * time.Minute // T3: a cold JAR, then 100 sites at up to 5 s, 6 at a time
+	tvRemotePrefix         = "remote:"       // SiteKey of a search hit or history entry from a RemoteLibrary
 )
 
 // tvSiteTimeout returns the request timeout for site; type-3 spiders need more
@@ -620,7 +618,7 @@ func (a *app) tvEscape() bool {
 	case t.siteMenuOpen:
 		t.siteMenuOpen = false
 		return true
-	case a.theater || a.fullScreen():
+	case a.enlarged():
 		a.setFullScreen(false)
 		return true
 	case len(t.stack) > 0:
@@ -939,7 +937,7 @@ func (a *app) tvAddSubscriptionOrTextWithUA(name, rawInput, userAgent string) {
 			err = tvbox.ErrEmptySubscription
 		}
 		if err == nil {
-			file, err = tvWriteInlineConfig(dir, raw, cfg)
+			file, err = tvbox.SaveInlineConfig(dir, raw, cfg)
 		}
 		a.post(func() {
 			if a.tv != t {
@@ -957,38 +955,6 @@ func (a *app) tvAddSubscriptionOrTextWithUA(name, rawInput, userAgent string) {
 			a.tvAddSubscriptionWithUA(tvFirst(name, defName), file, userAgent)
 		})
 	}()
-}
-
-// tvWriteInlineConfig saves pasted config text under a content-addressed name
-// so pasting the same text again finds the same subscription. Pasted M3U/TXT
-// playlists and full TVBox JSON objects are stored verbatim to avoid losing
-// channel groups, logos, headers, or parse rules; site lists become TVBox JSON.
-func tvWriteInlineConfig(dir, raw string, cfg *tvbox.LoadedConfig) (string, error) {
-	sum := sha1.Sum([]byte(raw))
-	stem := "inline-" + hex.EncodeToString(sum[:6])
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return "", err
-	}
-	if len(cfg.Sites) == 0 && len(cfg.Lives) > 0 {
-		file := filepath.Join(dir, stem+".m3u")
-		return file, os.WriteFile(file, []byte(raw), 0o644)
-	}
-	if strings.HasPrefix(raw, "{") {
-		file := filepath.Join(dir, stem+".json")
-		return file, os.WriteFile(file, []byte(raw), 0o644)
-	}
-	doc := struct {
-		Sites  []tvbox.Site       `json:"sites"`
-		Lives  []tvbox.LiveSource `json:"lives,omitempty"`
-		Parses []tvbox.ParseRule  `json:"parses,omitempty"`
-		Flags  []string           `json:"flags,omitempty"`
-	}{cfg.Sites, cfg.Lives, cfg.Parses, cfg.Flags}
-	data, err := json.MarshalIndent(doc, "", "  ")
-	if err != nil {
-		return "", err
-	}
-	file := filepath.Join(dir, stem+".json")
-	return file, os.WriteFile(file, data, 0o644)
 }
 
 func (a *app) tvRemoveSubscription(id string) {
@@ -1935,8 +1901,12 @@ func (a *app) tvProbeSites() {
 	t.probeGen++
 	gen := t.probeGen
 	t.probes, t.probing = map[string]tvbox.SiteProbe{}, true
+	timeout := tvProbeTimeout
+	if slices.ContainsFunc(sites, func(s tvbox.Site) bool { return s.Type == tvbox.SiteSpider }) {
+		timeout = tvSpiderProbeTimeout
+	}
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), tvProbeTimeout)
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		cine.ProbeSites(ctx, sites, func(p tvbox.SiteProbe) {
 			a.post(func() {
 				if a.tv == t && t.probeGen == gen {
@@ -1950,12 +1920,30 @@ func (a *app) tvProbeSites() {
 				t.probing = false
 				for _, s := range sites {
 					if _, ok := t.probes[s.Key]; !ok {
-						t.probes[s.Key] = tvbox.SiteProbe{SiteKey: s.Key, SiteName: s.Name, Err: "timeout"}
+						t.probes[s.Key] = tvbox.SiteProbe{SiteKey: s.Key, SiteName: s.Name, Failure: tvbox.ProbeNotRun}
 					}
 				}
 			}
 		})
 	}()
+}
+
+// probeVerdict is the one reason more than half of the sites failed for in a
+// finished 一键测速, and how many did; 0 without one.
+func (t *tvApp) probeVerdict() (n int, why string) {
+	if t.probing {
+		return 0, ""
+	}
+	sites := t.sites()
+	count := map[string]int{}
+	for _, s := range sites {
+		if p := t.probes[s.Key]; !p.OK && p.Failure == tvbox.ProbeError && p.Err != "" {
+			if count[p.Err]++; count[p.Err] > len(sites)/2 {
+				why = p.Err
+			}
+		}
+	}
+	return count[why], why
 }
 
 // fastestProbe is the index among hits of the fastest reachable probed site,

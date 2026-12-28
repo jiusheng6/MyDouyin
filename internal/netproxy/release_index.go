@@ -29,12 +29,13 @@ const ReleaseIndexName = "release-index.json"
 const ReleasePublicKey = "B7L0fiMl3NgA3GUVbRP8BQpLcQ2dQRgQYgwPjEd2164="
 
 const (
-	releaseIndexKind     = "mydouyin-release-index" // the key signs other documents too
-	releaseIndexMaxBytes = 64 << 10
-	releaseIndexTTL      = 10 * time.Minute
-	releaseIndexRetry    = time.Minute            // after none could be read
-	releaseIndexBudget   = 4 * time.Second        // for all its sources together
-	releaseIndexGrace    = 500 * time.Millisecond // for a newer one, once there is one
+	releaseIndexKind       = "mydouyin-release-index" // the key signs other documents too
+	releaseIndexMaxBytes   = 64 << 10
+	releaseIndexTTL        = 10 * time.Minute
+	releaseIndexRetry      = time.Minute            // after none could be read
+	releaseIndexBudget     = 5 * time.Second        // for all its sources together
+	releaseIndexOwnStagger = 600 * time.Millisecond // before CDN and relayed mirrors join
+	releaseIndexGrace      = 500 * time.Millisecond // for a newer one, once there is one
 )
 
 // ReleaseIndex tells the installed apps where the release files are and what
@@ -184,6 +185,22 @@ type indexCache struct {
 // makes it good for all.
 var sharedIndex = indexCache{key: ReleasePublicKey}
 
+// InvalidateReleaseIndex clears the freshness deadline on sharedIndex so the
+// next mirror lookup fetches the newest signed index immediately while keeping
+// any previously verified index as an offline fallback.
+func InvalidateReleaseIndex() {
+	sharedIndex.invalidate()
+}
+
+func (c *indexCache) invalidate() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.until = time.Time{}
+	c.mu.Unlock()
+}
+
 // fresh reports whether releaseIndex answers without asking for one.
 func (c *indexCache) fresh(now time.Time) bool {
 	if c == nil {
@@ -229,51 +246,122 @@ func (m *releaseMirror) releaseIndex(ctx context.Context) *ReleaseIndex {
 }
 
 func (m *releaseMirror) fetchIndex(ctx context.Context) (ReleaseIndex, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
 	own, relayed := siteFileURLs(ReleaseIndexName)
-	read := func(ctx context.Context, url string) (ReleaseIndex, error) {
-		raw, err := m.readIndex(ctx, url)
-		if err != nil {
-			return ReleaseIndex{}, err
+	// Direct site origins (Cloudflare Pages, GitHub Pages) update within
+	// seconds; jsDelivr and GitHub reverse proxies can lag behind, so ask
+	// direct origins first and let CDN/relayed mirrors join after a short
+	// stagger, always picking the highest verified Serial within grace.
+	var primary, secondary []string
+	for _, u := range own {
+		if strings.HasPrefix(u, "https://cdn.jsdelivr.net/") {
+			secondary = append(secondary, u)
+		} else {
+			primary = append(primary, u)
 		}
-		return OpenReleaseIndex(raw, m.index.key)
+	}
+	secondary = append(secondary, relayed...)
+
+	type res struct {
+		x       ReleaseIndex
+		primary bool
+		err     error
+	}
+	results := make(chan res, len(primary)+len(secondary))
+	launch := func(urls []string, isPrimary bool) int {
+		for _, u := range urls {
+			go func() {
+				raw, err := m.readIndex(ctx, u)
+				if err != nil {
+					results <- res{primary: isPrimary, err: err}
+					return
+				}
+				x, err := OpenReleaseIndex(raw, m.index.key)
+				results <- res{x: x, primary: isPrimary, err: err}
+			}()
+		}
+		return len(urls)
 	}
 
-	// jsDelivr may be hours behind, so ours are all asked for the newest one.
-	ownCtx, cancel := context.WithTimeout(ctx, releaseIndexBudget/2)
-	defer cancel()
-	found := make(chan ReleaseIndex, len(own))
-	failed := make(chan struct{}, len(own))
-	for _, u := range own {
-		go func() {
-			if x, err := read(ownCtx, u); err == nil {
-				found <- x
-			} else {
-				failed <- struct{}{}
-			}
-		}()
+	pending := launch(primary, true)
+	primaryPending := pending
+	secondaryStarted := len(secondary) == 0
+	startSecondary := func() {
+		if secondaryStarted {
+			return
+		}
+		secondaryStarted = true
+		pending += launch(secondary, false)
 	}
-	var newest ReleaseIndex
-	var grace <-chan time.Time
-	for range own {
+
+	var (
+		newest    ReleaseIndex
+		lastErr   error
+		grace     <-chan time.Time
+		stagger   <-chan time.Time
+		staggerTm *time.Timer
+		graceTm   *time.Timer
+	)
+	if !secondaryStarted {
+		staggerTm = time.NewTimer(releaseIndexOwnStagger)
+		stagger = staggerTm.C
+		defer staggerTm.Stop()
+	}
+	defer func() {
+		if graceTm != nil {
+			graceTm.Stop()
+		}
+	}()
+
+	for pending > 0 || !secondaryStarted {
 		select {
-		case x := <-found:
-			if x.Serial > newest.Serial {
-				newest = x
+		case r := <-results:
+			pending--
+			if r.primary {
+				primaryPending--
 			}
-			if grace == nil {
-				grace = time.After(releaseIndexGrace)
+			if r.err != nil {
+				lastErr = r.err
+			} else if r.x.Serial > newest.Serial {
+				newest = r.x
 			}
-		case <-failed:
+			if r.err == nil && grace == nil {
+				graceTm = time.NewTimer(releaseIndexGrace)
+				grace = graceTm.C
+			}
+			if primaryPending == 0 {
+				if newest.Serial > 0 && !secondaryStarted {
+					return newest, nil
+				}
+				if !secondaryStarted {
+					if staggerTm != nil {
+						staggerTm.Stop()
+						stagger = nil
+					}
+					startSecondary()
+				}
+			}
+		case <-stagger:
+			stagger = nil
+			startSecondary()
 		case <-grace:
 			return newest, nil
+		case <-ctx.Done():
+			if newest.Serial > 0 {
+				return newest, nil
+			}
+			return ReleaseIndex{}, ctx.Err()
 		}
 	}
 	if newest.Serial > 0 {
 		return newest, nil
 	}
-	return Race(ctx, len(relayed), 700*time.Millisecond, func(ctx context.Context, i int) (ReleaseIndex, error) {
-		return read(ctx, relayed[i])
-	})
+	if lastErr != nil {
+		return ReleaseIndex{}, lastErr
+	}
+	return ReleaseIndex{}, errors.New("release index: no sources")
 }
 
 func (m *releaseMirror) readIndex(ctx context.Context, url string) ([]byte, error) {

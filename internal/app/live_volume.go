@@ -61,7 +61,7 @@ func (a *app) liveVolumeIndicator(c *ui.Context, cell *liveCell, paneKey string,
 				p.Fill(ui.Rect{X: r.X + 100*unit - 1, Y: r.Y - 2, W: 2, H: r.H + 4}, white.Alpha(.88), 1)
 			})
 		}
-		ui.Text(c, tl(value)).Width(39).TextAlign(onOff(compact, ui.Center, ui.End)).SingleLine().FontSize(13).FontWeight(600).FontFeatures("tnum").
+		ui.Text(c, tl(value)).Width(39).TextAlign(onOff(compact, ui.Center, ui.End)).SingleLine().FontSize(13).FontWeight(boldWeight(600)).FontFeatures("tnum").
 			TextColor(onOff(pct > 100, liveBoostColor, white))
 	})
 }
@@ -105,7 +105,7 @@ func (a *app) liveCellVolumeControl(c *ui.Context, l *liveApp, cell *liveCell, p
 		pct = a.liveVolumePercent(cell)
 		value := fmt.Sprintf("%.0f%%", pct)
 		head.Children(func() {
-			ui.Text(c, tl(value)).SingleLine().FontSize(14).FontWeight(600).FontFeatures("tnum").TextColor(onOff(pct > 100, liveBoostColor, white))
+			ui.Text(c, tl(value)).SingleLine().FontSize(14).FontWeight(boldWeight(600)).FontFeatures("tnum").TextColor(onOff(pct > 100, liveBoostColor, white))
 		})
 		sl.Value(value).Draw(func(p *ui.Painter, r ui.Rect) {
 			top, bottom := r.Y+knob/2, r.Y+r.H-knob/2

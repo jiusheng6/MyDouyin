@@ -55,6 +55,8 @@ type Client struct {
 	// listings saw it, so playback can ask for a PUGC video under 1001.
 	contentTypes map[string]int
 	nextEpisode  map[string]string
+	// sameIP keeps what Seasons read of each series' 系列剧 row (#1626).
+	sameIP map[string][]string
 
 	// Waiting prefetches can consume the preceding request's batch or cancel.
 	playbackGate chan struct{}
@@ -407,6 +409,10 @@ func (t *rawHTTPTransport) Do(ctx context.Context, req *sdk.Request) (*sdk.Respo
 			return nil, fmt.Errorf("%w: credential header refused", sdk.ErrAuthenticationRequired)
 		}
 	}
+	req, err := applyShortFilterPicks(ctx, req)
+	if err != nil {
+		return nil, err
+	}
 	method := req.Method
 	if method == "" {
 		method = http.MethodGet
@@ -487,6 +493,12 @@ const (
 )
 
 func (c *Client) Search(ctx context.Context, query, cursor string, filter SearchFilter) (Page[Series], error) {
+	page, _, err := c.searchRaw(ctx, query, cursor, filter)
+	return page, err
+}
+
+// searchRaw is Search with the answer it read.
+func (c *Client) searchRaw(ctx context.Context, query, cursor string, filter SearchFilter) (Page[Series], []byte, error) {
 	opts := sdk.SearchOptions{Cursor: cursor}
 	if filter != SearchAll {
 		opts.Filters = []string{string(filter)}
@@ -494,14 +506,18 @@ func (c *Client) Search(ctx context.Context, query, cursor string, filter Search
 	ctx, rc := withRawCapture(ctx, searchTabPath)
 	page, err := c.sdkClient().Search(ctx, query, opts)
 	if err != nil {
-		return Page[Series]{}, err
+		return Page[Series]{}, nil, err
 	}
 	out := mapSummaryPage(page)
+	producers := searchCopyrights(rc.bytes())
+	for i := range out.Items {
+		out.Items[i].Producer = producers[out.Items[i].ID]
+	}
 	out.Items = withSearchAlbums(out.Items, searchAlbums(rc.bytes()))
 	for _, s := range out.Items {
 		c.noteContentType(s.ID, s.ContentType)
 	}
-	return out, nil
+	return out, rc.bytes(), nil
 }
 
 func (c *Client) Suggest(ctx context.Context, prefix string) ([]string, error) {
@@ -554,11 +570,18 @@ func (c *Client) ShortFilterPanel(ctx context.Context, genre string) ([]FilterRo
 }
 
 func (c *Client) ShortFilter(ctx context.Context, genre string, selected map[string]string, cursor string) (Page[Series], error) {
-	selections := buildShortFilterSelections(genre, selected)
-	page, err := c.sdkClient().ShortFilter(ctx, sdk.ShortFilterQuery{
-		Selections: selections,
-		Cursor:     cursor,
-	})
+	// The SDK refuses a row it does not know, and 红果 adds rows (#1504): it
+	// gets the genre, which picks the scene, and the transport the rest.
+	picks := buildShortFilterSelections(genre, selected)
+	var query sdk.ShortFilterQuery
+	if g := picks["genre"]; len(g) > 0 {
+		query.Selections = map[string][]string{"genre": g}
+	}
+	query.Cursor = cursor
+	page, err := c.sdkClient().ShortFilter(withShortFilterPicks(ctx, picks), query)
+	if errors.Is(err, sdk.ErrContentUnavailable) {
+		return Page[Series]{}, nil // nothing matches
+	}
 	if err != nil {
 		return Page[Series]{}, err
 	}
@@ -744,10 +767,12 @@ func episodesElsewhere(ctx context.Context, sc *sdk.Client, seriesID string, lim
 }
 
 func (c *Client) Seasons(ctx context.Context, seriesID string) ([]Season, error) {
+	ctx, rc := withRawCapture(ctx, planPath)
 	album, err := c.sdkClient().Seasons(ctx, seriesID)
 	if err != nil {
 		return nil, err
 	}
+	c.noteSameIP(seriesID, sameIPIDs(rc.bytes()))
 	if album == nil {
 		return nil, nil
 	}
@@ -812,6 +837,7 @@ func (c *Client) Person(ctx context.Context, userID string) (Person, error) {
 		Name:      p.Name,
 		AvatarURL: p.AvatarURL,
 		Intro:     intro,
+		Followers: p.Followers,
 	}, nil
 }
 

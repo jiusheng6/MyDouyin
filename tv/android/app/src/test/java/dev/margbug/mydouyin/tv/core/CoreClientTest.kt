@@ -279,6 +279,16 @@ class CoreClientTest {
     }
 
     @Test
+    fun hongguoUpdateCheckPostsToTheCoreAndParsesCounts() = runBlocking {
+        server.enqueue(json("""{"checked":4,"updated":2}"""))
+        assertEquals(HongguoUpdatesResult(4, 2), client.checkHongguoUpdates())
+        val req = server.takeRequest()
+        assertEquals("POST", req.method)
+        assertEquals("/api/v1/hongguo/check-updates", req.path)
+        assertEquals("Bearer t0k3n", req.getHeader("Authorization"))
+    }
+
+    @Test
     fun companionSyncReportsCountsAndCookieTextImports() = runBlocking {
         server.enqueue(json("""{"files":3,"history":42}"""))
         assertEquals(CompanionSyncResult(3, 42), client.companionSync())

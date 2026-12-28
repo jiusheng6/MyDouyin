@@ -19,8 +19,6 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
-
-	"douyin/internal/hub"
 )
 
 // Pairing is what the TV keeps of a pairing.
@@ -488,11 +486,18 @@ func (c *Client) Export(ctx context.Context, parts ...string) (Export, error) {
 	return out, err
 }
 
+// Import sends files for the companion to merge into its own.
+func (c *Client) Import(ctx context.Context, files []File) (ImportResult, error) {
+	var out ImportResult
+	err := c.call(ctx, http.MethodPost, importPath, Export{Files: files}, &out)
+	return out, err
+}
+
 // SyncHistory sends the TV's timeline and returns the desktop's merged one.
-func (c *Client) SyncHistory(ctx context.Context, items []hub.Item) ([]hub.Item, error) {
+func (c *Client) SyncHistory(ctx context.Context, in HistorySync) (HistorySync, error) {
 	var out HistorySync
-	err := c.call(ctx, http.MethodPost, "/companion/v1/history/sync", HistorySync{Items: items}, &out)
-	return out.Items, err
+	err := c.call(ctx, http.MethodPost, "/companion/v1/history/sync", in, &out)
+	return out, err
 }
 
 // YTPrepare has the desktop sign a YouTube stream.

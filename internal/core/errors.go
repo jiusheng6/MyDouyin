@@ -34,10 +34,16 @@ type Error struct {
 // The app shows PageURL, fetches ProbeURL from it with the page's cookies
 // until the answer is no longer held back (the platform's scripts bring up
 // the captcha meanwhile), then calls POST /api/v1/auth/{mode}/verified and
-// retries what failed.
+// retries what failed. ProbeHeaders, if any, go with the fetch from a page
+// that has no signing keys of its own (#1520).
 type VerifyChallenge struct {
-	PageURL  string `json:"pageUrl"`
-	ProbeURL string `json:"probeUrl"`
+	PageURL      string            `json:"pageUrl"`
+	ProbeURL     string            `json:"probeUrl"`
+	ProbeHeaders map[string]string `json:"probeHeaders,omitempty"`
+	// Unsigned: PageURL would show no captcha, as the login came from another
+	// device without its signing keys. The app has the user sign in on this
+	// device instead, then retries (#1704).
+	Unsigned bool `json:"unsigned,omitempty"`
 }
 
 func (e *Error) Error() string { return e.Message }

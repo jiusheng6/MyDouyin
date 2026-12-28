@@ -99,6 +99,6 @@ func (a *app) livePandaFollowingEmpty(c *ui.Context, l *liveApp) {
 			}
 			return
 		}
-		ui.Text(c, tl("本页暂无官网关注")).FontSize(13).FontWeight(600).TextColor(pal.muted)
+		ui.Text(c, tl("本页暂无官网关注")).FontSize(13).FontWeight(boldWeight(600)).TextColor(pal.muted)
 	})
 }

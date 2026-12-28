@@ -4,6 +4,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -14,7 +15,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -96,6 +96,8 @@ var fqPaperThemes = []fqChoice{
 	{"follow", "跟随"},
 	{"paper", "素纸"},
 	{"sepia", "羊皮"},
+	{"bright", "雪白"},
+	{"news", "新闻纸"},
 	{"green", "护眼"},
 	{"night", "夜间"},
 }
@@ -143,7 +145,7 @@ func clampFQPageWidth(v int) int {
 
 func normalizeFQPaperTheme(s string) string {
 	switch strings.ToLower(strings.TrimSpace(s)) {
-	case "paper", "sepia", "green", "night", "follow":
+	case "paper", "sepia", "bright", "news", "green", "night", "follow":
 		return strings.ToLower(strings.TrimSpace(s))
 	default:
 		return fqDefaultPaperTheme
@@ -213,8 +215,12 @@ func (a *app) fqLineHeightFloat() float32 {
 }
 func (a *app) fqPageWidthValue() int     { return clampFQPageWidth(a.fqPageWidth) }
 func (a *app) fqPaperThemeValue() string { return normalizeFQPaperTheme(a.fqPaperTheme) }
-func (a *app) fqPageModeValue() string   { return normalizeFQPageMode(a.fqPageMode) }
-func (a *app) fqIsPagedMode() bool       { return isFQPagedMode(a.fqPageModeValue()) }
+
+// fqBookPaperOn tells whether the text lies on 书页质感's paper. The little
+// window of 画中画 has no room for a desk.
+func (a *app) fqBookPaperOn() bool     { return a.fqBookPaper && !a.fqReaderPip() }
+func (a *app) fqPageModeValue() string { return normalizeFQPageMode(a.fqPageMode) }
+func (a *app) fqIsPagedMode() bool     { return isFQPagedMode(a.fqPageModeValue()) }
 
 // fqCommentScales are the 评论字号 steps, in percent of the comment lists'
 // own sizes (#946).
@@ -557,6 +563,9 @@ type fqDetailState struct {
 	collapsed    map[int]bool
 	reverse      bool
 	abstractOpen bool
+	section      int    // which fqTOCSectionSize chapters tocRows holds
+	sectionMoved bool   // the section strip has yet to scroll to section
+	sectionFor   string // the last-read chapter the detail page last moved section to
 	tocRows      []fqTOCRow
 	tocList      ui.ListState
 	loading      bool
@@ -677,13 +686,46 @@ func (d *fqDetailState) applyVolumes(vols []fq.Volume, chapters []fq.ChapterMeta
 	d.rebuildTOCRows()
 }
 
-// rebuildTOCRows projects d.volumes into a flat slice of volume headers and
-// expanded chapter rows so ui.List virtualizes 1,500+ chapter books in O(1).
-func (d *fqDetailState) rebuildTOCRows() {
-	if len(d.volumes) == 0 {
-		d.tocRows = nil
-		return
+// fqTOCSectionSize is how many chapters the directory shows at a time.
+const fqTOCSectionSize = 100
+
+func (d *fqDetailState) sectionCount() int {
+	return (len(d.chapters) + fqTOCSectionSize - 1) / fqTOCSectionSize
+}
+
+func (d *fqDetailState) sectionLabel(section int) string {
+	start := section * fqTOCSectionSize
+	return fmt.Sprintf("%d-%d", start+1, min(len(d.chapters), start+fqTOCSectionSize))
+}
+
+func (d *fqDetailState) setSection(section int) {
+	d.section = section
+	d.sectionMoved = true
+	d.rebuildTOCRows()
+}
+
+// nextSection is the section read after this one in the order shown.
+func (d *fqDetailState) nextSection() (int, bool) {
+	next := d.section + onOff(d.reverse, -1, 1)
+	return next, next >= 0 && next < d.sectionCount()
+}
+
+// showSectionOf moves to the section holding a chapter, if the book has it.
+func (d *fqDetailState) showSectionOf(itemID string) bool {
+	i := slices.IndexFunc(d.chapters, func(ch fq.ChapterMeta) bool { return ch.ItemID == itemID })
+	if i < 0 {
+		return false
 	}
+	d.setSection(i / fqTOCSectionSize)
+	return true
+}
+
+// rebuildTOCRows projects the section's part of d.volumes into a flat slice of
+// volume headers and expanded chapter rows for ui.List.
+func (d *fqDetailState) rebuildTOCRows() {
+	d.section = max(0, min(d.section, d.sectionCount()-1))
+	lo := d.section * fqTOCSectionSize
+	hi := min(len(d.chapters), lo+fqTOCSectionSize)
 	// Precompute starting flat index of each volume.
 	starts := make([]int, len(d.volumes))
 	total := 0
@@ -691,57 +733,36 @@ func (d *fqDetailState) rebuildTOCRows() {
 		starts[i] = total
 		total += len(v.Chapters)
 	}
-	rows := make([]fqTOCRow, 0, len(d.volumes)+total)
-	if !d.reverse {
-		for vi, v := range d.volumes {
-			expanded := !d.collapsed[vi]
-			rows = append(rows, fqTOCRow{
-				isVolume:    true,
-				volIdx:      vi,
-				volName:     v.Name,
-				volCount:    len(v.Chapters),
-				volExpanded: expanded,
-			})
-			if !expanded {
-				continue
-			}
-			base := starts[vi]
-			for ci, ch := range v.Chapters {
-				rows = append(rows, fqTOCRow{
-					volIdx:    vi,
-					chapter:   ch,
-					order:     fqChapterOrder(ch.Order, ch.RealOrder, base+ci+1),
-					flatIndex: base + ci,
-				})
-			}
+	d.tocRows = nil
+	for n := range d.volumes {
+		vi := onOff(d.reverse, len(d.volumes)-1-n, n)
+		v, base := d.volumes[vi], starts[vi]
+		from, to := max(lo, base), min(hi, base+len(v.Chapters))
+		if from >= to {
+			continue
 		}
-	} else {
-		for vi := len(d.volumes) - 1; vi >= 0; vi-- {
-			v := d.volumes[vi]
-			expanded := !d.collapsed[vi]
-			rows = append(rows, fqTOCRow{
-				isVolume:    true,
-				volIdx:      vi,
-				volName:     v.Name,
-				volCount:    len(v.Chapters),
-				volExpanded: expanded,
+		expanded := !d.collapsed[vi]
+		d.tocRows = append(d.tocRows, fqTOCRow{
+			isVolume:    true,
+			volIdx:      vi,
+			volName:     v.Name,
+			volCount:    len(v.Chapters),
+			volExpanded: expanded,
+		})
+		if !expanded {
+			continue
+		}
+		for k := range to - from {
+			at := onOff(d.reverse, to-1-k, from+k)
+			ch := v.Chapters[at-base]
+			d.tocRows = append(d.tocRows, fqTOCRow{
+				volIdx:    vi,
+				chapter:   ch,
+				order:     fqChapterOrder(ch.Order, ch.RealOrder, at+1),
+				flatIndex: at,
 			})
-			if !expanded {
-				continue
-			}
-			base := starts[vi]
-			for ci := len(v.Chapters) - 1; ci >= 0; ci-- {
-				ch := v.Chapters[ci]
-				rows = append(rows, fqTOCRow{
-					volIdx:    vi,
-					chapter:   ch,
-					order:     fqChapterOrder(ch.Order, ch.RealOrder, base+ci+1),
-					flatIndex: base + ci,
-				})
-			}
 		}
 	}
-	d.tocRows = rows
 }
 
 func (d *fqDetailState) toggleVolume(volIdx int) {
@@ -785,6 +806,8 @@ type fqSearchState struct {
 	sourceFilter  string // "" = all enabled sources, "fanqie" = built-in only, else custom source ID
 	list          *fqBookList
 	perSourceErrs []string
+	more          []string           // the sources with a page after the last one read
+	stop          context.CancelFunc // ends the requests of the page last asked for
 }
 
 // fqRankState holds leaderboards from Ranks and optional openhongguo RankGroups/RankRows.
@@ -925,7 +948,11 @@ func (f *fqApp) initImages(a *app) {
 		f.imgHTTP = client
 	}
 	ua := fqFirstNonEmpty(f.cfg.UserAgent, "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+	svc := f.svc
 	im := newImages(func(rawURL string) ([]byte, error) {
+		if data, ok, err := svc.LocalCover(rawURL); ok {
+			return data, err
+		}
 		u, err := url.Parse(strings.TrimSpace(rawURL))
 		if err != nil || u.Host == "" || u.User != nil {
 			return nil, fq.ErrInvalidURL
@@ -1031,8 +1058,8 @@ func (f *fqApp) sourceLabel(sourceID string) string {
 	if srcID == fq.BuiltinSourceID {
 		return "番茄"
 	}
-	if srcID == fq.LocalTXTSourceID {
-		return "TXT"
+	if srcID == fq.LocalSourceID {
+		return "本地"
 	}
 	if f != nil {
 		for _, s := range f.sources {
@@ -1862,6 +1889,9 @@ func (a *app) fqSetSearchSource(st *fqSearchState, sourceID string) {
 	a.fqLoadSearch(st, true)
 }
 
+// fqLoadSearch reads a page of st's search, the first one on reset. Under 全部
+// each source's books show as it answers: a slow or failing site holds none of
+// the others' back (#1524).
 func (a *app) fqLoadSearch(st *fqSearchState, reset bool) {
 	f := a.ensureFQ()
 	if st == nil {
@@ -1874,9 +1904,12 @@ func (a *app) fqLoadSearch(st *fqSearchState, reset bool) {
 	}
 	if reset {
 		l.reset()
-		st.perSourceErrs = nil
+		st.perSourceErrs, st.more = nil, nil
 	} else if l.loading || !l.hasMore {
 		return
+	}
+	if st.stop != nil {
+		st.stop() // an earlier search's requests use up what a site may be asked
 	}
 	l.loading, l.err = true, ""
 	gen := l.gen
@@ -1894,90 +1927,53 @@ func (a *app) fqLoadSearch(st *fqSearchState, reset bool) {
 	} else {
 		targets = append(targets, struct{ id, name string }{filter, f.sourceLabel(filter)})
 	}
+	if page > 1 {
+		targets = slices.DeleteFunc(targets, func(t struct{ id, name string }) bool { return !slices.Contains(st.more, t.id) })
+	}
+	if len(targets) == 0 { // the sources with more were turned off since
+		l.loading, l.hasMore = false, false
+		return
+	}
 
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), fqRequestTimeout)
-		defer cancel()
-		if len(targets) == 1 {
-			res, err := svc.SearchSource(ctx, targets[0].id, q, page)
+	ctx, stop := context.WithTimeout(context.Background(), fqRequestTimeout)
+	st.stop = stop
+	left, anyOK := len(targets), false
+	before := slices.Clip(st.perSourceErrs)
+	var errs, more []string
+	for _, tgt := range targets {
+		go func() {
+			res, err := svc.SearchSource(ctx, tgt.id, q, page)
 			a.post(func() {
 				if a.fq != f || l.gen != gen {
 					return
 				}
-				l.loading = false
+				left--
 				if err != nil {
-					l.err = err.Error()
+					errs = append(errs, onOff(filter == "", tgt.name+": ", "")+err.Error())
+				} else {
+					for i := range res.Items {
+						res.Items[i].SourceID = cmp.Or(res.Items[i].SourceID, tgt.id)
+					}
+					l.appendUnique(res.Items)
+					anyOK, l.loaded = true, true
+					if res.HasMore && len(res.Items) > 0 {
+						more = append(more, tgt.id)
+					}
+				}
+				st.perSourceErrs = append(before, errs...)
+				if left > 0 {
 					return
 				}
-				for i := range res.Items {
-					if res.Items[i].SourceID == "" {
-						res.Items[i].SourceID = targets[0].id
-					}
+				stop()
+				l.loading = false
+				if !anyOK {
+					st.perSourceErrs, l.err = before, strings.Join(errs, "；")
+					return
 				}
-				added := l.appendUnique(res.Items)
-				l.loaded = true
-				l.page = page
-				l.hasMore = res.HasMore && (added > 0 || len(res.Items) > 0)
+				l.page, l.hasMore, st.more = page, len(more) > 0, more
 			})
-			return
-		}
-
-		type part struct {
-			name string
-			res  *fq.SearchResult
-			err  error
-		}
-		parts := make([]part, len(targets))
-		var wg sync.WaitGroup
-		for i, tgt := range targets {
-			wg.Add(1)
-			go func(idx int, id, name string) {
-				defer wg.Done()
-				res, err := svc.SearchSource(ctx, id, q, page)
-				if res != nil {
-					for j := range res.Items {
-						if res.Items[j].SourceID == "" {
-							res.Items[j].SourceID = id
-						}
-					}
-				}
-				parts[idx] = part{name: name, res: res, err: err}
-			}(i, tgt.id, tgt.name)
-		}
-		wg.Wait()
-
-		a.post(func() {
-			if a.fq != f || l.gen != gen {
-				return
-			}
-			l.loading = false
-			var merged []fq.BookSummary
-			var errs []string
-			anyOK, anyMore := false, false
-			for _, pt := range parts {
-				if pt.err != nil {
-					errs = append(errs, pt.name+": "+pt.err.Error())
-					continue
-				}
-				anyOK = true
-				if pt.res != nil {
-					merged = append(merged, pt.res.Items...)
-					if pt.res.HasMore {
-						anyMore = true
-					}
-				}
-			}
-			if !anyOK && len(errs) > 0 {
-				l.err = strings.Join(errs, "；")
-				return
-			}
-			st.perSourceErrs = errs
-			added := l.appendUnique(merged)
-			l.loaded = true
-			l.page = page
-			l.hasMore = anyMore && (added > 0 || len(merged) > 0)
-		})
-	}()
+		}()
+	}
 }
 
 // --- Book detail & directory (详情与分卷目录) ---
@@ -2075,7 +2071,7 @@ func (a *app) fqLoadDetail(d *fqDetailState, refreshDir bool) {
 	d.dirLoading = true
 	d.dirErr = ""
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), fqRequestTimeout)
+		ctx, cancel := context.WithTimeout(context.Background(), fqDirectoryTimeout(srcID))
 		defer cancel()
 		dir, err := svc.Directory(ctx, srcID, bookID, refreshDir)
 		a.post(func() {
@@ -2221,7 +2217,8 @@ func (a *app) fqRecordReadProgressOnOpen(sourceID, bookID, itemID, chapterTitle 
 	f := a.fq
 	// A paused store keeps this position in memory for the current reading
 	// session. Before the hub is ready, never pass private progress to disk.
-	if (a.incognito && !a.hub.Paused()) || f == nil || f.svc == nil || bookID == "" || itemID == "" {
+	src := fqHubSource(sourceID)
+	if (a.incognitoFor(src) && !a.hub.Pause().For(src)) || f == nil || f.svc == nil || bookID == "" || itemID == "" {
 		return
 	}
 	srcID := fqNormSource(sourceID)

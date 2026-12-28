@@ -9,7 +9,9 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -20,9 +22,11 @@ const maxHistoryEntries = 1000
 // HistoryStore is a thread-safe JSON watch-history store persisted on disk or
 // kept in memory when path == "".
 type HistoryStore struct {
-	mu      sync.Mutex
-	path    string
-	entries []HistoryEntry
+	mu                  sync.Mutex
+	path                string
+	entries             []HistoryEntry
+	index               map[string]int
+	completed, episodes int
 }
 
 func NewHistoryStore(path string) (*HistoryStore, error) {
@@ -41,17 +45,44 @@ func NewHistoryStore(path string) (*HistoryStore, error) {
 	if strings.TrimSpace(string(raw)) == "" {
 		return s, nil
 	}
-	var list []HistoryEntry
-	if err := json.Unmarshal(raw, &list); err != nil {
+	if err := s.takeLocked(raw); err != nil {
 		return nil, err
 	}
+	return s, nil
+}
+
+func (s *HistoryStore) takeLocked(raw []byte) error {
+	var list []HistoryEntry
+	if err := json.Unmarshal(raw, &list); err != nil {
+		return err
+	}
+	s.entries = nil
 	for _, e := range list {
 		if strings.TrimSpace(e.VariantID) != "" {
+			e.fillCounts()
 			s.entries = append(s.entries, e)
 		}
 	}
-	sortAndCapHistory(&s.entries)
-	return s, nil
+	s.reindex()
+	return nil
+}
+
+// Rewrite has edit change the history as its file has it. Nil from edit
+// leaves it alone.
+func (s *HistoryStore) Rewrite(edit func([]byte) []byte) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	raw, err := json.Marshal(s.entries)
+	if err != nil {
+		return err
+	}
+	if raw = edit(raw); raw == nil {
+		return nil
+	}
+	if err := s.takeLocked(raw); err != nil {
+		return err
+	}
+	return s.flushLocked()
 }
 
 func (s *HistoryStore) List() []HistoryEntry {
@@ -91,10 +122,8 @@ func (s *HistoryStore) Get(variantID string) (HistoryEntry, bool) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, e := range s.entries {
-		if e.VariantID == variantID {
-			return e, true
-		}
+	if i, ok := s.index[variantID]; ok {
+		return s.entries[i], true
 	}
 	return HistoryEntry{}, false
 }
@@ -114,19 +143,23 @@ func (s *HistoryStore) Put(e HistoryEntry) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	replaced := false
-	for i := range s.entries {
-		if s.entries[i].VariantID == e.VariantID {
-			e.Watched = mergeWatched(s.entries[i].Watched, e.Watched)
-			s.entries[i] = e
-			replaced = true
-			break
+	e.fillCounts()
+	if i, ok := s.index[e.VariantID]; ok {
+		prev := s.entries[i]
+		e.Watched = mergeWatched(prev.Watched, e.Watched)
+		if e.Counts.Total == 0 && prev.Counts.Total >= e.Counts.Current {
+			e.Counts.Total = prev.Counts.Total
 		}
-	}
-	if !replaced {
+		if e.Counts.Current == 0 {
+			e.Counts.Current = prev.Counts.Current
+		}
+		e.FinishedEpisodes = max(e.FinishedEpisodes, prev.FinishedEpisodes)
+		e.Rewatching = prev.Finished() && e.Finished() && (e.Rewatching || prev.Rewatching || e.playedAgain(prev))
+		s.entries[i] = e
+	} else {
 		s.entries = append(s.entries, e)
 	}
-	sortAndCapHistory(&s.entries)
+	s.reindex()
 	_ = s.flushLocked()
 }
 
@@ -141,6 +174,20 @@ func (s *HistoryStore) Restore(entries []HistoryEntry) error {
 		s.Put(e)
 	}
 	return s.Flush()
+}
+
+// MergeHistoryFile restores raw, a history file from another device, into the
+// one at path, which no open plugin may be using.
+func MergeHistoryFile(path string, raw []byte) error {
+	var entries []HistoryEntry
+	if err := json.Unmarshal(raw, &entries); err != nil {
+		return err
+	}
+	s, err := NewHistoryStore(path)
+	if err != nil {
+		return err
+	}
+	return s.Restore(entries)
 }
 
 // mergeWatched is the episodes in either, as a new map when both have some:
@@ -178,6 +225,7 @@ func (s *HistoryStore) Remove(variantID string) {
 		return
 	}
 	s.entries = s.entries[:n]
+	s.reindex()
 	_ = s.flushLocked()
 }
 
@@ -199,6 +247,97 @@ func (s *HistoryStore) flushLocked() error {
 		return err
 	}
 	return writeFileAtomic0600(s.path, raw)
+}
+
+// The home grid reads history for each poster, including cards below the fold.
+func (s *HistoryStore) reindex() {
+	sortAndCapHistory(&s.entries)
+	if s.index == nil {
+		s.index = make(map[string]int)
+	}
+	clear(s.index)
+	s.completed, s.episodes = 0, 0
+	for i := range s.entries {
+		e := &s.entries[i]
+		if _, ok := s.index[e.VariantID]; ok {
+			continue
+		}
+		s.index[e.VariantID] = i
+		if e.watchedAll() {
+			e.FinishedEpisodes = e.Counts.Total
+		}
+		if e.Finished() {
+			s.completed++
+			s.episodes += e.Counts.Total
+		}
+	}
+}
+
+// playedAgain reports whether e, following prev in a finished work, is
+// another episode or the same one from before its end.
+func (e *HistoryEntry) playedAgain(prev HistoryEntry) bool {
+	if e.EpisodeNum != prev.EpisodeNum || e.EpisodeNum == 0 && e.EpisodeID != prev.EpisodeID {
+		return true
+	}
+	return PlayedThrough(prev.PositionSec, prev.DurationSec) && !PlayedThrough(e.PositionSec, e.DurationSec)
+}
+
+func (e *HistoryEntry) watchedAll() bool {
+	if !e.Counts.Complete() || len(e.Watched) != e.Counts.Total {
+		return false
+	}
+	for id, watched := range e.Watched {
+		if id == "" || !watched {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *HistoryStore) WatchedSummary() (int, int) {
+	if s == nil {
+		return 0, 0
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.completed, s.episodes
+}
+
+type EpisodeCounts struct {
+	Current int `json:"current,omitempty"`
+	Total   int `json:"total,omitempty"`
+}
+
+func (c EpisodeCounts) Complete() bool { return c.Total > 0 && c.Current == c.Total }
+
+// Older records only kept the caption. A release count alone never proves a finale.
+var episodeCaption = regexp.MustCompile(`(更新至|全集|全|共)\s*[：:]?\s*([0-9]{1,6})\s*集`)
+
+func (e *HistoryEntry) fillCounts() {
+	if e.ContentKind == "movie" {
+		e.Counts = EpisodeCounts{1, 1}
+		return
+	}
+	for _, m := range episodeCaption.FindAllStringSubmatch(e.Remarks, -1) {
+		n, _ := strconv.Atoi(m[2])
+		switch m[1] {
+		case "更新至":
+			if e.Counts.Current == 0 {
+				e.Counts.Current = n
+			}
+		case "共":
+			if e.Counts.Total == 0 {
+				e.Counts.Total = n
+			}
+		default:
+			if e.Counts.Total == 0 {
+				e.Counts.Total = n
+			}
+			if e.Counts.Current == 0 {
+				e.Counts.Current = n
+			}
+		}
+	}
 }
 
 func sortAndCapHistory(entries *[]HistoryEntry) {

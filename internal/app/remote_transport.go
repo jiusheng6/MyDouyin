@@ -23,7 +23,7 @@ func (a *app) configureNativeRemote() {
 	if a.win == nil {
 		return
 	}
-	n := &a.remote.native
+	n := &a.hostApp().remote.native
 	origin := a.remote.options.origin()
 	clients := make(map[remoteTarget]*nativeRemoteClient)
 	n.mu.RLock()
@@ -63,7 +63,7 @@ func (a *app) configureNativeRemote() {
 }
 
 func (a *app) nativeTransport(t remoteTarget) *nativeRemoteClient {
-	n := &a.remote.native
+	n := &a.hostApp().remote.native
 	n.mu.RLock()
 	defer n.mu.RUnlock()
 	return n.clients[t]
@@ -76,7 +76,7 @@ func (a *app) remotePandaTransport() pandalive.RemoteTransport {
 	return nil
 }
 func (a *app) closeNativeRemote() {
-	n := &a.remote.native
+	n := &a.hostApp().remote.native
 	n.mu.Lock()
 	old := n.clients
 	n.clients = nil

@@ -106,6 +106,7 @@ import dev.margbug.mydouyin.tv.ui.designsystem.rememberPhoneHaptics
 import dev.margbug.mydouyin.tv.ui.gridEmptyState
 import dev.margbug.mydouyin.tv.ui.modeSearchButtonLabel
 import dev.margbug.mydouyin.tv.ui.modeSupportsSearch
+import dev.margbug.mydouyin.tv.ui.rememberLocalBookPicker
 import dev.margbug.mydouyin.tv.ui.reservationOnly
 import dev.margbug.mydouyin.tv.ui.theme.LocalAccent
 import dev.margbug.mydouyin.tv.ui.valueOrNull
@@ -144,7 +145,9 @@ internal fun phoneBrowseSections(
     hongguoList: Boolean,
 ): List<PhoneBrowseSection> {
     val result = mutableListOf<PhoneBrowseSection>()
-    var items = page.items.filterNot { it.isUserCard }
+    // 抖音 我的 → 关注的人 (#1658) and 红果 追剧 → 出品方 list those followed; elsewhere an account is no work.
+    val accounts = tab.kind == ChannelKind.MINE && page.items.isNotEmpty() && page.items.all { it.isUserCard }
+    var items = if (accounts) page.items else page.items.filterNot { it.isUserCard }
     val primary = channels.firstOrNull { !it.isImmersiveSwipe(mode) }?.id == tab.id
 
     fun hero(limit: Int) {
@@ -199,11 +202,12 @@ internal fun phoneBrowseSections(
         Mode.HONGGUO -> {
             hero(4)
             resume()
-            if (tab.id != "track") top10(if (tab.id == "rank") "Top 10 飙升热榜" else "Top 10 热播榜")
+            // 分类 is in the order picked in its filters, not by plays (#1582).
+            if (tab.id != "track" && tab.id != "category") top10(if (tab.id == "rank") "Top 10 飙升热榜" else "Top 10 热播榜")
             shelves()
             val title = when (tab.id) {
                 "rank" -> "完整榜单"
-                "track" -> "我的追剧单"
+                "track" -> if (accounts) "关注的出品方" else "我的追剧单"
                 else -> "全部剧场"
             }
             grid(title, if (hongguoList) PhoneCardStyle.HONGGUO_ROW else PhoneCardStyle.DRAMA_POSTER)
@@ -307,7 +311,7 @@ internal fun PhoneBrowseScreen(
             // The phone shell already wraps 发现 in pull-to-refresh; the tablet sidebar shell does not.
             if (tablet) {
                 PhonePullToRefreshBox(
-                    refreshing = tab != null && vm.feeds[vm.feedKey(vm.mode, tab.id)]?.load is Load.Loading,
+                    refreshing = vm.browseListRefreshing(),
                     onRefresh = vm::refreshCurrentBrowseList,
                     modifier = Modifier.fillMaxSize(),
                 ) { body() }
@@ -394,8 +398,9 @@ private fun EditorialFeed(vm: AppViewModel, tab: ChannelTab) {
     val page = load.value.let { it.copy(items = vm.shownCards(key, it.items)) }
     if (firstPageCount == 0) firstPageCount = page.items.size
     val mode = vm.mode
-    val sections = remember(page, firstPageCount, vm.hongguoList, mode, tab) {
-        phoneBrowseSections(mode, tab, vm.channels.valueOrNull.orEmpty(), page, firstPageCount, vm.hongguoList)
+    val channels = vm.channelsInCoreOrder
+    val sections = remember(page, firstPageCount, vm.hongguoList, mode, tab, channels) {
+        phoneBrowseSections(mode, tab, channels, page, firstPageCount, vm.hongguoList)
     }
     val gridItems = sections.filterIsInstance<PhoneBrowseSection.Grid>().flatMap { it.items }
     val playlist = page.items
@@ -615,13 +620,19 @@ private fun PhoneTvboxLive(vm: AppViewModel) {
     }
     if (groups.isEmpty()) return StatusMessage("还没有直播源：在「片库 › 影视源」添加 M3U / TXT 直播源")
     var selected by rememberSaveable { mutableIntStateOf(0) }
+    var pickerOpen by rememberSaveable { mutableStateOf(false) }
     val gi = selected.coerceIn(0, groups.lastIndex)
     val tokens = MyDouyinColors.current
     Column(Modifier.fillMaxSize()) {
-        LazyRow(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            itemsIndexed(groups, key = { i, g -> "${g.name}:$i" }) { i, g ->
-                PhoneChip("${g.name} · ${g.channels.size}", i == gi, onClick = { selected = i })
-            }
+        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
+            PhoneChip(
+                label = "直播源 · ${groups[gi].name} (${groups[gi].channels.size})",
+                selected = false,
+                onClick = { pickerOpen = true },
+                modifier = Modifier.fillMaxWidth(),
+                leadingIcon = PhoneIcons.Sliders,
+                trailingIcon = PhoneIcons.ChevronDown,
+            )
         }
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = phoneListBottomPadding())) {
             itemsIndexed(groups[gi].channels, key = { i, ch -> "${ch.id}:$i" }) { ci, ch ->
@@ -635,6 +646,33 @@ private fun PhoneTvboxLive(vm: AppViewModel) {
                     PhoneIcon(PhoneIcons.Play, null, Modifier.size(14.dp), tint = tokens.textTertiary)
                 }
                 PhoneHairlineDivider(Modifier.padding(start = 48.dp))
+            }
+        }
+    }
+    if (pickerOpen) {
+        PhoneRootSheet {
+            PhoneBottomSheet(onDismiss = { pickerOpen = false }) {
+                val sheet = this
+                Column(
+                    Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 18.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    PhoneText("选择直播源", style = PhoneTypography.sheetTitle)
+                    LazyColumn(
+                        Modifier.fillMaxWidth().weight(1f, fill = false),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        itemsIndexed(groups, key = { i, g -> "${g.name}:$i" }) { i, group ->
+                            PhoneChip(
+                                label = "${group.name} · ${group.channels.size} 个频道",
+                                selected = i == gi,
+                                onClick = { sheet.dismiss { selected = i; pickerOpen = false } },
+                                modifier = Modifier.fillMaxWidth(),
+                                leadingIcon = PhoneIcons.ListIcon,
+                            )
+                        }
+                    }
+                }
             }
         }
     }
@@ -685,6 +723,20 @@ internal fun TabletChannelStrip(vm: AppViewModel) {
             }
         }
         DouyinRecommendViewToggle(vm)
+        if (vm.mode == Mode.FANQIE && vm.channelId == "shelf") {
+            PhoneSecondaryButton(
+                label = if (vm.importingBooks) "导入中…" else "导入本地书",
+                onClick = rememberLocalBookPicker(vm),
+                height = 34.dp,
+            )
+            Spacer(Modifier.width(6.dp))
+        }
+        if (vm.mode == Mode.FANQIE && vm.channelId != "shelf") {
+            var open by remember { mutableStateOf(false) }
+            vm.client?.takeIf { open }?.let { core -> PhoneRootSheet { FanqieSourcesSheet(core) { open = false } } }
+            PhoneSecondaryButton(label = "书源管理", onClick = { open = true }, leadingIcon = PhoneIcons.Sliders, height = 34.dp)
+            Spacer(Modifier.width(6.dp))
+        }
         if (vm.supportsComicSources(vm.mode)) {
             PhoneSecondaryButton(
                 label = "漫源管理",
@@ -776,12 +828,12 @@ internal enum class PhoneCardAction(val icon: ImageVector, val destructive: Bool
 
 internal fun phoneCardActionsFor(
     card: MediaCard, canDislike: Boolean, fromHistory: Boolean, youtubeRecommended: Boolean = false, youtubeHistory: Boolean = false,
-    canBlockAuthor: Boolean = false, fanqieRecent: Boolean = false,
+    canBlockAuthor: Boolean = false, fanqieRecent: Boolean = false, videoNote: Boolean = false, siteCollects: Boolean = true,
 ): List<PhoneCardAction> = buildList {
     val reservation = card.reservationOnly()
     if (!card.isUserCard && !card.isDynamicPostCard && !reservation) add(PhoneCardAction.PLAY)
-    if (cardSupportsDetailMenu(card) && !reservation) add(PhoneCardAction.DETAIL)
-    if (!card.isUserCard && (!card.isDynamicPostCard || card.isPhotoNote) && !card.isLive && !reservation) add(PhoneCardAction.COLLECT)
+    if (cardSupportsDetailMenu(card) && !reservation && !videoNote) add(PhoneCardAction.DETAIL)
+    if (siteCollects && !card.isUserCard && (!card.isDynamicPostCard || card.isPhotoNote) && !card.isLive && !reservation) add(PhoneCardAction.COLLECT)
     if (!card.isUserCard && !reservation) add(PhoneCardAction.BOOKMARK)
     if (cardSupportsCreatorMenu(card)) add(PhoneCardAction.CREATOR)
     if (card.cover.isNotBlank()) add(PhoneCardAction.COVER)
@@ -829,11 +881,13 @@ internal fun PhoneCardActionSheet(vm: AppViewModel, target: CardMenuTarget, onDi
     val tokens = MyDouyinColors.current
     val collected = vm.isCardCollected(card)
     val actions = phoneCardActionsFor(
-        card, vm.canShowDouyinDislike(target.feedKey), fromHistory = vm.page == Page.HISTORY && target.feedKey == null,
+        card, vm.canShowDouyinDislike(target.feedKey), fromHistory = vm.page == Page.HISTORY && target.feedKey == null || vm.isHongguoRecent(target.feedKey),
         youtubeRecommended = vm.page != Page.HISTORY && vm.canHideYouTube(card, target.feedKey),
         youtubeHistory = card.source == Mode.YOUTUBE && vm.isYouTubeHistory(target.list),
         fanqieRecent = card.source == Mode.FANQIE && target.feedKey == vm.feedKey(Mode.FANQIE, "recent"),
         canBlockAuthor = vm.canBlockDouyinAuthor(card.source, card.authorId, target.feedKey),
+        videoNote = vm.opensAsVideoNote(card),
+        siteCollects = vm.siteCollects(card.source),
     )
     val blockAuthor = stringResource(R.string.dy_block_author) + if (card.author.isNotBlank()) " · ${card.author}" else ""
     val haptics = rememberPhoneHaptics()

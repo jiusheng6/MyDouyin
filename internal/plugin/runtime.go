@@ -87,6 +87,7 @@ type scriptInstance struct {
 	loads        sync.Map     // cache key -> chan struct{}
 
 	legacyHostConfig bool
+	testMaxTimeout   time.Duration
 
 	poolMu    sync.Mutex
 	idle      []*runtimeWorker
@@ -152,6 +153,8 @@ func (s *scriptInstance) Reconfigure(cfg RuntimeConfig) error {
 	s.reconfigureKV(cfg.ProfileDir)
 	return nil
 }
+
+func (s *scriptInstance) networkChanged() { s.net.networkChanged() }
 
 func (s *scriptInstance) scrubSecrets(text string) string {
 	if s == nil {
@@ -505,6 +508,17 @@ func (s *scriptInstance) newWorker() (*runtimeWorker, error) {
 		w.close()
 		return nil, err
 	}
+	if capMs := s.testMaxTimeout.Milliseconds(); capMs > 0 {
+		patch, err := moejs.CompileScript("plugin_test_timeout_cap", fmt.Sprintf(`(() => { if (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function") { const orig = AbortSignal.timeout.bind(AbortSignal); AbortSignal.timeout = (ms) => orig(Math.min(Number(ms) || 0, %d)); } })()`, capMs))
+		if err != nil {
+			w.close()
+			return nil, err
+		}
+		if _, err := rt.RunScript(patch); err != nil {
+			w.close()
+			return nil, err
+		}
+	}
 	rethrow, err := rt.RunScript(rethrowScript)
 	if err != nil {
 		w.close()
@@ -553,6 +567,9 @@ func (s *scriptInstance) hostGlobals(w *runtimeWorker) map[string]any {
 				"proxyUrl": proxyURL,
 				"direct":   direct,
 			}
+			if ua := s.manifest.Network.UserAgent; ua != "" {
+				cfg["userAgent"] = ua
+			}
 			if !s.legacyHostConfig {
 				cfg["hevcAudioProbe"] = true
 				cfg["cctvH5E"] = media.H5EAvailable()
@@ -587,6 +604,13 @@ func (s *scriptInstance) hostGlobals(w *runtimeWorker) map[string]any {
 			}
 			sum := md5.Sum([]byte(msg))
 			return moejs.String(hex.EncodeToString(sum[:])), nil
+		}),
+		"toSimplifiedChinese": moejs.NativeFunc(func(r *moejs.Realm, _ moejs.Value, args []moejs.Value) (moejs.Value, error) {
+			text, err := jsArgToString(r, args, 0)
+			if err != nil {
+				return moejs.Undefined(), err
+			}
+			return moejs.String(toSimplifiedChinese(text)), nil
 		}),
 		"randomHex": moejs.NativeFunc(func(r *moejs.Realm, _ moejs.Value, args []moejs.Value) (moejs.Value, error) {
 			n := int32(16)
@@ -645,6 +669,9 @@ func (s *scriptInstance) hostGlobals(w *runtimeWorker) map[string]any {
 				d = 0
 			} else if d > 5*time.Second {
 				d = 5 * time.Second
+			}
+			if s.testMaxTimeout > 0 && d > s.testMaxTimeout {
+				d = s.testMaxTimeout
 			}
 			t := time.NewTimer(d)
 			defer t.Stop()
@@ -1405,6 +1432,7 @@ func (s *scriptInstance) Comments(ctx context.Context, workID, cursor, rootComme
 		return []moejs.Value{
 			moejs.String(workID), moejs.String(cursor),
 			moejs.String(rootCommentID), moejs.String(replyCursor),
+			moejs.Bool(ctx.Value(avatarsLaterKey{}) != nil),
 		}, nil
 	}, &out)
 	if err != nil {
@@ -1443,6 +1471,11 @@ func (s *scriptInstance) UserProfile(ctx context.Context, userID string) (UserPr
 		return UserProfile{}, err
 	}
 	return cloneUserProfile(out), nil
+}
+
+// HasTranslate reports whether the compiled plugin exports a translate hook.
+func (s *scriptInstance) HasTranslate() bool {
+	return s != nil && s.compiled != nil && s.compiled.hooks.translate.ok
 }
 
 // Translate implements Translator when the plugin exports a translate hook.

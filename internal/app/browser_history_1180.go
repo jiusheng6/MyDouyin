@@ -166,9 +166,9 @@ func (a *app) classicGoForward() bool {
 		if entry.shortPage == nil {
 			return false
 		}
+		a.cover(entry.shortPage)
 		a.pages = append(a.pages, entry.shortPage)
-		a.sheet = nil
-		a.paused = entry.shortPage.paused
+		a.uncover()
 		a.fill()
 		a.redraw()
 		return true

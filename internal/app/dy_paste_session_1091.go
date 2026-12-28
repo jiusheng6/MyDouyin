@@ -24,9 +24,31 @@ var (
 		if a == nil || a.win == nil || !mygo.WebViewAvailable() {
 			return nil
 		}
-		return writeWebCookies(douyinSession(session), cs)
+		return replaceDouyinWebLogin(douyinSession(session), cs)
 	}
 )
+
+// replaceDouyinWebLogin puts cs, a login from elsewhere, in the page of s in
+// place of the one it holds. That one goes first: WebKit keeps an HttpOnly
+// cookie over one without the mark, and a pasted login has none. A login left
+// in the page comes back over the new one in cookies.json at the next read
+// through the page (dy.Client.SyncCookies), or, being over, has the next
+// launch sign the new one out (#1590).
+func replaceDouyinWebLogin(s *mygo.Session, cs []mygo.Cookie) error {
+	held, err := readDouyinWebCookies(s)
+	if err != nil {
+		return err
+	}
+	for _, ck := range held {
+		if !douyinWriteCookie(ck.Name) {
+			continue
+		}
+		if err := deleteOverseasCookie(s.Cookies, ck); err != nil {
+			return err
+		}
+	}
+	return writeWebCookies(s, cs)
+}
 
 type dyPasteSessionState struct {
 	open, inLogin, newAccount, busy bool
@@ -343,7 +365,7 @@ func (a *app) dyPasteForm(c *ui.Context, st *dyPasteSessionState, inLogin bool) 
 	}
 	ui.Column(c.Key("dy-paste-form")).FillWidth().Gap(12).Children(func() {
 		ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
-			ui.Text(c, tl("Cookie 登录抖音")).FontSize(16).FontWeight(700).TextColor(pal.strong).Grow(1)
+			ui.Text(c, tl("Cookie 登录抖音")).FontSize(16).FontWeight(boldWeight(700)).TextColor(pal.strong).Grow(1)
 			if iconButton(c.Key("dy-paste-close"), iconClose, 15, pal.muted, "关闭").Clicked() {
 				closeForm()
 			}

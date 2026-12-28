@@ -332,6 +332,45 @@ func astHasEnvIsolation(root ast.Node) bool {
 	return found
 }
 
+// TestWorkflowsRunOnlyOnRequest keeps commits, pull requests, issues and
+// schedules from starting GitHub Actions, including workflows a later upstream
+// merge brings in. The one automatic start is the push of a release tag.
+func TestWorkflowsRunOnlyOnRequest(t *testing.T) {
+	files, err := filepath.Glob(filepath.Join(".github", "workflows", "*.y*ml"))
+	if err != nil || len(files) == 0 {
+		t.Fatalf("no workflows found: %v", err)
+	}
+	block := regexp.MustCompile(`(?m)^on:\n((?:[ \t#].*\n|\n)+)`)
+	event := regexp.MustCompile(`(?m)^  ([a-z_]+):`)
+	const tagPush = "  push:\n    tags: ['v[0-9]+.[0-9]+.[0-9]+']\n  workflow_dispatch:\n"
+	for _, file := range files {
+		raw, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		on := block.FindStringSubmatch(strings.ReplaceAll(string(raw), "\r\n", "\n"))
+		if on == nil {
+			t.Errorf("%s: write the triggers as an `on:` block", file)
+			continue
+		}
+		var events []string
+		for _, m := range event.FindAllStringSubmatch(on[1], -1) {
+			events = append(events, m[1])
+		}
+		if !slices.Contains(events, "workflow_dispatch") {
+			t.Errorf("%s: cannot be run by hand", file)
+		}
+		for _, name := range events {
+			switch {
+			case name == "workflow_dispatch", name == "workflow_call":
+			case name == "push" && filepath.Base(file) == "release-desktop.yml" && strings.HasPrefix(on[1], tagPush):
+			default:
+				t.Errorf("%s: %q starts it without a confirmed release", file, name)
+			}
+		}
+	}
+}
+
 // TestPRTemplateMatchesCI ensures every required section and checklist item
 // enforced by .github/workflows/pr-check.yml exists in .github/pull_request_template.md.
 func TestPRTemplateMatchesCI(t *testing.T) {
@@ -580,17 +619,17 @@ async function execCase(tc) {
       },
     },
   };
+  const issue = {
+    number: tc.number || 700,
+    title: tc.title,
+    body: tc.body,
+    author_association: tc.assoc || "NONE",
+    labels: (tc.labels || []).map(name => ({ name })),
+  };
+  github.rest.issues.get = async ({ issue_number }) => ({ data: issue_number === issue.number ? issue : null });
   const context = {
     repo: { owner: "margbug01", repo: "MyDouyin" },
-    payload: {
-      issue: {
-        number: tc.number || 700,
-        title: tc.title,
-        body: tc.body,
-        author_association: tc.assoc || "NONE",
-        labels: (tc.labels || []).map(name => ({ name })),
-      },
-    },
+    payload: { inputs: { issue: String(issue.number) } },
   };
   await runScript(github, context);
   return { added, removed, createdComments, updatedComments };

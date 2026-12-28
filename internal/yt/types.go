@@ -126,6 +126,7 @@ type Format struct {
 	AudioIsAutoDubbed bool
 	IsHDR             bool
 	IsDRC             bool
+	IsVoiceBoost      bool // its voices made louder, as xtags vb=1 says
 	IsVideo           bool
 	IsAudio           bool
 	URL               string
@@ -468,13 +469,14 @@ func isCompatibleVideo(f Format, allowAV1 bool) bool {
 	return false
 }
 
-// isCompatibleAudio checks whether f is MP4 AAC audio (mp4a).
+// isCompatibleAudio checks whether f is MP4 AAC audio (mp4a), of two channels
+// at most: SABR answers 5.1 AAC (256, 258) with sabr.no_audio_selected.
 func isCompatibleAudio(f Format) bool {
 	if !f.IsAudio || f.Itag <= 0 {
 		return false
 	}
 	low := strings.ToLower(f.Codecs + " " + f.MimeType)
-	return strings.Contains(low, "mp4a")
+	return strings.Contains(low, "mp4a") && f.AudioChannels <= 2
 }
 
 // AvailableHeights returns sorted descending playable video heights.
@@ -543,6 +545,49 @@ func AvailableAudioTracks(formats []Format) []AudioTrack {
 		) < 0
 	})
 	return out
+}
+
+// PickSubtitleTrack is the caption track to show, translated when it is not
+// Chinese: a human Chinese one, a human English one, then the captions of the
+// language spoken, human before auto-generated, then any human one. An
+// auto-dubbed video lists auto-generated captions for every dub, in no useful
+// order (#1669). It is -1 without tracks.
+func PickSubtitleTrack(tracks []SubtitleTrack, formats []Format) int {
+	if len(tracks) == 0 {
+		return -1
+	}
+	spoken := spokenLang(tracks, formats)
+	for _, want := range []func(SubtitleTrack) bool{
+		func(t SubtitleTrack) bool { return !t.Auto && baseLang(t.Lang) == "zh" },
+		func(t SubtitleTrack) bool { return !t.Auto && baseLang(t.Lang) == "en" },
+		func(t SubtitleTrack) bool { return !t.Auto && baseLang(t.Lang) == spoken },
+		func(t SubtitleTrack) bool { return t.Auto && baseLang(t.Lang) == spoken },
+		func(t SubtitleTrack) bool { return !t.Auto },
+	} {
+		if i := slices.IndexFunc(tracks, want); i >= 0 {
+			return i
+		}
+	}
+	return 0
+}
+
+// spokenLang is the language of the original audio, whose track IDs read
+// "en-US.4". A video with one audio track names none, and its auto-generated
+// captions are in the language spoken.
+func spokenLang(tracks []SubtitleTrack, formats []Format) string {
+	if audio := AvailableAudioTracks(formats); len(audio) > 0 {
+		return baseLang(fallbackAudioTrackName(audio[0].ID))
+	}
+	if i := slices.IndexFunc(tracks, func(t SubtitleTrack) bool { return t.Auto }); i >= 0 {
+		return baseLang(tracks[i].Lang)
+	}
+	return ""
+}
+
+// baseLang is "en" for "en-US".
+func baseLang(lang string) string {
+	base, _, _ := strings.Cut(strings.ToLower(strings.TrimSpace(lang)), "-")
+	return base
 }
 
 func fallbackAudioTrackName(id string) string {
@@ -654,9 +699,10 @@ func PickFormatsWithAudio(formats []Format, wantHeight int, wantAudioTrackID str
 			); cmp != 0 {
 				return cmp < 0
 			}
-			// Prefer non-DRC standard stereo track with highest bitrate (itag 140/141).
-			if auds[i].IsDRC != auds[j].IsDRC {
-				return !auds[i].IsDRC
+			// Prefer the sound as uploaded, neither DRC nor voice boost, with
+			// the highest bitrate (itag 140/141).
+			if pi, pj := auds[i].IsDRC || auds[i].IsVoiceBoost, auds[j].IsDRC || auds[j].IsVoiceBoost; pi != pj {
+				return !pi
 			}
 			return auds[i].Bitrate > auds[j].Bitrate
 		})

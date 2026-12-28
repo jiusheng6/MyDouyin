@@ -34,7 +34,8 @@ type dmWatch struct {
 	cancel   context.CancelFunc
 	baseline time.Time
 	seen     map[string]dmCursor
-	unread   map[string]int // positive counts, or -1 for a muted chat's dot
+	unread   map[string]int
+	muted    map[string]bool // 免打扰 chats, whose unread the total leaves out
 	total    int
 	chats    []dy.Chat // latest successful poll, memory only for this login
 	polledAt time.Time
@@ -57,6 +58,7 @@ type dmSnapshot struct {
 	Baseline time.Time
 	Seen     map[string]dmCursor
 	Unread   map[string]int
+	Muted    map[string]bool
 }
 
 // Keep the account snapshots in memory across switches too. A background
@@ -77,6 +79,15 @@ func (a *app) dmSnapshotFor(account string) dmSnapshot {
 		s = dmSnapshot{Seen: make(map[string]dmCursor), Unread: make(map[string]int)}
 		a.dmHistory[account] = s
 	}
+	if s.Muted == nil { // new, or a file from before it
+		s.Muted = make(map[string]bool)
+		for id, n := range s.Unread {
+			if n < 0 { // an older Puffin marked a muted chat this way
+				s.Unread[id], s.Muted[id] = 1, true
+			}
+		}
+		a.dmHistory[account] = s
+	}
 	return s
 }
 
@@ -87,7 +98,7 @@ func (a *app) bindDMAccount(w *dmWatch, account string) {
 	w.account = account
 	w.chats, w.polledAt = nil, time.Time{}
 	s := a.dmSnapshotFor(account)
-	w.baseline, w.seen, w.unread = s.Baseline, s.Seen, s.Unread
+	w.baseline, w.seen, w.unread, w.muted = s.Baseline, s.Seen, s.Unread, s.Muted
 	// Settings and counts are written separately. A stale count must never
 	// reach the tray, even if the first poll fails or omits the hidden chat.
 	before := len(w.unread)
@@ -103,8 +114,10 @@ func (a *app) bindDMAccount(w *dmWatch, account string) {
 
 func (a *app) syncDMCount(w *dmWatch) {
 	total := 0
-	for _, n := range w.unread {
-		total += max(0, n)
+	for id, n := range w.unread {
+		if !w.muted[id] {
+			total += n
+		}
 	}
 	if w.total != total {
 		w.total = total
@@ -114,7 +127,7 @@ func (a *app) syncDMCount(w *dmWatch) {
 
 func (a *app) saveDMHistory() {
 	if w := a.dmWatch; w != nil && w.account != "" {
-		a.dmHistory[w.account] = dmSnapshot{w.baseline, w.seen, w.unread}
+		a.dmHistory[w.account] = dmSnapshot{w.baseline, w.seen, w.unread, w.muted}
 		a.syncDMCount(w)
 	}
 	if a.settingsFile == "" {
@@ -284,6 +297,14 @@ func (a *app) receiveDMs(w *dmWatch, chats []dy.Chat, started time.Time) {
 			continue
 		}
 		_, hidden := a.hiddenDMs[w.account][ch.ID]
+		if ch.Muted != w.muted[ch.ID] {
+			if ch.Muted {
+				w.muted[ch.ID] = true
+			} else {
+				delete(w.muted, ch.ID)
+			}
+			changed = true
+		}
 		cursor := w.seen[ch.ID]
 		serverRead := max(ch.ReadIndex, ch.MinIndex)
 		// Later syncs can fill gaps in the history even for known chats.
@@ -323,13 +344,9 @@ func (a *app) receiveDMs(w *dmWatch, chats []dy.Chat, started time.Time) {
 			a.syncChatRead(ch, false)
 		}
 		if n > 0 {
-			if ch.Muted {
-				if w.unread[ch.ID] == 0 {
-					w.unread[ch.ID] = -1
-				}
-				continue
-			}
-			w.unread[ch.ID] = max(0, w.unread[ch.ID]) + n
+			w.unread[ch.ID] += n
+		}
+		if n > 0 && !ch.Muted {
 			count += n
 			conversations++
 			if !last.Time.Before(latest.Time) {

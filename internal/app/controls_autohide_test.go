@@ -480,11 +480,11 @@ func TestImmersiveVideoSwitchKeepsHUDHidden(t *testing.T) {
 	tt.Frame()
 	s2.resume = 200 * time.Millisecond
 	tt.Frame()
-	select {
-	case advance := <-a.posted:
-		advance()
-	default:
+	if len(a.posted) == 0 {
 		t.Fatal("auto-next did not queue advance after video looped")
+	}
+	for len(a.posted) > 0 { // others may have queued theirs before it
+		(<-a.posted)()
 	}
 	tt.Frame()
 	if p.idx != 3 {

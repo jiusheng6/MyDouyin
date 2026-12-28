@@ -1,6 +1,7 @@
 package app
 
 import (
+	"os"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -146,6 +147,71 @@ func TestCommentsWidthBesideTheVideo(t *testing.T) {
 	if a.commentsW != 0 || 1100-16-panelX() != sideW(1100) {
 		t.Fatalf("double click: kept %v, %v wide", a.commentsW, 1100-16-panelX())
 	}
+}
+
+// #1608: full screen and the window each keep the width their comments were
+// dragged to, over a restart too; an older file's one width starts both.
+func TestCommentsWidthOfFullScreenApart(t *testing.T) {
+	t.Parallel()
+	p := stub("推荐", 3)
+	file := t.TempDir() + "/settings.json"
+	if err := os.WriteFile(file, []byte(`{"commentsWidth":500}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a := withRoots(&app{pages: []*page{p}})
+	a.loadSettings(file)
+	tt := newTester(a)
+	a.sheet = &sheet{done: true, v: p.list[0].v, items: []dy.Comment{{ID: "a", Author: "网友", Text: "第一条评论"}}}
+	show := func(full bool) {
+		if full != a.videoFull() {
+			a.toggleFullScreen()
+		}
+		tt.SetSize(onOff(full, 1920, 1100), onOff(full, 1080, 760))
+		for range 3 {
+			tt.Advance(videoSheetMotion.Duration)
+		}
+	}
+	edgeX := func() float32 {
+		t.Helper()
+		edge, ok := tt.Access("评论区宽度分隔条")
+		if !ok {
+			t.Fatalf("no edge to drag beside the video: %q", tt.Texts())
+		}
+		return edge.Bounds.X
+	}
+	drag := func(by float32) {
+		x := edgeX() + 4
+		tt.Press(x, 300)
+		tt.Move(x-by/2, 300)
+		tt.Move(x-by, 300)
+		tt.Release(x-by, 300)
+		show(a.videoFull())
+	}
+	check := func(what string, full bool, want float32) {
+		t.Helper()
+		show(full)
+		if got := onOff[float32](full, 1920, 1100) - 16 - edgeX(); got < want-1 || got > want+1 {
+			t.Fatalf("%s: the comments are %v wide, want %v", what, got, want)
+		}
+	}
+	check("an older file, in the window", false, 500)
+	check("an older file, in full screen", true, 500)
+	drag(150)
+	check("dragged wider in full screen", true, 650)
+	check("back in the window", false, 500)
+	drag(-150)
+	check("dragged narrower in the window", false, 350)
+	check("in full screen again", true, 650)
+
+	x := edgeX() + 4
+	tt.ClickAt(x, 300)
+	tt.ClickAt(x, 300)
+	check("a double click in full screen", true, sideW(1920))
+	flushTestSettings(t, a)
+	a.commentsW, a.commentsFullW = 0, 0
+	a.loadSettings(file)
+	check("read back, in full screen", true, sideW(1920))
+	check("read back, in the window", false, 350)
 }
 
 // The comments' edge stays under the pointer: dragged past the widest they go

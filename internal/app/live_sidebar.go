@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	livepkg "douyin/internal/live"
@@ -137,7 +138,7 @@ func (l *liveApp) liveRailStatus(c *ui.Context, room *liveCell, iconOnly bool) {
 		}
 		ui.Icon(c, icon).Size(9, 9).TextColor(white)
 		if !iconOnly {
-			ui.Text(c, tl(label)).SingleLine().FontSize(10.5).FontWeight(650).TextColor(white)
+			ui.Text(c, tl(label)).SingleLine().FontSize(10.5).FontWeight(boldWeight(650)).TextColor(white)
 		}
 	})
 }
@@ -158,7 +159,7 @@ func liveRailMeta(rm livepkg.SearchRoom) string {
 func liveRailAge(c *ui.Context) {
 	ui.Box(c).Height(16).PaddingX(4).Radius(4).Shrink(0).Center().
 		Background(onOff(pal.dark, ui.Hex("#542336"), ui.Hex("#ffe6ed"))).Children(func() {
-		ui.Text(c, "19+").FontSize(10.5).FontWeight(700).TextColor(onOff(pal.dark, ui.Hex("#ffacc3"), ui.Hex("#b51443"))).SingleLine()
+		ui.Text(c, "19+").FontSize(10.5).FontWeight(boldWeight(700)).TextColor(onOff(pal.dark, ui.Hex("#ffacc3"), ui.Hex("#b51443"))).SingleLine()
 	})
 }
 
@@ -171,7 +172,7 @@ func livePandaTab(c *ui.Context, key, label string, active bool, selectTab func(
 		t.Background(pal.hover)
 	}
 	t.Children(func() {
-		ui.Text(c, tl(label)).FontSize(12).FontWeight(onOff(active, 700, 500)).
+		ui.Text(c, tl(label)).FontSize(12).FontWeight(boldWeight(onOff(active, 700, 500))).
 			TextColor(onOff(active, liveRailInk(), pal.muted)).SingleLine()
 	})
 	if t.Clicked() && !active {
@@ -182,19 +183,19 @@ func livePandaTab(c *ui.Context, key, label string, active bool, selectTab func(
 // Balance the last row as platforms are added. It should never wrap one
 // platform onto a row by itself or truncate PandaLive in a compact window.
 func (a *app) livePlatformTabs(c *ui.Context, l *liveApp) {
-	total := len(liveFilterPlatforms) + 1
+	platforms := append([]livepkg.Platform{""}, a.liveShownPlatforms()...)
+	total := len(platforms)
 	rows := (total + 3) / 4
 	for row, first := 0, 0; row < rows; row++ {
 		count := (total - first + rows - row - 1) / (rows - row)
 		ui.Row(c.Key(fmt.Sprintf("live-platforms-%d", row))).Gap(4).Children(func() {
-			for i := first; i < first+count; i++ {
-				if i == 0 {
-					liveFilterChip(c, "pf:all", "", "全平台", l.platformFilter == "", liveRailInk(), func() { a.liveFilterPlatform("") })
-					continue
+			for _, p := range platforms[first : first+count] {
+				key, label := "pf:"+string(p), livePlatformLabel(p)
+				if p == "" {
+					key, label = "pf:all", "全平台"
 				}
-				p := liveFilterPlatforms[i-1]
-				liveFilterChip(c, "pf:"+string(p), p, livePlatformLabel(p), l.platformFilter == p, liveRailInk(), func() {
-					if l.platformFilter != p {
+				liveFilterChip(c, key, p, label, l.platformFilter == p, liveRailInk(), func() {
+					if p == "" || l.platformFilter != p {
 						a.liveFilterPlatform(p)
 					}
 				})
@@ -204,10 +205,18 @@ func (a *app) livePlatformTabs(c *ui.Context, l *liveApp) {
 	}
 }
 
+// liveShownPlatforms are the platforms not hidden in the mode's dock settings.
+func (a *app) liveShownPlatforms() []livepkg.Platform {
+	hidden := a.modeDockLayout(modeLive, modeDockCatalogs[modeLive])
+	return slices.DeleteFunc(slices.Clone(liveFilterPlatforms), func(p livepkg.Platform) bool {
+		return hidden.isHidden(livePlatformDockID(p), nil)
+	})
+}
+
 func (a *app) liveListControls(c *ui.Context, l *liveApp) {
 	n, total := l.liveCounts()
 	ui.Row(c.Key("live-status-toolbar")).Height(28).Gap(4).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, tl(fmt.Sprintf("开播 %d/%d", n, total))).FontSize(12).FontWeight(650).TextColor(pal.strong).SingleLine()
+		ui.Text(c, tl(fmt.Sprintf("开播 %d/%d", n, total))).FontSize(12).FontWeight(boldWeight(650)).TextColor(pal.strong).SingleLine()
 		if l.checking {
 			ui.Spinner(c).Size(11, 11).TextColor(liveRailInk())
 		}

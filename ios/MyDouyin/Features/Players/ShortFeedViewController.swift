@@ -58,6 +58,7 @@ final class ShortFeedViewController: UIViewController {
     /// Toggled by single-tapping the video surface in Hongguo drama mode (#1304): hides/shows chrome without pausing playback.
     private(set) var isDramaControlsHidden: Bool = false
     var currentPageIndex: Int { currentIndex }
+    var currentPageCard: MediaCard? { pages.indices.contains(currentIndex) ? pages[currentIndex].card : nil }
     var currentVideoPosition: (id: String, seconds: Int)? {
         guard poolEntries.indices.contains(currentIndex), !poolEntries[currentIndex].isLive else { return nil }
         let seconds = pool.activeEngine?.currentSeconds ?? 0
@@ -92,6 +93,8 @@ final class ShortFeedViewController: UIViewController {
         case channelSwitch
         /// Right region: left swipe opens the current video's creator profile (#1269).
         case creatorProfile
+        /// With 左滑进入作者主页 off, below the quarter that switches channels: the video's position (#1689).
+        case scrub
     }
 
     /// Leading boundary (fraction of view width) for the right-side creator-profile swipe zone.
@@ -230,6 +233,14 @@ final class ShortFeedViewController: UIViewController {
     private var isAwaitingBingeDetail = false
     private var bingeDetailTask: Task<Void, Never>?
     private var requestedMoreAtCount = -1
+    /// The comments last opened, kept while their video stays so that they open again as they were left (#1684).
+    private var comments: CommentsSheetController?
+    private var liftLink: CADisplayLink?
+    private var stageLift: CGAffineTransform = .identity {
+        didSet {
+            for case let cell as ShortFeedCell in collectionView.visibleCells { cell.stageLift = stageLift }
+        }
+    }
     /// 听抖音: the cover instead of the picture, the sound on through the lock screen, the next video
     /// after each. For the feed's life, as on the desktop.
     private var isListening = false
@@ -312,7 +323,6 @@ final class ShortFeedViewController: UIViewController {
         if layout.itemSize != targetSize {
             layout.itemSize = targetSize
             layout.invalidateLayout()
-            updatePoolViewportOrientation()
         }
         collectionView.layoutIfNeeded()
         let targetOffset = CGPoint(x: 0, y: CGFloat(currentIndex) * targetSize.height)
@@ -349,6 +359,8 @@ final class ShortFeedViewController: UIViewController {
         collectionView.insertItems(at: (start..<pages.count).map { IndexPath(item: $0, section: 0) })
         if isVisible, playingIndex == currentIndex {
             pool.warmNextIfNeeded(activeIndex: currentIndex, pages: poolEntries)
+            // A page the rules leave a video or two of is no lead over the viewer yet (#1583).
+            requestMoreIfNeeded()
         }
     }
 
@@ -484,7 +496,6 @@ final class ShortFeedViewController: UIViewController {
             name: .myDouyinSettingsDidChange,
             object: store
         )
-        updatePoolViewportOrientation()
         pool.applySettings()
         loadBingeDetailIfNeeded()
     }
@@ -495,6 +506,12 @@ final class ShortFeedViewController: UIViewController {
         applyLayoutInsetsToVisibleCells()
         if pages.indices.contains(currentIndex) {
             store.recordHistory(pages[currentIndex].card)
+            // The full player went on to another episode of this drama (#1654).
+            let entry = makePoolEntry(for: pages[currentIndex])
+            if entry.request != poolEntries[currentIndex].request {
+                closePlayback()
+                poolEntries[currentIndex] = entry
+            }
         }
         if playingIndex == currentIndex {
             if pausedByIndex[currentIndex] != true { pool.resumeActive() }
@@ -543,6 +560,7 @@ final class ShortFeedViewController: UIViewController {
     override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
         super.viewWillTransition(to: size, with: coordinator)
         let savedIndex = currentIndex
+        stageLift = .identity
         coordinator.animate { _ in
             self.view.layoutIfNeeded()
             let targetSize = self.collectionView.bounds.size
@@ -551,7 +569,6 @@ final class ShortFeedViewController: UIViewController {
                 layout.itemSize = targetSize
                 layout.invalidateLayout()
             }
-            self.updatePoolViewportOrientation()
             self.collectionView.setContentOffset(CGPoint(x: 0, y: CGFloat(savedIndex) * targetSize.height), animated: false)
             self.applyLayoutInsetsToVisibleCells(force: true)
         }
@@ -669,7 +686,8 @@ final class ShortFeedViewController: UIViewController {
                 bottom: next.bottom,
                 leading: next.leading,
                 trailing: next.trailing,
-                embedded: embedded
+                embedded: embedded,
+                danmakuBehindHeader: store.settings.danmakuBehindHeader
             )
         }
     }
@@ -1000,7 +1018,7 @@ final class ShortFeedViewController: UIViewController {
                     to: self,
                     edgeWidth: 44,
                     allowFullWidth: { [weak self] gesture in
-                        guard let self, !self.embedded, !self.isCleanScreen, !self.isScrubbingActive else { return false }
+                        guard let self, !self.embedded, !self.isCleanScreen, !self.isScrubbingActive, !self.scrubsSideways else { return false }
                         return !self.isPointInBottomScrubberZone(gesture.location(in: self.view))
                     },
                     shouldBegin: { [weak self] gesture in
@@ -1087,17 +1105,14 @@ final class ShortFeedViewController: UIViewController {
 
     private func playbackRequest(for page: PageItem) -> PlaybackRequest {
         switch page {
-        case .shortVideo(let card), .dramaRecommend(let card):
+        case .shortVideo(let card):
             return PlaybackRequest(card: card)
+        case .dramaRecommend(let card):
+            return PlaybackRequest(card: card, episodeIndex: store.dramaEpisodeLeft[card.id] ?? 0)
         case .dramaBingeEpisode(let card, let detail, let episode, _, _):
             let activeRouteId = detail.routes.first(where: { $0.id == detail.resumeRouteId })?.id ?? detail.routes.first?.id ?? ""
             return PlaybackRequest(card: card, routeId: activeRouteId, episodeIndex: episode.index, episodeId: episode.id)
         }
-    }
-
-    private func updatePoolViewportOrientation() {
-        let isPortrait = view.bounds.height == 0 || view.bounds.height >= view.bounds.width
-        pool.viewportIsPortrait = isPortrait
     }
 
     /// Plays the current page via the 3-slot warm pool when the feed is on screen.
@@ -1105,13 +1120,15 @@ final class ShortFeedViewController: UIViewController {
         guard isViewLoaded, isVisible, !isAwaitingBingeDetail, pages.indices.contains(currentIndex) else { return }
         guard playingIndex != currentIndex else { return }
         playingIndex = currentIndex
+        if case .dramaBingeEpisode(let card, _, let episode, _, _) = pages[currentIndex] {
+            store.dramaEpisodeLeft[card.id] = episode.index
+        }
         subtitleTask?.cancel()
         subtitleTrack = nil
         loadedSubtitleSession = ""
         danmakuEngine.stop()
         loadedDanmakuSession = ""
         pausedByIndex[currentIndex] = false
-        updatePoolViewportOrientation()
         pool.activate(index: currentIndex, pages: poolEntries, autoplay: true)
         mountPlayerInActiveCell()
         mountNeighborEnginesIfVisible()
@@ -1120,8 +1137,9 @@ final class ShortFeedViewController: UIViewController {
 
     private func fitCover(of cell: ShortFeedCell, at index: Int) {
         guard poolEntries.indices.contains(index) else { return }
-        let scale = store.settings.shortVideoScale
-        cell.setCoverLetterboxed(scale.applied(toLandscape: pool.isLandscape(poolEntries[index], at: index)) != scale)
+        let scale = store.videoScale(for: poolEntries[index].request.card.source)
+            .applied(toLandscape: pool.isLandscape(poolEntries[index], at: index))
+        cell.setCoverLetterboxed(scale == .fitCenter || scale == .fitTop)
     }
 
     private func mountPlayerInActiveCell() {
@@ -1204,7 +1222,10 @@ final class ShortFeedViewController: UIViewController {
                         activeCell?.setDramaQualityLabel(activeQuality)
                     }
                 case .shortVideo:
-                    break
+                    // A card from 观看历史 or a shared link carries neither date nor region.
+                    activeCell?.setAuthor(card.author, posted: session.card.postedText)
+                    if !session.card.aiNotice.isEmpty { activeCell?.setAINotice(session.card.aiNotice) }
+                    activeCell?.setMix(DouyinMix(session: session)?.barTitle ?? "")
                 }
             }
             loadSubtitlesIfNeeded(session)
@@ -1306,7 +1327,7 @@ final class ShortFeedViewController: UIViewController {
         dismiss(animated: true)
     }
 
-    private func presentQualityPicker(keepPosition: Bool, from anchor: UIView) {
+    private func presentQualityPicker(from anchor: UIView) {
         let qualities = pool.activeEngine?.state.session?.qualities ?? []
         guard qualities.count > 1 else {
             let currentLabel = qualities.first(where: \.active)?.label ?? qualities.first?.label ?? "自动"
@@ -1318,7 +1339,8 @@ final class ShortFeedViewController: UIViewController {
             let title = q.active ? "\(q.label)（当前）" : q.label
             sheet.addAction(UIAlertAction(title: title, style: .default) { [weak self] _ in
                 guard let self, !q.active else { return }
-                self.pool.activeEngine?.reopen({ $0.quality = q.id }, keepPosition: keepPosition)
+                self.pool.activeEngine?.switchQuality(q)
+                self.pool.reopenNeighbors(pages: self.poolEntries)
                 self.activeCell?.setDramaQualityLabel(q.label)
                 ToastPresenter.show("已切换至 \(q.label)", in: self)
             })
@@ -1351,10 +1373,16 @@ final class ShortFeedViewController: UIViewController {
         present(sheet, animated: true)
     }
 
+    private func presentCast() {
+        CastSheetController.present(store: store, session: pool.activeEngine?.state.session, from: self) { [weak self] in
+            self?.setPausedFromRemote(true)
+        }
+    }
+
     private func presentScalePicker(from anchor: UIView) {
         let sheet = UIAlertController(title: "画面缩放", message: nil, preferredStyle: .actionSheet)
         for option in VideoScaleOption.allCases {
-            let isCurrent = option == store.settings.shortVideoScale
+            let isCurrent = option == currentVideoScale
             sheet.addAction(UIAlertAction(title: isCurrent ? "\(option.rawValue)（当前）" : option.rawValue, style: .default) { [weak self] _ in
                 self?.pickVideoScale(option)
             })
@@ -1365,10 +1393,15 @@ final class ShortFeedViewController: UIViewController {
         present(sheet, animated: true)
     }
 
+    private var currentVideoScale: VideoScaleOption {
+        poolEntries.indices.contains(currentIndex)
+            ? store.videoScale(for: poolEntries[currentIndex].request.card.source) : store.settings.shortVideoScale
+    }
+
     /// Saves the scale, and says why 铺满裁剪 changes nothing over a landscape video (#1461).
     func pickVideoScale(_ option: VideoScaleOption) {
-        store.settings.shortVideoScale = option
         guard poolEntries.indices.contains(currentIndex) else { return }
+        store.pickVideoScale(option, for: poolEntries[currentIndex].request.card.source)
         if option.applied(toLandscape: pool.isLandscape(poolEntries[currentIndex], at: currentIndex)) != option {
             ToastPresenter.show("铺满裁剪只用于竖屏视频，横屏视频仍完整显示", in: self)
         }
@@ -1530,6 +1563,72 @@ final class ShortFeedViewController: UIViewController {
         router.openCreator(of: card, at: card.source == .douyin && !card.id.contains(":") ? card.id : "", from: self)
     }
 
+    /// The comments of `card` with its 合集's episodes beside them, shown first where `atMix`; false when it is in none.
+    private func openMix(of card: MediaCard, atMix: Bool) -> Bool {
+        guard let session = pool.activeEngine?.state.session, session.card.id == card.id,
+              let mix = DouyinMix(session: session) else { return false }
+        openComments(of: card, mix: mix, atMix: atMix)
+        return true
+    }
+
+    private func openComments(of card: MediaCard, episode: EpisodeItem? = nil, defaultToEpisode: Bool = false, mix: DouyinMix? = nil, atMix: Bool = false) {
+        if comments?.isFor(card, episode: episode, mix: mix) != true {
+            comments = CommentsSheetController(
+                card: card, store: store, episode: episode, defaultToEpisode: defaultToEpisode, mix: mix, opensMix: atMix
+            ) { [weak self] episodes, index in
+                guard let mix else { return }
+                self?.playEpisode(at: index, of: episodes, in: mix)
+            }
+        } else if let comments, comments.isViewLoaded {
+            comments.setShowsMix(atMix)
+        }
+        // Still sliding out, it cannot be presented again yet.
+        guard let comments, comments.presentingViewController == nil else { return }
+        comments.leavesAboveClear = showsVideoAboveComments
+        router.presentComments(comments, from: self)
+        liftLink?.invalidate()
+        let link = CADisplayLink(target: self, selector: #selector(followComments))
+        link.add(to: .main, forMode: .common)
+        liftLink = link
+    }
+
+    // MARK: - The video above its comments (#1686)
+
+    /// Upright on a phone: in landscape the sheet leaves too little, and on an iPad it floats in the middle.
+    private var showsVideoAboveComments: Bool {
+        view.bounds.height > view.bounds.width && traitCollection.horizontalSizeClass == .compact
+    }
+
+    /// Every frame while the comments are up: UIKit does not tell where a sheet is as it opens, is dragged and closes.
+    @objc private func followComments() {
+        guard let sheet = presentedViewController as? CommentsSheetController else {
+            liftLink?.invalidate()
+            liftLink = nil
+            stageLift = .identity
+            return
+        }
+        // None before its first frame.
+        guard let shown = sheet.view.layer.presentation(), let stage = view.layer.presentation() else { return }
+        let height = view.bounds.height
+        // The keyboard may push the sheet further up; the video stays where the open sheet left it.
+        let covered = min(max(0, height - stage.convert(shown.bounds, from: shown).minY), height * 0.7)
+        let picture = pool.activeEngine?.videoView.playerLayer.videoRect.height ?? 0
+        stageLift = showsVideoAboveComments ? Self.stageLift(
+            covered: covered, stageHeight: height,
+            pictureHeight: picture > 0 && activeCell?.showsPhotos != true ? min(picture, height) : height,
+            topInset: view.safeAreaInsets.top
+        ) : .identity
+    }
+
+    /// Fits a picture centered on the stage between `topInset` and what a sheet has `covered` of its bottom. At 0 it
+    /// is where it was.
+    static func stageLift(covered: CGFloat, stageHeight: CGFloat, pictureHeight: CGFloat, topInset: CGFloat) -> CGAffineTransform {
+        let top = min(topInset, covered)
+        let room = stageHeight - covered - top
+        let scale = min(1, room / pictureHeight)
+        return CGAffineTransform(translationX: 0, y: top + room / 2 - stageHeight / 2).scaledBy(x: scale, y: scale)
+    }
+
     /// Moves within the 合集 playing here; from any other feed it opens over it, so 返回 finds that feed where it was.
     private func playEpisode(at index: Int, of episodes: [MediaCard], in mix: DouyinMix) {
         if case .mix(let playing) = kind, playing.id == mix.id,
@@ -1630,6 +1729,7 @@ final class ShortFeedViewController: UIViewController {
     private func activatePage(_ index: Int) {
         guard index != currentIndex || playingIndex != index else { return }
         endSpeedBoost()
+        comments = nil
         currentIndex = index
         pausedByIndex[index] = false
         updateTopHUDForCurrentPage()
@@ -1719,11 +1819,32 @@ final class ShortFeedViewController: UIViewController {
     private var currentCreatorCard: MediaCard? {
         guard pages.indices.contains(currentIndex),
               case .shortVideo(let card) = pages[currentIndex],
-              card.source == .douyin || card.source == .tiktok || card.source.isTimelineLayout,
+              card.source == .douyin && store.settings.leftSwipeOpensAuthor || card.source == .tiktok || card.source.isTimelineLayout,
               !card.authorId.isEmpty else {
             return nil
         }
         return card
+    }
+
+    /// Whether sideways drags over the picture scrub it: a 抖音 video, with 左滑进入作者主页 off (#1689).
+    private var scrubsSideways: Bool {
+        guard !store.settings.leftSwipeOpensAuthor, pages.indices.contains(currentIndex),
+              case .shortVideo(let card) = pages[currentIndex] else { return false }
+        return card.source == .douyin && !card.isLive && (card.extra["photoCount"]?.intValue ?? 0) == 0 && activeCell?.showsPhotos == false
+    }
+
+    private func swipeZone(from start: CGPoint, velocityX: CGFloat) -> HorizontalSwipeZone? {
+        if scrubsSideways, !canHandleChannelSwipe || start.y >= view.bounds.height * 0.25 {
+            // The swipe back from the edge goes on over a feed of its own.
+            return !embedded && start.x <= 44 && velocityX > 0 ? nil : .scrub
+        }
+        return Self.horizontalSwipeZone(
+            startX: start.x,
+            viewWidth: view.bounds.width,
+            velocityX: velocityX,
+            canSwitchChannel: canHandleChannelSwipe,
+            canOpenCreator: currentCreatorCard != nil
+        )
     }
 
     private var canHandleChannelSwipe: Bool {
@@ -1732,16 +1853,14 @@ final class ShortFeedViewController: UIViewController {
 
     @discardableResult
     func performHorizontalSwipe(startX: CGFloat, translationX: CGFloat, velocityX: CGFloat) -> HorizontalSwipeZone? {
-        guard let zone = Self.horizontalSwipeZone(
-            startX: startX,
-            viewWidth: view.bounds.width,
-            velocityX: velocityX != 0 ? velocityX : translationX,
-            canSwitchChannel: canHandleChannelSwipe,
-            canOpenCreator: currentCreatorCard != nil
-        ) else {
+        guard let zone = swipeZone(from: CGPoint(x: startX, y: view.bounds.midY), velocityX: velocityX != 0 ? velocityX : translationX) else {
             return nil
         }
         switch zone {
+        case .scrub:
+            activeCell?.beginScrub()
+            activeCell?.scrub(by: translationX / max(view.bounds.width, 1))
+            activeCell?.endScrub()
         case .creatorProfile:
             if let card = currentCreatorCard, (translationX < -72 || velocityX < -550) {
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -1759,15 +1878,24 @@ final class ShortFeedViewController: UIViewController {
     @objc private func handleCreatorSwipePan(_ gesture: UIPanGestureRecognizer) {
         let translation = gesture.translation(in: view)
         let velocity = gesture.velocity(in: view)
-        let zone = activeHorizontalSwipeZone ?? Self.horizontalSwipeZone(
-            startX: gesture.location(in: view).x - translation.x,
-            viewWidth: view.bounds.width,
-            velocityX: velocity.x != 0 ? velocity.x : translation.x,
-            canSwitchChannel: canHandleChannelSwipe,
-            canOpenCreator: currentCreatorCard != nil
+        let at = gesture.location(in: view)
+        let zone = activeHorizontalSwipeZone ?? swipeZone(
+            from: CGPoint(x: at.x - translation.x, y: at.y - translation.y), velocityX: velocity.x != 0 ? velocity.x : translation.x
         )
         guard let zone else {
             collectionView.transform = .identity
+            return
+        }
+        if zone == .scrub {
+            switch gesture.state {
+            case .began:
+                activeCell?.beginScrub()
+            case .changed:
+                activeCell?.scrub(by: translation.x / max(view.bounds.width, 1))
+            default:
+                activeHorizontalSwipeZone = nil
+                activeCell?.endScrub()
+            }
             return
         }
         switch gesture.state {
@@ -1782,6 +1910,8 @@ final class ShortFeedViewController: UIViewController {
             case .channelSwitch:
                 let damped = max(-24, min(24, translation.x * 0.14))
                 collectionView.transform = CGAffineTransform(translationX: damped, y: 0)
+            case .scrub:
+                break
             }
         case .ended:
             activeHorizontalSwipeZone = nil
@@ -1799,6 +1929,8 @@ final class ShortFeedViewController: UIViewController {
                     let dir = translation.x != 0 ? translation.x : velocity.x
                     onChannelSwipe?(dir < 0 ? 1 : -1)
                 }
+            case .scrub:
+                break
             }
         case .cancelled, .failed:
             activeHorizontalSwipeZone = nil
@@ -1878,15 +2010,30 @@ final class ShortFeedViewController: UIViewController {
         applyLayoutInsetsToVisibleCells()
     }
 
+    /// 自动翻译 (#1651): the caption turns Chinese in place once that is here.
+    private func translateCaption(of card: MediaCard, at indexPath: IndexPath) {
+        guard !card.source.player.hidesTitle, store.settings.autoTranslates(card.source) else { return }
+        Task { [weak self] in
+            guard let self, let chinese = await self.store.autoTranslation(of: card.title, source: card.source),
+                  let cell = self.collectionView.cellForItem(at: indexPath) as? ShortFeedCell else { return }
+            cell.translateCaption(title: card.title, chinese: chinese)
+        }
+    }
+
     @objc private func handleSettingsDidChange() {
-        updatePoolViewportOrientation()
         pool.applySettings()
         danmakuEngine.applySettings()
+        applyLayoutInsetsToVisibleCells(force: true)
         for case let cell as ShortFeedCell in collectionView.visibleCells {
             cell.setDanmakuEnabled(store.settings.danmakuEnabled)
+            cell.hidesCaption = store.settings.hidesShortCaption
+            cell.hidesDramaProgress = store.settings.hidesHongguoProgress
+            cell.showsAINotice = store.settings.showsAINotice
             if let index = collectionView.indexPath(for: cell)?.item { fitCover(of: cell, at: index) }
         }
     }
+
+    private var captionToggleTitle: String { store.settings.hidesShortCaption ? "显示作者与标题" : "隐藏作者与标题" }
 
     /// The share / more rail sheet: Douyin opens the in-app friend share sheet (#1340);
     /// other modes keep the action sheet (quality, playback speed, clean screen, offline download, share, dislike).
@@ -1901,7 +2048,7 @@ final class ShortFeedViewController: UIViewController {
         if let session = pool.activeEngine?.state.session, session.qualities.count > 1 {
             let activeLabel = session.qualities.first(where: \.active)?.label ?? session.qualities.first?.label ?? "默认"
             sheet.addAction(UIAlertAction(title: "清晰度（\(activeLabel)）", style: .default) { [weak self] _ in
-                self?.presentQualityPicker(keepPosition: !card.isLive, from: sourceView)
+                self?.presentQualityPicker(from: sourceView)
             })
         }
 
@@ -1913,8 +2060,14 @@ final class ShortFeedViewController: UIViewController {
         }
 
         if activeCell?.showsPhotos != true {
-            sheet.addAction(UIAlertAction(title: "画面缩放（\(store.settings.shortVideoScale.rawValue)）", style: .default) { [weak self] _ in
+            sheet.addAction(UIAlertAction(title: "画面缩放（\(currentVideoScale.rawValue)）", style: .default) { [weak self] _ in
                 self?.presentScalePicker(from: sourceView)
+            })
+        }
+
+        if activeCell?.showsPhotos != true {
+            sheet.addAction(UIAlertAction(title: "投屏", style: .default) { [weak self] _ in
+                self?.presentCast()
             })
         }
 
@@ -1933,6 +2086,16 @@ final class ShortFeedViewController: UIViewController {
         sheet.addAction(UIAlertAction(title: isCleanScreen ? "退出清屏" : "清屏模式", style: .default) { [weak self] _ in
             self?.toggleCleanScreen()
         })
+        if !card.isLive {
+            sheet.addAction(UIAlertAction(title: captionToggleTitle, style: .default) { [weak self] _ in
+                self?.store.settings.hidesShortCaption.toggle()
+            })
+        }
+        if card.source == .hongguo {
+            sheet.addAction(UIAlertAction(title: store.settings.hidesHongguoProgress ? "显示进度条" : "隐藏进度条", style: .default) { [weak self] _ in
+                self?.store.settings.hidesHongguoProgress.toggle()
+            })
+        }
 
         if !card.isLive && !store.usesMockData {
             sheet.addAction(UIAlertAction(title: "离线下载", style: .default) { [weak self] _ in
@@ -2035,16 +2198,11 @@ final class ShortFeedViewController: UIViewController {
     }
 
     private func download(_ page: PageItem) {
-        var episodeIndex = 0
-        var episodeId = ""
-        if case .dramaBingeEpisode(_, _, let episode, _, _) = page {
-            episodeIndex = episode.index
-            episodeId = episode.id
-        }
+        let request = playbackRequest(for: page)
         let card = page.card
         Task { [weak self] in
             do {
-                try await self?.store.enqueueDownload(for: card, episodeIndex: episodeIndex, episodeId: episodeId)
+                try await self?.store.enqueueDownload(for: card, episodeIndex: request.episodeIndex, episodeId: request.episodeId)
                 guard let self else { return }
                 ToastPresenter.show("已加入离线下载", in: self)
             } catch {
@@ -2095,7 +2253,7 @@ final class ShortFeedViewController: UIViewController {
                 title: activeLabel,
                 systemImage: "sparkles.tv"
             ) { [weak self] in
-                self?.presentQualityPicker(keepPosition: !card.isLive, from: sourceView)
+                self?.presentQualityPicker(from: sourceView)
             })
         }
 
@@ -2104,7 +2262,7 @@ final class ShortFeedViewController: UIViewController {
             extraActions.append(DouyinShareUtilityAction(
                 id: "speed",
                 title: "倍速 \(speedText)",
-                systemImage: "gauge.medium"
+                systemImage: compatSymbol("gauge.medium", fallback: "speedometer")
             ) { [weak self] in
                 self?.presentSpeedPicker(from: sourceView)
             })
@@ -2120,6 +2278,12 @@ final class ShortFeedViewController: UIViewController {
             })
         }
 
+        if activeCell?.showsPhotos != true {
+            extraActions.append(DouyinShareUtilityAction(id: "cast", title: "投屏", systemImage: "tv") { [weak self] in
+                self?.presentCast()
+            })
+        }
+
         extraActions.append(DouyinShareUtilityAction(
             id: "clean_screen",
             title: isCleanScreen ? "退出清屏" : "清屏模式",
@@ -2127,6 +2291,11 @@ final class ShortFeedViewController: UIViewController {
         ) { [weak self] in
             self?.toggleCleanScreen()
         })
+        if !card.isLive {
+            extraActions.append(DouyinShareUtilityAction(id: "caption", title: captionToggleTitle, systemImage: "text.badge.minus") { [weak self] in
+                self?.store.settings.hidesShortCaption.toggle()
+            })
+        }
 
         if !card.isLive && !card.isPhotoPost && !store.usesMockData {
             extraActions.append(DouyinShareUtilityAction(
@@ -2204,6 +2373,9 @@ final class ShortFeedViewController: UIViewController {
             onSeasonsLoaded: { [weak self] in self?.updateBingeSeasons($0) },
             onSelectSeasonEpisode: onPick
         )
+        if !store.usesMockData && card.source.supportsEpisodeDownloads && !card.isLive {
+            sheetVC.downloadStore = store
+        }
         if let sheet = sheetVC.sheetPresentationController {
             sheet.applyCompatCustomDetent(identifier: "dramaEpisodeSheet", fraction: 0.68)
             sheet.prefersGrabberVisible = false
@@ -2227,6 +2399,9 @@ extension ShortFeedViewController: UICollectionViewDataSource, UICollectionViewD
             withReuseIdentifier: ShortFeedCell.reuseId,
             for: indexPath
         ) as! ShortFeedCell
+        cell.hidesCaption = store.settings.hidesShortCaption
+        cell.hidesDramaProgress = store.settings.hidesHongguoProgress
+        cell.showsAINotice = store.settings.showsAINotice
 
         let index = indexPath.item
         let page = pages[index]
@@ -2239,7 +2414,8 @@ extension ShortFeedViewController: UICollectionViewDataSource, UICollectionViewD
             bottom: resolvedBottomInset,
             leading: view.safeAreaInsets.left,
             trailing: view.safeAreaInsets.right,
-            embedded: embedded
+            embedded: embedded,
+            danmakuBehindHeader: store.settings.danmakuBehindHeader
         )
 
         let actions = actionsById[card.id]
@@ -2292,6 +2468,7 @@ extension ShortFeedViewController: UICollectionViewDataSource, UICollectionViewD
                     showDanmakuToggle: card.source == .douyin && !card.isPhotoPost,
                     danmakuEnabled: store.settings.danmakuEnabled
                 )
+                translateCaption(of: card, at: indexPath)
             }
 
             cell.onToggleLike = { [weak self, weak cell] forcedLike in
@@ -2378,7 +2555,7 @@ extension ShortFeedViewController: UICollectionViewDataSource, UICollectionViewD
                 guard let self else { return }
                 self.withDetail(for: card) { [weak self] detail in
                     guard let self else { return }
-                    self.presentEpisodeSheet(for: card, detail: detail, activeEpisodeIndex: 0) { [weak self] pickedCard, pickedDetail, pickedEpisode in
+                    self.presentEpisodeSheet(for: card, detail: detail, activeEpisodeIndex: self.playbackRequest(for: page).episodeIndex) { [weak self] pickedCard, pickedDetail, pickedEpisode in
                         guard let self else { return }
                         self.router.openDramaBinge(card: pickedCard, detail: pickedDetail ?? detail, episodeIndex: pickedEpisode, from: self)
                     }
@@ -2448,11 +2625,14 @@ extension ShortFeedViewController: UICollectionViewDataSource, UICollectionViewD
         cell.onToggleDramaControls = { [weak self] in
             self?.toggleDramaControlsVisibility(animated: true)
         }
+        cell.onEnterCleanScreen = { [weak self] in
+            self?.setCleanScreen(true, showToast: true)
+        }
         cell.onTapDramaDanmakuSettings = { [weak self] in
             self?.presentDanmakuSettings()
         }
         cell.onTapDramaQuality = { [weak self] anchor in
-            self?.presentQualityPicker(keepPosition: true, from: anchor)
+            self?.presentQualityPicker(from: anchor)
         }
         cell.onTapDramaSpeed = { [weak self] anchor in
             self?.presentSpeedPicker(from: anchor)
@@ -2467,7 +2647,7 @@ extension ShortFeedViewController: UICollectionViewDataSource, UICollectionViewD
             guard let self else { return }
             switch page {
             case .dramaBingeEpisode(_, _, let episode, _, _):
-                self.router.openComments(for: card, episode: episode, defaultToEpisode: true, from: self)
+                self.openComments(of: card, episode: episode, defaultToEpisode: true)
             case .dramaRecommend:
                 let activeEp: EpisodeItem?
                 if let session = self.pool.activeEngine?.state.session, session.card.id == card.id,
@@ -2478,17 +2658,14 @@ extension ShortFeedViewController: UICollectionViewDataSource, UICollectionViewD
                 } else {
                     activeEp = nil
                 }
-                self.router.openComments(for: card, episode: activeEp, defaultToEpisode: false, from: self)
+                self.openComments(of: card, episode: activeEp)
             case .shortVideo:
-                guard let session = self.pool.activeEngine?.state.session, session.card.id == card.id,
-                      let mix = DouyinMix(session: session) else {
-                    self.router.openComments(for: card, from: self)
-                    return
-                }
-                self.router.openComments(for: card, mix: mix, onPick: { [weak self] episodes, index in
-                    self?.playEpisode(at: index, of: episodes, in: mix)
-                }, from: self)
+                let session = self.pool.activeEngine?.state.session
+                self.openComments(of: card, mix: session?.card.id == card.id ? session.flatMap(DouyinMix.init(session:)) : nil)
             }
+        }
+        cell.onOpenMix = { [weak self] in
+            _ = self?.openMix(of: card, atMix: true)
         }
         cell.onShare = { [weak self] anchorView in
             self?.presentShareActions(page, from: anchorView)
@@ -2508,8 +2685,13 @@ extension ShortFeedViewController: UICollectionViewDataSource, UICollectionViewD
                 self.didTapBack()
             }
         }
+        // In a tab the room is a page of the feed; opened alone it has the screen, and a way out (#1694).
+        cell.onEnterLiveRoom = !embedded ? nil : { [weak self] in
+            guard let self else { return }
+            self.router.openShortFeed(items: [card], startIndex: 0, from: self)
+        }
         cell.onTapLiveQuality = { [weak self] anchor in
-            self?.presentQualityPicker(keepPosition: false, from: anchor)
+            self?.presentQualityPicker(from: anchor)
         }
         cell.onScrubStateChanged = { [weak self] scrubbing in
             guard let self else { return }
@@ -2548,6 +2730,7 @@ extension ShortFeedViewController: UICollectionViewDataSource, UICollectionViewD
 
     func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
         guard let feedCell = cell as? ShortFeedCell, pages.indices.contains(indexPath.item) else { return }
+        feedCell.stageLift = stageLift
         let index = indexPath.item
         if let slotEngine = pool.engine(for: index) {
             feedCell.mountPlayer(slotEngine.videoView)
@@ -2746,7 +2929,7 @@ extension ShortFeedViewController: UIGestureRecognizerDelegate {
             let loc = dismissPan.location(in: view)
             guard !isPointInBottomScrubberZone(loc) else { return false }
             let v = dismissPan.velocity(in: view)
-            if loc.x > 44, picturesTake(v.x) { return false }
+            if loc.x > 44, picturesTake(v.x) || scrubsSideways { return false }
             return v.x > 0 && abs(v.x) > abs(v.y) * 1.2
         }
 
@@ -2756,15 +2939,7 @@ extension ShortFeedViewController: UIGestureRecognizerDelegate {
             let v = creatorSwipePanGesture.velocity(in: view)
             guard !picturesTake(v.x) else { return false }
             guard abs(v.x) > 80 && abs(v.x) > abs(v.y) * 1.4 else { return false }
-            guard let zone = Self.horizontalSwipeZone(
-                startX: loc.x,
-                viewWidth: view.bounds.width,
-                velocityX: v.x,
-                canSwitchChannel: canHandleChannelSwipe,
-                canOpenCreator: currentCreatorCard != nil
-            ) else {
-                return false
-            }
+            guard let zone = swipeZone(from: loc, velocityX: v.x) else { return false }
             activeHorizontalSwipeZone = zone
             return true
         }
@@ -2800,6 +2975,7 @@ private final class ShortFeedCell: UICollectionViewCell {
     var onTogglePause: ((Bool) -> Void)?
     var onToggleDramaControls: (() -> Void)?
     var onTapDramaDanmakuSettings: (() -> Void)?
+    var onEnterCleanScreen: (() -> Void)?
     var onTapDramaQuality: ((UIView) -> Void)?
     var onTapDramaSpeed: ((UIView) -> Void)?
     var onToggleLike: ((Bool?) -> Void)?
@@ -2814,6 +2990,7 @@ private final class ShortFeedCell: UICollectionViewCell {
     var onToggleListen: (() -> Void)?
     var onToggleDanmaku: (() -> Void)?
     var onLiveClose: (() -> Void)?
+    var onEnterLiveRoom: (() -> Void)?
     var onTapLiveQuality: ((UIView) -> Void)?
     var onScrubStateChanged: ((Bool) -> Void)?
     var onScrubSeek: ((Int, Bool) -> Void)?
@@ -2825,6 +3002,10 @@ private final class ShortFeedCell: UICollectionViewCell {
     private let photoStage = ShortPhotoStageView()
     /// Holds the feed's `PlayerVideoView` while this cell is the page being watched.
     private let playerHost = UIView()
+    /// Where the picture and its cover are drawn, away from the comments over them (#1686).
+    var stageLift: CGAffineTransform = .identity {
+        didSet { for picture in [playerHost, stageArtwork, photoStage] { picture.transform = stageLift } }
+    }
     private let danmakuHost = UIView()
     private let bufferingSpinner = UIActivityIndicatorView(style: .large)
     private let errorStack = UIStackView()
@@ -2880,14 +3061,33 @@ private final class ShortFeedCell: UICollectionViewCell {
 
     // Bottom-left metadata
     private let metaStack = UIStackView()
+    /// The author, date and title, all of `metaStack` but the 弹 button.
+    private let captionStack = UIStackView()
+    /// 显示 AI 生成声明 (#1698).
+    var showsAINotice = false {
+        didSet { setAINotice(aiNoticeLabel.text ?? "") }
+    }
+    var hidesCaption = false {
+        didSet { captionStack.isHidden = hidesCaption }
+    }
     private let danmakuToggleButton = UIButton(type: .custom)
     private let authorButton = UIButton(type: .system)
+    /// What follows the author, nil before the cell shows a video.
+    private var shownPosted: String?
     private let dramaBadgePill = UIView()
     private let dramaBadgeDot = UIView()
     private let dramaBadgeLabel = UILabel()
     private let dramaTitleLabel = UILabel()
     private let captionLabel = UILabel()
     private let captionExpandButton = UIButton(type: .custom)
+    /// 查看原文 / 查看译文 under a caption 自动翻译 put into Chinese (#1651).
+    private let captionTranslateButton = UIButton(type: .custom)
+    private var captionTexts: (original: String, chinese: String)?
+    private var captionShowsOriginal = false
+    private let aiNoticeLabel = UILabel()
+    var onOpenMix: (() -> Void)?
+    /// 合集 · 某某某 · 第3集 (#1687), which lists the episodes.
+    private let mixButton = UIButton(configuration: .filled())
     private let audioMetaLabel = UILabel()
 
     // Bottom compact quick-action drama control bar (#1304: play/pause, danmaku, settings, quality, speed, episodes)
@@ -2899,6 +3099,8 @@ private final class ShortFeedCell: UICollectionViewCell {
     private let dramaQualityButton = UIButton(type: .system)
     private let dramaSpeedButton = UIButton(type: .system)
     private let dramaBarPrimaryButton = UIButton(type: .system)
+    /// 清屏 in one tap in 刷剧; a drama opened alone has it at the top.
+    private let dramaCleanButton = UIButton(type: .system)
 
     // Bottom hairline scrubber + drag-only centered clock pill
     private let scrubberContainer = ShortFeedScrubberContainerView()
@@ -2944,6 +3146,11 @@ private final class ShortFeedCell: UICollectionViewCell {
     private var isLiveRoomMode = false
     private var isDramaMode = false
     private var isControlsHidden = false
+    private var isCleanScreen = false
+    /// 隐藏进度条 for 红果: the bar shows only while paused, to seek with (#1711).
+    var hidesDramaProgress = false {
+        didSet { updateProgressAlpha() }
+    }
     private var isDanmakuOn = true
     private var collectCountBaseText = ""
     private var shareCountBaseText = ""
@@ -3002,6 +3209,8 @@ private final class ShortFeedCell: UICollectionViewCell {
         currentElapsedSec = 0
         captionLabel.numberOfLines = 2
         captionExpandButton.isHidden = true
+        setAINotice("")
+        setMix("")
         ambientPulseView.layer.removeAllAnimations()
         ambientPulseView.isHidden = true
         playerHost.subviews.forEach { $0.removeFromSuperview() }
@@ -3073,6 +3282,14 @@ private final class ShortFeedCell: UICollectionViewCell {
         photoStage.isPlaying = playing
         hairlineScrubber.isHidden = !urls.isEmpty
     }
+
+    /// A drag over the picture moves the scrubber too (#1689). The stage's width is the whole video, a minute at most.
+    func beginScrub() { hairlineScrubber.beginScrub() }
+    func scrub(by widths: CGFloat) {
+        let sec = CGFloat(scrubStartSec) + widths * CGFloat(min(totalDurationSec, 60))
+        hairlineScrubber.scrub(to: sec / CGFloat(totalDurationSec))
+    }
+    func endScrub() { hairlineScrubber.endScrub() }
 
     func leavePhotos() {
         photoStage.isPlaying = false
@@ -3313,6 +3530,7 @@ private final class ShortFeedCell: UICollectionViewCell {
     }
 
     private func setupScrubber() {
+        scrubberContainer.accessibilityIdentifier = "shortFeed.progress"
         scrubberContainer.translatesAutoresizingMaskIntoConstraints = false
         contentView.addSubview(scrubberContainer)
 
@@ -3486,6 +3704,15 @@ private final class ShortFeedCell: UICollectionViewCell {
         )
         dramaBarPrimaryButton.addTarget(self, action: #selector(didTapDramaBarPrimary), for: .touchUpInside)
 
+        configureCompactIconButton(
+            dramaCleanButton,
+            systemName: "eye",
+            size: 13.5,
+            accessibilityId: "shortFeed.dramaClean",
+            accessibilityLabel: "清屏"
+        )
+        dramaCleanButton.addAction(UIAction { [weak self] _ in self?.onEnterCleanScreen?() }, for: .touchUpInside)
+
         let spacer = UIView()
         spacer.isUserInteractionEnabled = false
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
@@ -3497,6 +3724,7 @@ private final class ShortFeedCell: UICollectionViewCell {
         dramaControlsStack.spacing = 2
         dramaControlsStack.translatesAutoresizingMaskIntoConstraints = false
         dramaControlsStack.addArrangedSubview(dramaPlayPauseButton)
+        dramaControlsStack.addArrangedSubview(dramaCleanButton)
         dramaControlsStack.addArrangedSubview(spacer)
         dramaControlsStack.addArrangedSubview(dramaDanmakuToggleButton)
         dramaControlsStack.addArrangedSubview(dramaDanmakuSettingsButton)
@@ -3528,6 +3756,8 @@ private final class ShortFeedCell: UICollectionViewCell {
             dramaQualityButton.heightAnchor.constraint(equalToConstant: 36),
             dramaSpeedButton.heightAnchor.constraint(equalToConstant: 36),
             dramaBarPrimaryButton.heightAnchor.constraint(equalToConstant: 36),
+            dramaCleanButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 32),
+            dramaCleanButton.heightAnchor.constraint(equalToConstant: 36),
         ])
     }
 
@@ -3755,22 +3985,55 @@ private final class ShortFeedCell: UICollectionViewCell {
         audioMetaLabel.shadowOffset = CGSize(width: 0, height: 1)
 
         metaStack.addArrangedSubview(danmakuToggleButton)
-        metaStack.addArrangedSubview(authorButton)
-        metaStack.addArrangedSubview(dramaBadgePill)
-        metaStack.addArrangedSubview(dramaTitleLabel)
-        metaStack.addArrangedSubview(captionLabel)
-        metaStack.addArrangedSubview(captionExpandButton)
-        metaStack.addArrangedSubview(audioMetaLabel)
+        metaStack.addArrangedSubview(captionStack)
+        captionStack.axis = .vertical
+        captionStack.alignment = .leading
+        captionStack.spacing = 6
+        captionStack.addArrangedSubview(authorButton)
+        captionStack.addArrangedSubview(dramaBadgePill)
+        captionStack.addArrangedSubview(dramaTitleLabel)
+        captionStack.addArrangedSubview(captionLabel)
+        captionStack.addArrangedSubview(captionExpandButton)
+        captionTranslateButton.titleLabel?.font = .systemFont(ofSize: 12, weight: .medium)
+        captionTranslateButton.setTitleColor(UIColor(white: 1.0, alpha: 0.76), for: .normal)
+        captionTranslateButton.contentHorizontalAlignment = .leading
+        captionTranslateButton.isHidden = true
+        captionTranslateButton.addAction(UIAction { [weak self] _ in
+            self?.captionShowsOriginal.toggle()
+            self?.showTranslatedCaption()
+        }, for: .touchUpInside)
+        captionStack.addArrangedSubview(captionTranslateButton)
+        aiNoticeLabel.font = .systemFont(ofSize: 12, weight: .medium)
+        aiNoticeLabel.textColor = UIColor(white: 1.0, alpha: 0.72)
+        aiNoticeLabel.shadowColor = UIColor.black.withAlphaComponent(0.48)
+        aiNoticeLabel.shadowOffset = CGSize(width: 0, height: 1)
+        aiNoticeLabel.isHidden = true
+        captionStack.addArrangedSubview(aiNoticeLabel)
+        captionStack.addArrangedSubview(audioMetaLabel)
+        mixButton.configuration?.baseBackgroundColor = UIColor.black.withAlphaComponent(0.36)
+        mixButton.configuration?.baseForegroundColor = .white
+        mixButton.configuration?.background.cornerRadius = 8
+        mixButton.configuration?.contentInsets = NSDirectionalEdgeInsets(top: 7, leading: 10, bottom: 7, trailing: 10)
+        mixButton.configuration?.image = UIImage(systemName: "rectangle.stack.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold))
+        mixButton.configuration?.imagePadding = 6
+        mixButton.configuration?.titleLineBreakMode = .byTruncatingMiddle // keeps the episode after a long name
+        mixButton.isHidden = true
+        mixButton.addAction(UIAction { [weak self] _ in self?.onOpenMix?() }, for: .touchUpInside)
+        captionStack.addArrangedSubview(mixButton)
         metaStack.setCustomSpacing(10, after: danmakuToggleButton)
-        metaStack.setCustomSpacing(3, after: captionLabel)
+        captionStack.setCustomSpacing(3, after: captionLabel)
 
         metaLeadingConstraint = metaStack.leadingAnchor.constraint(equalTo: overlayContainer.leadingAnchor, constant: 14)
         metaBottomToScrubber = metaStack.bottomAnchor.constraint(equalTo: scrubberContainer.topAnchor, constant: -10)
         metaBottomToDramaBar = metaStack.bottomAnchor.constraint(equalTo: dramaBar.topAnchor, constant: -12)
+        // With nothing in it the stack has no height of its own, and the subtitles sit on its top.
+        let emptyMeta = metaStack.heightAnchor.constraint(equalToConstant: 0)
+        emptyMeta.priority = UILayoutPriority(1)
 
         NSLayoutConstraint.activate([
             metaLeadingConstraint,
             metaStack.trailingAnchor.constraint(equalTo: rightRail.leadingAnchor, constant: -14),
+            emptyMeta,
             metaBottomToScrubber,
         ])
     }
@@ -3955,9 +4218,10 @@ private final class ShortFeedCell: UICollectionViewCell {
 
     // MARK: - Dynamic Insets
 
-    func updateOverlayInsets(top: CGFloat, bottom: CGFloat, leading: CGFloat, trailing: CGFloat, embedded: Bool) {
+    func updateOverlayInsets(top: CGFloat, bottom: CGFloat, leading: CGFloat, trailing: CGFloat, embedded: Bool, danmakuBehindHeader: Bool) {
         let safeTop = top > 0 ? top : 44
-        danmakuTopConstraint.constant = safeTop + 56
+        // Under the tabs of an embedded feed (#1700), or at the top as 精选's player has them (#1639).
+        danmakuTopConstraint.constant = safeTop + (embedded && !danmakuBehindHeader ? 56 : 6)
         scrubberBottomConstraint.constant = -max(bottom + 4, 12)
         scrubberLeadingConstraint.constant = leading + 14
         scrubberTrailingConstraint.constant = -(trailing + 14)
@@ -4058,6 +4322,46 @@ private final class ShortFeedCell: UICollectionViewCell {
         liveTitleQualityButton.setAttributedTitle(attr, for: .normal)
     }
 
+    /// The author, and after it when and where the video was posted (#1467), as "@作者 · 2026-12-13 · 广东".
+    /// An empty `posted` keeps what a richer source has already given.
+    func setAuthor(_ author: String, posted: String) {
+        if let shownPosted, posted.isEmpty || posted == shownPosted { return }
+        shownPosted = posted
+        let title = NSMutableAttributedString(
+            string: "@\(author)",
+            attributes: [
+                .font: UIFont.systemFont(ofSize: 17, weight: .bold),
+                .foregroundColor: UIColor.white,
+                .shadow: Self.textShadow,
+            ]
+        )
+        if !posted.isEmpty {
+            title.append(NSAttributedString(
+                string: " · \(posted)",
+                attributes: [
+                    .font: UIFont.systemFont(ofSize: 13, weight: .regular),
+                    .foregroundColor: UIColor(white: 1.0, alpha: 0.72),
+                    .shadow: Self.textShadow,
+                ]
+            ))
+        }
+        authorButton.setAttributedTitle(title, for: .normal)
+    }
+
+    /// 抖音's words under the caption that AI made the video or may have (#1685), gone when there are none.
+    func setAINotice(_ notice: String) {
+        aiNoticeLabel.text = notice
+        aiNoticeLabel.isHidden = !showsAINotice || notice.isEmpty
+    }
+
+    /// The bar of the 合集 the video is in, gone for "".
+    func setMix(_ title: String) {
+        guard mixButton.accessibilityLabel != title else { return }
+        mixButton.accessibilityLabel = title
+        mixButton.configuration?.attributedTitle = AttributedString("\(title) ›", attributes: AttributeContainer([.font: UIFont.systemFont(ofSize: 13, weight: .semibold)]))
+        mixButton.isHidden = title.isEmpty
+    }
+
     func configureShortVideo(
         card: MediaCard,
         liked: Bool,
@@ -4079,7 +4383,6 @@ private final class ShortFeedCell: UICollectionViewCell {
     ) {
         self.isLiveRoomMode = false
         self.isDramaMode = card.source == .hongguo
-        self.isControlsHidden = false
         self.isPaused = isPaused
         self.totalDurationSec = max(card.durationSec, 60)
         self.currentAccent = Theme.accent(for: card.source)
@@ -4119,46 +4422,20 @@ private final class ShortFeedCell: UICollectionViewCell {
         dramaTitleLabel.isHidden = true
         captionLabel.isHidden = false
 
-        let authorAttr = NSMutableAttributedString(
-            string: "@\(card.author)",
-            attributes: [
-                .font: UIFont.systemFont(ofSize: 17, weight: .bold),
-                .foregroundColor: UIColor.white,
-                .shadow: Self.textShadow,
-            ]
-        )
-        if !card.publishedText.isEmpty {
-            authorAttr.append(NSAttributedString(
-                string: " · \(card.publishedText)",
-                attributes: [
-                    .font: UIFont.systemFont(ofSize: 13, weight: .regular),
-                    .foregroundColor: UIColor(white: 1.0, alpha: 0.72),
-                    .shadow: Self.textShadow,
-                ]
-            ))
-        }
-        authorButton.setAttributedTitle(authorAttr, for: .normal)
+        shownPosted = nil
+        setAuthor(card.author, posted: card.postedText)
+        setAINotice(card.aiNotice)
 
         let fullCaption: String
         if card.source.isTimelineLayout {
             fullCaption = XTimelinePostModel(card: card).bodyText // its title is cut, its subtitle the video's length
         } else {
-            fullCaption = card.subtitle.isEmpty ? card.title : "\(card.title)  \(card.subtitle)"
+            let title = card.source.player.hidesTitle ? "" : card.title
+            fullCaption = [title, card.subtitle].filter { !$0.isEmpty }.joined(separator: "  ")
         }
-        let para = NSMutableParagraphStyle()
-        para.lineSpacing = 2.5
-        captionLabel.attributedText = NSAttributedString(
-            string: fullCaption,
-            attributes: [
-                .font: UIFont.systemFont(ofSize: 14.5, weight: .regular),
-                .foregroundColor: UIColor(white: 1.0, alpha: 0.94),
-                .paragraphStyle: para,
-                .shadow: Self.textShadow,
-            ]
-        )
-        captionLabel.numberOfLines = 2
-        canExpandCaption = fullCaption.count > 34
-        refreshCaptionExpandButton()
+        captionTexts = nil
+        captionTranslateButton.isHidden = true
+        showCaption(fullCaption)
 
         var metaTags: [String] = []
         if card.source == .tiktok && showBilingualCaption {
@@ -4196,7 +4473,6 @@ private final class ShortFeedCell: UICollectionViewCell {
     ) {
         self.isLiveRoomMode = false
         self.isDramaMode = true
-        self.isControlsHidden = isControlsHidden
         self.isPaused = isPaused
         self.totalDurationSec = max(card.durationSec, 60)
         self.currentAccent = Theme.accent(for: .hongguo)
@@ -4243,6 +4519,7 @@ private final class ShortFeedCell: UICollectionViewCell {
 
         applyDramaSynopsisAndMeta(card: card, leadingMeta: [])
 
+        dramaCleanButton.isHidden = false
         configureDramaBarPrimaryTitle(
             primary: total > 1 ? "选集(\(total))" : "选集",
             secondary: nil
@@ -4250,7 +4527,7 @@ private final class ShortFeedCell: UICollectionViewCell {
 
         updatePlaybackTime(elapsed: elapsedSec, duration: totalDurationSec)
         updatePauseVisual(animated: false)
-        setCleanScreen(isCleanScreen || isControlsHidden, animated: false)
+        setCleanScreen(isCleanScreen, controlsHidden: isControlsHidden, animated: false)
         startAmbientMotionIfPlaying()
     }
 
@@ -4271,7 +4548,6 @@ private final class ShortFeedCell: UICollectionViewCell {
     ) {
         self.isLiveRoomMode = false
         self.isDramaMode = true
-        self.isControlsHidden = isControlsHidden
         self.isPaused = isPaused
         self.totalDurationSec = max(episode.durationSec, 60)
         self.currentAccent = Theme.accent(for: card.source)
@@ -4321,6 +4597,7 @@ private final class ShortFeedCell: UICollectionViewCell {
         }
         applyDramaSynopsisAndMeta(card: card, leadingMeta: leadingMeta)
 
+        dramaCleanButton.isHidden = true
         configureDramaBarPrimaryTitle(
             primary: totalEpisodes > 1 ? "选集(\(epNum)/\(totalEpisodes))" : "选集",
             secondary: nil
@@ -4328,7 +4605,7 @@ private final class ShortFeedCell: UICollectionViewCell {
 
         updatePlaybackTime(elapsed: elapsedSec, duration: totalDurationSec)
         updatePauseVisual(animated: false)
-        setCleanScreen(isCleanScreen || isControlsHidden, animated: false)
+        setCleanScreen(isCleanScreen, controlsHidden: isControlsHidden, animated: false)
         startAmbientMotionIfPlaying()
     }
 
@@ -4501,8 +4778,7 @@ private final class ShortFeedCell: UICollectionViewCell {
     }
 
     func setDramaControlsHidden(_ hidden: Bool, animated: Bool) {
-        isControlsHidden = hidden
-        setCleanScreen(hidden, animated: animated)
+        setCleanScreen(false, controlsHidden: hidden, animated: animated)
     }
 
     // MARK: - Live State Updates
@@ -4683,21 +4959,63 @@ private final class ShortFeedCell: UICollectionViewCell {
         liveFollowButton.setTitle(followed ? "已关注" : "关注", for: .normal)
     }
 
-    func setCleanScreen(_ clean: Bool, animated: Bool) {
+    /// 清屏 takes everything off the picture; `controlsHidden`, a tap on a drama, leaves the progress bar faint.
+    func setCleanScreen(_ clean: Bool, controlsHidden: Bool = false, animated: Bool) {
+        isCleanScreen = clean
+        isControlsHidden = controlsHidden
+        let alpha: CGFloat = clean || controlsHidden ? 0 : 1
         let updates = {
-            self.overlayContainer.alpha = clean ? 0 : 1
-            self.subtitleContainer.alpha = clean ? 0 : 1
-            self.scrubberContainer.alpha = clean ? 0.28 : 1
-            self.liveChatStreamView.alpha = clean ? 0 : 1
-            self.liveBottomBar.alpha = clean ? 0 : 1
-            self.liveStreamerPill.alpha = clean ? 0 : 1
-            self.liveViewerPill.alpha = clean ? 0 : 1
+            self.overlayContainer.alpha = alpha
+            self.subtitleContainer.alpha = alpha
+            self.updateProgressAlpha()
+            self.liveChatStreamView.alpha = alpha
+            self.liveBottomBar.alpha = alpha
+            self.liveStreamerPill.alpha = alpha
+            self.liveViewerPill.alpha = alpha
         }
         if animated {
             UIView.animate(withDuration: 0.22, animations: updates)
         } else {
             updates()
         }
+    }
+
+    private func updateProgressAlpha() {
+        let hidden = isCleanScreen || hidesDramaProgress && isDramaMode && !isPaused
+        scrubberContainer.alpha = hidden ? 0 : isControlsHidden ? 0.28 : 1
+    }
+
+    private func showCaption(_ text: String) {
+        let para = NSMutableParagraphStyle()
+        para.lineSpacing = 2.5
+        captionLabel.attributedText = NSAttributedString(
+            string: text,
+            attributes: [
+                .font: UIFont.systemFont(ofSize: 14.5, weight: .regular),
+                .foregroundColor: UIColor(white: 1.0, alpha: 0.94),
+                .paragraphStyle: para,
+                .shadow: Self.textShadow,
+            ]
+        )
+        isCaptionExpanded = false
+        captionLabel.numberOfLines = 2
+        canExpandCaption = text.count > 34
+        refreshCaptionExpandButton()
+    }
+
+    /// Puts `chinese` in the place of `title` in the caption shown, with a way back.
+    func translateCaption(title: String, chinese: String) {
+        guard let original = captionLabel.attributedText?.string, original.contains(title) else { return }
+        captionTexts = (original, original.replacingOccurrences(of: title, with: chinese))
+        captionShowsOriginal = false
+        showTranslatedCaption()
+    }
+
+    private func showTranslatedCaption() {
+        guard let captionTexts else { return }
+        showCaption(captionShowsOriginal ? captionTexts.original : captionTexts.chinese)
+        captionTranslateButton.setTitle(captionShowsOriginal ? "查看译文" : "已自动翻译 · 查看原文", for: .normal)
+        captionTranslateButton.isHidden = false
     }
 
     private func refreshCaptionExpandButton() {
@@ -4719,6 +5037,7 @@ private final class ShortFeedCell: UICollectionViewCell {
         let apply = {
             self.pauseIndicator.alpha = self.isPaused ? 1 : 0
             self.pauseIndicator.transform = self.isPaused ? .identity : CGAffineTransform(scaleX: 1.22, y: 1.22)
+            self.updateProgressAlpha()
         }
         if animated {
             UIView.animate(withDuration: 0.2, animations: apply)
@@ -4807,11 +5126,12 @@ private final class ShortFeedCell: UICollectionViewCell {
         }
 
         guard !isLiveRoomMode else {
-            // In live rooms, only track double-tap burst window (never pause live stream on single tap).
+            // A single tap never pauses a live stream: it enters the room, once no second tap makes it a heart burst.
             pendingSingleTapTask = Task { @MainActor [weak self] in
                 try? await Task.sleepCompat(milliseconds: 280)
                 guard !Task.isCancelled, let self else { return }
                 self.pendingSingleTapTask = nil
+                self.onEnterLiveRoom?()
             }
             return
         }
@@ -5405,13 +5725,31 @@ private final class HairlineScrubberView: UIControl {
         thumbDot.layer.cornerRadius = dotSize / 2
     }
 
-    override func beginTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
+    func beginScrub() {
         isDragging = true
         onBeginScrub?()
-        updateProgress(for: touch)
         UIView.animate(withDuration: 0.14) {
             self.layoutTrack()
         }
+    }
+
+    func scrub(to value: CGFloat) {
+        progress = min(max(value, 0), 1)
+        layoutTrack()
+        onValueChanged?(progress)
+    }
+
+    func endScrub() {
+        isDragging = false
+        UIView.animate(withDuration: 0.16) {
+            self.layoutTrack()
+        }
+        onEndScrub?(progress)
+    }
+
+    override func beginTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
+        beginScrub()
+        updateProgress(for: touch)
         return true
     }
 
@@ -5424,27 +5762,15 @@ private final class HairlineScrubberView: UIControl {
         if let touch {
             updateProgress(for: touch)
         }
-        finishDragging()
+        endScrub()
     }
 
     override func cancelTracking(with event: UIEvent?) {
-        finishDragging()
+        endScrub()
     }
 
     private func updateProgress(for touch: UITouch) {
-        let w = max(bounds.width, 1)
-        let x = touch.location(in: self).x
-        progress = min(max(x / w, 0), 1)
-        layoutTrack()
-        onValueChanged?(progress)
-    }
-
-    private func finishDragging() {
-        isDragging = false
-        UIView.animate(withDuration: 0.16) {
-            self.layoutTrack()
-        }
-        onEndScrub?(progress)
+        scrub(to: touch.location(in: self).x / max(bounds.width, 1))
     }
 }
 
@@ -5461,7 +5787,11 @@ final class DramaEpisodeSheetController: UIViewController {
     private let card: MediaCard
     private let initialDetail: MediaDetailData
     private var displayedCard: MediaCard
-    private var allEpisodes: [EpisodeItem]
+    var downloadStore: AppStore?
+    private let downloadButton = UIButton(type: .system)
+    private var allEpisodes: [EpisodeItem] {
+        didSet { downloadButton.isHidden = downloadStore == nil || allEpisodes.count <= 1 }
+    }
     private let currentEpisodeIndex: Int
     private let accent: UIColor
     private let interfaceStyle: UIUserInterfaceStyle
@@ -5725,7 +6055,20 @@ final class DramaEpisodeSheetController: UIViewController {
 
         view.addSubview(titleLabel)
         view.addSubview(countLabel)
-        view.addSubview(sortButton)
+        downloadButton.setTitle("多选下载", for: .normal)
+        downloadButton.titleLabel?.font = .systemFont(ofSize: 13)
+        downloadButton.isHidden = downloadStore == nil || allEpisodes.count <= 1 || initialDetail.routes.isEmpty
+        downloadButton.addAction(UIAction { [weak self] _ in
+            guard let self, let store = self.downloadStore else { return }
+            let route = self.loadedSeasonDetails[self.displayedCard.id]?.routes.first { $0.episodes == self.allEpisodes }
+            EpisodeBatchDownloadSheetController(
+                card: self.displayedCard, store: store, routeId: route?.id ?? "", episodes: self.allEpisodes
+            ).show(from: self)
+        }, for: .touchUpInside)
+        let actions = UIStackView(arrangedSubviews: [downloadButton, sortButton])
+        actions.spacing = 6
+        actions.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(actions)
         view.addSubview(closeButton)
 
         NSLayoutConstraint.activate([
@@ -5734,15 +6077,15 @@ final class DramaEpisodeSheetController: UIViewController {
 
             countLabel.leadingAnchor.constraint(equalTo: titleLabel.trailingAnchor, constant: 8),
             countLabel.firstBaselineAnchor.constraint(equalTo: titleLabel.firstBaselineAnchor),
-            countLabel.trailingAnchor.constraint(lessThanOrEqualTo: sortButton.leadingAnchor, constant: -8),
+            countLabel.trailingAnchor.constraint(lessThanOrEqualTo: actions.leadingAnchor, constant: -8),
 
             closeButton.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -14),
             closeButton.centerYAnchor.constraint(equalTo: titleLabel.centerYAnchor),
             closeButton.widthAnchor.constraint(equalToConstant: 28),
             closeButton.heightAnchor.constraint(equalToConstant: 28),
 
-            sortButton.trailingAnchor.constraint(equalTo: closeButton.leadingAnchor, constant: -8),
-            sortButton.centerYAnchor.constraint(equalTo: titleLabel.centerYAnchor),
+            actions.trailingAnchor.constraint(equalTo: closeButton.leadingAnchor, constant: -8),
+            actions.centerYAnchor.constraint(equalTo: titleLabel.centerYAnchor),
         ])
     }
 
