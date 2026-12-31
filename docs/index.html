@@ -1044,8 +1044,9 @@
     }
 
     /* Keep padding/margins off hidden=until-found panels directly; place them on .mode-panel-inner */
-    .mode-panels { display: grid; }
-    .mode-panel { grid-area: 1 / 1; }
+    .mode-panels { display: grid; align-items: start; }
+    .mode-panel { grid-area: 1 / 1; position: relative; z-index: 1; }
+    .mode-panel[hidden] { pointer-events: none; z-index: 0; }
     .mode-panel-inner {
       display: flex;
       flex-direction: column;
@@ -1263,8 +1264,9 @@
       border-block-end: 2px solid var(--accent);
     }
     /* Keep padding/margins off hidden=until-found panels directly; place them on .os-pane-inner */
-    .os-panels { display: grid; }
-    .os-pane { grid-area: 1 / 1; }
+    .os-panels { display: grid; align-items: start; }
+    .os-pane { grid-area: 1 / 1; position: relative; z-index: 1; }
+    .os-pane[hidden] { pointer-events: none; z-index: 0; }
     .os-pane-inner {
       display: grid;
       grid-template-columns: 1.12fr 1fr;
@@ -3295,7 +3297,22 @@
         .then((rel) => {
           if (!rel) return;
           const assets = Array.isArray(rel.assets) ? rel.assets : [];
-          const find = (re) => assets.find((a) => re.test(a.name));
+          const parseVer = (name) => {
+            const m = String(name || "").match(/-(\d+(?:\.\d+)+)-/);
+            return m ? m[1].split(".").map(Number) : [0];
+          };
+          const cmpVer = (a, b) => {
+            const n = Math.max(a.length, b.length);
+            for (let i = 0; i < n; i++) {
+              const d = (a[i] || 0) - (b[i] || 0);
+              if (d !== 0) return d;
+            }
+            return 0;
+          };
+          const find = (re) =>
+            assets
+              .filter((a) => re.test(a.name))
+              .sort((a, b) => cmpVer(parseVer(b.name), parseVer(a.name)))[0];
           for (const id of ["mobileReleasePill", "dlMobileGh1", "dlMobileGh2"]) {
             document.getElementById(id).href = rel.html_url;
           }
