@@ -124,6 +124,14 @@ func (d *downloads) saveLocked() {
 // core's port and token change at every start.
 func (d *downloads) viewLocked(j *dlJob) DownloadItem {
 	it := j.Item
+	if it.Source == ModeHongguo && it.Status == DownloadCompleted {
+		if h := d.c.privateHongguo(); h != nil {
+			entry, _ := h.hist.Get(it.ID)
+			ep := hg.Episode{ID: it.EpisodeID, Index: it.EpisodeIndex + 1, Duration: time.Duration(it.DurationSec) * time.Second}
+			it.PositionSec = int(entry.ResumePosition(ep).Seconds())
+			it.Watched = entry.HasWatched(ep.ID, ep.Index)
+		}
+	}
 	it.FilePath, it.FileURL, it.DanmakuEndpoint = "", "", ""
 	if it.Title == "" { // some MyTV sites leave the name out of a film's detail
 		h, _ := d.c.env.hub.Get(hubSource(it.Source), it.ID)
@@ -175,7 +183,7 @@ func (d *downloads) changedLocked(j *dlJob) DownloadItem {
 
 // watched keeps how far p's episode was played on its finished download, which
 // then plays on from there (#1542). One played through starts over.
-func (d *downloads) watched(p ProgressReport) {
+func (d *downloads) watched(p ProgressReport, private bool) {
 	if p.PositionSec <= 0 && !p.Finished {
 		return
 	}
@@ -184,6 +192,9 @@ func (d *downloads) watched(p ProgressReport) {
 	d.update(p.Source, p.ID, func(it *DownloadItem) bool {
 		if it.EpisodeIndex != p.EpisodeIndex || it.Status != DownloadCompleted {
 			return false
+		}
+		if private {
+			return true // Notify from the account history without changing the shared position.
 		}
 		it.PositionSec, it.DurationSec = p.PositionSec, p.DurationSec
 		if through {

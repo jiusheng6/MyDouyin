@@ -134,6 +134,7 @@ type tvPlayer struct {
 	epScroll     ui.ScrollState
 	detailScroll ui.ScrollState
 	liveList     ui.ListState
+	liveRail     ui.ListState
 
 	cues       []tvbox.SubtitleCue
 	cueIndex   tvbox.SubtitleIndex
@@ -1841,7 +1842,8 @@ func (a *app) tvToggleFavorite(tp *tvPlayer) {
 
 // --- Live ---
 
-// tvOpenLive plays ch from its first line, on a 直播 page over the current one.
+// tvOpenLive plays ch from its first line, on a 直播 page over the current
+// one, whose drawer opens at ch in its group.
 func (a *app) tvOpenLive(ch tvbox.LiveChannel) {
 	a.ensureTV()
 	if len(ch.URLs) == 0 {
@@ -1849,6 +1851,12 @@ func (a *app) tvOpenLive(ch tvbox.LiveChannel) {
 		return
 	}
 	tp := &tvPlayer{live: true, channel: ch, subIdx: -1}
+	t := a.tv
+	t.selectLiveGroupOf(ch)
+	tp.liveRail.ScrollTo(t.liveGroupIdx, ui.Center)
+	if i := slices.IndexFunc(t.liveChannels(), func(o tvbox.LiveChannel) bool { return o.Name == ch.Name && o.Group == ch.Group }); i >= 0 {
+		tp.liveList.ScrollTo(i, ui.Center)
+	}
 	a.tvPushPlayer(&tvPage{kind: tvPageLive, title: ch.Name}, tp)
 	a.tvOpenStream(tp, 0)
 }
@@ -3620,21 +3628,51 @@ func tvTag(c *ui.Context, s string, color ui.Color) {
 
 // tvLiveDrawerBody lists the live groups and channels beside the live player.
 func (a *app) tvLiveDrawerBody(c *ui.Context, t *tvApp, tp *tvPlayer) {
-	if len(t.liveGroups) > 1 {
-		ui.ScrollHorizontal(c.Key("tv-live-dgroups")).Height(30+barGutter).Padding(10, 14, barGutter, 14).Gap(6).AlignItems(ui.Center).Children(func() {
-			for i, g := range t.liveGroups {
-				if a.rrPill(c, fmt.Sprintf("tv-ldg:%d", i), g.Name, i == t.liveGroupIdx && t.liveFilter == "") {
-					t.liveGroupIdx, t.liveFilter = i, ""
-					tp.liveList = ui.ListState{}
-				}
-			}
+	ui.Row(c.Key("tv-live-dmenu")).Grow(1).MinHeight(0).AlignItems(ui.Stretch).Children(func() {
+		if len(t.liveGroups) > 1 {
+			a.tvLiveGroupRail(c, "tv-ldg", t, &tp.liveRail, &tp.liveList, 124)
+			ui.Box(c).Width(1).Background(pal.hairline).Shrink(0)
+		}
+		ui.Column(c.Key("tv-live-dchannels")).Grow(1).Basis(0).MinWidth(0).MinHeight(0).AlignItems(ui.Stretch).Children(func() {
+			a.tvLiveDrawerChannels(c, t, tp)
 		})
-	}
+	})
+}
+
+// tvLiveGroupRail is the left column of a live channel menu (#1884): every
+// group with its channel count. Picking one shows its channels in list from
+// the top, and clears the filter.
+func (a *app) tvLiveGroupRail(c *ui.Context, key string, t *tvApp, rail, list *ui.ListState, width float32) {
+	ui.Column(c.Key(key + "-rail")).Width(width).Shrink(0).MinHeight(0).AlignItems(ui.Stretch).Children(func() {
+		ui.List(c.Key(key+"-list"), rail, len(t.liveGroups), func(i int) {
+			g := t.liveGroups[i]
+			active := i == t.liveGroupIdx && t.liveFilter == ""
+			row := ui.ButtonBase(c.Key(fmt.Sprintf("%s:%d", key, i))).Row().Height(38).Margin(1, 10, 1, 6).PaddingX(10).Gap(6).Radius(8).
+				AlignItems(ui.Center).FocusRing(false).Label(tl(fmt.Sprintf("%s %d", g.Name, len(g.Channels))))
+			switch {
+			case active:
+				row.Background(pal.accent.Alpha(0.14))
+			case row.Hovered():
+				row.Background(pal.hover)
+			}
+			row.Children(func() {
+				ui.Text(c, tl(g.Name)).FontSize(13).FontWeight(boldWeight(onOff(active, 700, 500))).TextColor(onOff(active, pal.accent, pal.text)).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+				ui.Text(c, tl(fmt.Sprint(len(g.Channels)))).FontSize(11).TextColor(onOff(active, pal.accent, pal.faint)).SingleLine().Shrink(0)
+			})
+			if row.Clicked() {
+				t.liveGroupIdx, t.liveFilter = i, ""
+				*list = ui.ListState{}
+			}
+		}).Grow(1).Padding(6, 0, 10, 0)
+	})
+}
+
+func (a *app) tvLiveDrawerChannels(c *ui.Context, t *tvApp, tp *tvPlayer) {
 	chs := t.liveChannels()
 	ui.List(c.Key(fmt.Sprintf("tv-live-dlist:%d", t.liveGroupIdx)), &tp.liveList, len(chs), func(i int) {
 		ch := chs[i]
 		active := ch.Name == tp.channel.Name && ch.Group == tp.channel.Group
-		row := ui.ButtonBase(c.Key(fmt.Sprintf("tv-ldch:%d:%s", i, ch.Name))).Row().Height(40).Margin(2, 10).PaddingX(12).Gap(10).Radius(8).
+		row := ui.ButtonBase(c.Key(fmt.Sprintf("tv-ldch:%d:%s", i, ch.Name))).Row().Height(40).Margin(2, 8).PaddingX(10).Gap(10).Radius(8).
 			AlignItems(ui.Center).FocusRing(false).Label(tl(ch.Name))
 		switch {
 		case active:

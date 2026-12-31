@@ -78,7 +78,7 @@ func pidsWithPayload(ts []byte) map[uint16]bool {
 // the sound alone, every segment of it, from audio.ts (#26).
 func TestSplitServesPictureAndSoundApart(t *testing.T) {
 	cdn := splitCDN(t, "#EXTM3U\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-TARGETDURATION:2\n#EXTINF:2.0,\na.ts\n#EXTINF:2.0,\nb.ts\n#EXTINF:2.0,\nc.ts\n#EXT-X-ENDLIST\n")
-	u, _ := splitProxy(t, cdn)
+	u, split := splitProxy(t, cdn)
 
 	master := string(get(t, u))
 	variants := playlistURL.FindAllString(master, -1)
@@ -108,6 +108,11 @@ func TestSplitServesPictureAndSoundApart(t *testing.T) {
 	snd := get(t, u[:strings.LastIndexByte(u, '/')+1]+"audio.ts?from=0")
 	if v, _ := tsStreams(snd, isVideoStreamType); len(v) != 0 {
 		t.Fatalf("audio.ts's PMT lists video %v", v)
+	}
+	// Its first picture decodes at 126000 and shows at 133200; the sound
+	// begins at 131130 (#1829).
+	if lead := split.leadOf(0); lead != -57*time.Millisecond {
+		t.Fatalf("the picture's clock begins %v after the sound, want -57ms", lead)
 	}
 	if p := pidsWithPayload(snd); p[video[0]] || !p[sound[0]] {
 		t.Fatalf("audio.ts carries %v, want sound %d and no video %d", p, sound[0], video[0])

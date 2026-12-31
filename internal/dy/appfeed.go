@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -200,9 +201,16 @@ func webAweme(a omodel.Aweme) aweme {
 				}
 			}
 		}
-		if al.Music != nil {
-			m := alloc(&w.Music)
-			m.Title, m.PlayURL = al.Music.Title, addr{URLs: al.Music.PlayURLs}
+	}
+	music := a.Music
+	if a.PhotoAlbum != nil {
+		music = cmp.Or(a.PhotoAlbum.Music, music)
+	}
+	if music != nil {
+		m := alloc(&w.Music)
+		m.Title, m.Author, m.PlayURL = music.Title, music.Author, addr{URLs: music.PlayURLs}
+		if music.ID != 0 {
+			m.ID = flexID(strconv.FormatInt(music.ID, 10))
 		}
 	}
 	if m := a.Mix; m != nil {

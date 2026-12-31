@@ -72,6 +72,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.margbug.mydouyin.tv.image.savedPost
 import dev.margbug.mydouyin.tv.core.Aspect
 import dev.margbug.mydouyin.tv.core.CommentPage
 import dev.margbug.mydouyin.tv.core.CoreException
@@ -866,7 +867,7 @@ internal fun PhoneDetailScreen(
                     add(MoreRow(PhoneIcons.Comment, "查看$commentLabel", ::openComments))
                     if (canDownload && activeDet != null) add(MoreRow(PhoneIcons.Download, "离线下载", ::download))
                     if (canBatch) add(MoreRow(PhoneIcons.ListIcon, "多选下载") { batchOpen = true })
-                    if (activeCard.cover.isNotBlank()) add(MoreRow(PhoneIcons.Grid, "保存封面") { vm.downloadCover(vm.coverUrl(activeCard)) })
+                    if (activeCard.cover.isNotBlank()) add(MoreRow(PhoneIcons.Grid, "保存封面") { vm.downloadCover(vm.coverUrl(activeCard), vm.savedPost(activeCard)) })
                     if (novel != null) add(MoreRow(PhoneIcons.BookOpen, "阅读原著小说") { vm.openReader(novel) })
                     add(MoreRow(PhoneIcons.Share, "分享给好友", ::share))
                 }

@@ -71,6 +71,7 @@ import androidx.compose.ui.unit.sp
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import coil3.compose.AsyncImage
+import dev.margbug.mydouyin.tv.image.savedPost
 import dev.margbug.mydouyin.tv.core.MediaCard
 import dev.margbug.mydouyin.tv.core.PostBlock
 import dev.margbug.mydouyin.tv.core.authorAvatarUrl
@@ -255,7 +256,7 @@ internal fun DynamicPostModal(vm: AppViewModel) {
             onSelect = { vm.selectDynamicPostImage(it, images.size) },
             onStep = { vm.stepDynamicPostImage(it, images.size) },
             onClose = { vm.setDynamicPostFullscreen(false) },
-            onSave = vm::downloadImages,
+            onSave = { vm.downloadImages(it, vm.savedPost(ui.card), images) },
         )
         return
     }
@@ -307,7 +308,7 @@ internal fun DynamicPostModal(vm: AppViewModel) {
                 if (!isTv && images.isNotEmpty()) {
                     PillButton(
                         if (images.size > 1) "保存全部 ${images.size} 张图片" else "保存图片",
-                        { vm.downloadImages(images) },
+                        { vm.downloadImages(images, vm.savedPost(ui.card)) },
                         leading = Glyph.Download,
                     )
                 }

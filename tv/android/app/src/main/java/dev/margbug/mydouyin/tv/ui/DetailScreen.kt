@@ -47,6 +47,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
+import dev.margbug.mydouyin.tv.image.savedPost
 import dev.margbug.mydouyin.tv.core.Aspect
 import dev.margbug.mydouyin.tv.core.Detail
 import dev.margbug.mydouyin.tv.core.Episode
@@ -317,7 +318,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.detailBody(
                 PillButton(label, { vm.toggleDetailAction(InteractAction.COLLECT) }, selected = det.collected, leading = if (det.collected) Glyph.Star else Glyph.StarOutline)
             }
             if (card.cover.isNotBlank()) {
-                PillButton("下载封面", { vm.downloadCover(vm.coverUrl(card)) }, leading = Glyph.Download)
+                PillButton("下载封面", { vm.downloadCover(vm.coverUrl(card), vm.savedPost(card)) }, leading = Glyph.Download)
             }
             if (det.canFollow) {
                 val producer = card.producer

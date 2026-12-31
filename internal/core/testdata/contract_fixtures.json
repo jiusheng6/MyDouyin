@@ -73,6 +73,13 @@
         "canQr": true,
         "canImport": false
       },
+      "hongguo": {
+        "signedIn": true,
+        "account": "家人甲",
+        "canQr": true,
+        "canImport": false,
+        "multiAccount": true
+      },
       "live": {
         "signedIn": false,
         "account": "",

@@ -36,6 +36,7 @@ func TestAppVideosMatchTheWebs(t *testing.T) {
 			CoverURL: "http://c", OriginCoverURL: "http://o", PlayAddr: appStream("top", 576, 1024, 300, false),
 			Meta: `{"loudness":"-11.7","peak":"1"}`,
 		},
+		Music:      &omodel.Music{ID: 7332983895517825026, Title: "Monsters", Author: "Katie Sky"},
 		Stats:      omodel.Statistics{DiggCount: 10, CommentCount: 2, CollectCount: 3, ShareCount: 4},
 		Mix:        &omodel.MixInfo{MixID: "mx", MixName: "合集", Episode: 3, UpdatedTo: 11},
 		Chapters:   []omodel.Chapter{{Desc: "开头", Timestamp: 1500}},
@@ -54,6 +55,9 @@ func TestAppVideosMatchTheWebs(t *testing.T) {
 	}
 	if v.PlayURL != appPlay+"top" || !slices.Equal(v.PlayBackupURLs, []string{"https://cdn.example/top"}) || v.W != 576 || v.H != 1024 || v.Duration != 6067*time.Millisecond {
 		t.Errorf("stream: %+v", v)
+	}
+	if v.Music.ID != "7332983895517825026" || v.Music.Title != "Monsters" || v.Music.Author != "Katie Sky" {
+		t.Errorf("music: %+v", v.Music)
 	}
 	if v.Cover != "http://c" || v.Poster != "http://o" || !v.Loudness.Valid {
 		t.Errorf("poster %q loudness %+v", v.Poster, v.Loudness)

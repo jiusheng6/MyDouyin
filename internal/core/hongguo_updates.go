@@ -62,11 +62,11 @@ func loadHGUpdates(profileDir string) map[string]hgUpdate {
 
 // saveUpdatesLocked is called with h.mu held.
 func (h *hongguoMode) saveUpdatesLocked() {
-	if h.e.profileDir == "" {
+	if h.dataDir == "" {
 		return
 	}
 	if data, err := json.Marshal(h.updates); err == nil {
-		_ = atomicfile.Write(hgUpdatesFile(h.e.profileDir), data, 0o600)
+		_ = atomicfile.Write(hgUpdatesFile(h.dataDir), data, 0o600)
 	}
 }
 

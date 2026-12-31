@@ -139,6 +139,10 @@ import dev.margbug.mydouyin.tv.player.SponsorCategory
 import dev.margbug.mydouyin.tv.player.SponsorPolicy
 import dev.margbug.mydouyin.tv.player.coloredSegments
 import dev.margbug.mydouyin.tv.player.listenTitleFor
+import dev.margbug.mydouyin.tv.image.SaveNaming
+import dev.margbug.mydouyin.tv.image.savedPost
+import dev.margbug.mydouyin.tv.core.musicId
+import dev.margbug.mydouyin.tv.core.musicTitle
 import dev.margbug.mydouyin.tv.player.metadata
 import dev.margbug.mydouyin.tv.player.saveVideo
 import dev.margbug.mydouyin.tv.player.sessionShareUrl
@@ -388,8 +392,11 @@ data class CreatorUi(
     val folder: MediaCard? = null,
     /** 推特's page on a phone or tablet: a waterfall that opens on the author's videos (#1402). */
     val videoWaterfall: Boolean = false,
+    /** The 抖音 music whose posts this page lists instead of an author's (#1886). */
+    val musicId: String = "",
 ) {
     val channel: String get() = when {
+        musicId.isNotEmpty() -> "music:$musicId"
         folder != null -> "folder:${folder.id}"
         authorToken.isEmpty() -> "author:$authorId"
         else -> "author:$authorId:$authorToken"
@@ -417,6 +424,8 @@ private const val PREF_DOUYIN_RECOMMEND_GRID = "douyinRecommendGrid"
 private const val PREF_DOUYIN_GRID_ASPECT = "douyinGridAspect"
 private const val PREF_COMMENT_SWIPE_GESTURES = "commentSwipeGestures"
 private const val PREF_LEFT_SWIPE_OPENS_AUTHOR = "leftSwipeOpensAuthor"
+private const val PREF_SAVE_NAME_TEMPLATE = "saveNameTemplate"
+private const val PREF_SAVE_TITLE_MAX = "saveTitleMax"
 private const val PREF_DOUYIN_RECOMMEND_HIDES_LIVE = "douyinRecommendHidesLive"
 private const val PREF_DOUYIN_CITY = "douyinCity"
 private const val PREF_DOUYIN_RECOMMEND_ORIENT = "douyinRecommendOrient"
@@ -1253,6 +1262,20 @@ class AppViewModel internal constructor(
         modePreferences.edit().putBoolean(PREF_LEFT_SWIPE_OPENS_AUTHOR, on).apply()
     }
 
+    /** 保存文件命名 (#1890). */
+    internal var saveNaming by mutableStateOf(
+        SaveNaming(
+            modePreferences.getString(PREF_SAVE_NAME_TEMPLATE, null) ?: SaveNaming.DEFAULT_TEMPLATE,
+            modePreferences.getInt(PREF_SAVE_TITLE_MAX, SaveNaming.DEFAULT_TITLE_MAX),
+        ),
+    )
+        private set
+
+    internal fun updateSaveNaming(naming: SaveNaming) {
+        saveNaming = naming
+        modePreferences.edit().putString(PREF_SAVE_NAME_TEMPLATE, naming.template).putInt(PREF_SAVE_TITLE_MAX, naming.titleMax).apply()
+    }
+
     /** 推荐过滤直播 (#989): Douyin 推荐 leaves its live rooms out, swipe feed and grid alike. Off by default. */
     var douyinRecommendHidesLive by mutableStateOf(modePreferences.getBoolean(PREF_DOUYIN_RECOMMEND_HIDES_LIVE, false))
         private set
@@ -1825,6 +1848,7 @@ class AppViewModel internal constructor(
     internal var cloudSyncClockMs: () -> Long = { SystemClock.elapsedRealtime() }
     private var lastHongguoCloudSyncMs: Long = Long.MIN_VALUE
     private var hongguoCloudSyncJob: Job? = null
+    private var hongguoGeneration = 0
     private var hongguoUpdatePlayJob: Job? = null
     private var hongguoUpdateCheckJob: Job? = null
     private var lastHongguoUpdateCheckMs = Long.MIN_VALUE
@@ -2209,7 +2233,11 @@ class AppViewModel internal constructor(
             is CoreEvent.AuthUpdated -> {
                 modes = modes.map { if (it.id == event.mode) it.copy(signedIn = event.signedIn, needsLogin = !event.signedIn && it.needsLogin) else it }
                 if (event.signedIn) showToast("${event.mode.fallbackLabel} 已登录 ${event.account}")
-                if (login?.mode == event.mode && event.signedIn) closeLogin()
+                if (login?.mode == event.mode && event.signedIn) {
+                    val reopen = addingAccount == event.mode
+                    closeLogin()
+                    if (reopen) openAccount(event.mode)
+                }
                 if (phoneRemoteLoginMode == event.mode && event.signedIn) closeModal()
                 viewModelScope.launch { refreshAuth() }
                 invalidateMode(event.mode)
@@ -2509,6 +2537,7 @@ class AppViewModel internal constructor(
         if (last != Long.MIN_VALUE && SystemClock.elapsedRealtime() - last < HONGGUO_UPDATE_CHECK_DEBOUNCE_MS) return
         hongguoUpdateCheckJob = viewModelScope.launch {
             val checked = runCatching { c.checkHongguoUpdates() }.isSuccess
+            ensureActive()
             lastHongguoUpdateCheckMs = SystemClock.elapsedRealtime()
             if (checked && feeds[key]?.load is Load.Ready) refreshFeed(Mode.HONGGUO, "track")
         }
@@ -2524,10 +2553,12 @@ class AppViewModel internal constructor(
         val previous = st.load.valueOrNull
         // Dropping loadingMore makes an append still in flight stand down instead of landing on the new page.
         val generation = ++feedGeneration
+        val account = hongguoGeneration
         feeds[key] = st.copy(refreshing = true, loadingMore = false, generation = generation)
         viewModelScope.launch {
             val r = runCatching { c.feed(m, channel, "", st.filter) }
             val now = feeds[key]?.takeIf { it.refreshing && it.generation == generation } ?: return@launch
+            if (m == Mode.HONGGUO && account != hongguoGeneration) return@launch
             feeds[key] = r.fold(
                 {
                     val page = if (m == Mode.BILI && channel == "home" && st.filter.isEmpty() && previous != null) {
@@ -2685,9 +2716,11 @@ class AppViewModel internal constructor(
         val request = st.generation to "$key|$shelfId"
         if (st.refreshing || !shelf.hasMore || shelf.cursor.isEmpty() || !loadingShelves.add(request)) return
         val cursor = shelf.cursor
+        val generation = hongguoGeneration
         viewModelScope.launch {
             val next = runCatching { c.feed(m, channel, cursor, st.filter) }
             loadingShelves.remove(request)
+            if (m == Mode.HONGGUO && generation != hongguoGeneration) return@launch
             val current = feeds[key]?.takeIf { it.generation == st.generation } ?: return@launch
             val page = current.load.valueOrNull ?: return@launch
             val p = next.getOrElse { return@launch showError(it) }
@@ -2706,6 +2739,7 @@ class AppViewModel internal constructor(
         val st = feeds[key] ?: return
         val pageNow = st.load.valueOrNull ?: return
         if (!pageNow.hasMore || st.loadingMore || st.refreshing) return
+        val generation = hongguoGeneration
         val pending = st.copy(loadingMore = true, loadMoreError = null)
         feeds[key] = pending
         viewModelScope.launch {
@@ -2724,6 +2758,7 @@ class AppViewModel internal constructor(
             val base = current.load.valueOrNull ?: return@launch
             // A dislike can remove cards while this one-use cursor is in flight.
             // So can a page of newer works go above the ones shown, or 关注 change the author (#1459).
+            if (m == Mode.HONGGUO && generation != hongguoGeneration) return@launch
             val additions = if (current === pending) {
                 next?.items.orEmpty()
             } else {
@@ -2760,6 +2795,29 @@ class AppViewModel internal constructor(
     }
 
     internal fun invalidateMode(m: Mode) {
+        if (m == Mode.HONGGUO) {
+            hongguoGeneration++
+            hongguoUpdatePlayJob?.cancel()
+            hongguoUpdateCheckJob?.cancel()
+            lastHongguoUpdateCheckMs = Long.MIN_VALUE
+            downloads.refresh(hongguoChanged = true)
+            hongguoCloudSyncJob?.cancel()
+            hongguoCloudSyncJob = null
+            lastHongguoCloudSyncMs = Long.MIN_VALUE
+            if (hero?.source == m) hero = null
+            if (detail?.card?.source == m) detail = null
+            if (playback.session?.source == m || playbackQueue?.current?.source == m) {
+                resolveJob?.cancel()
+                relatedWorksJob?.cancel()
+                playback.lastReport?.cancel()
+                playback.close(report = false)
+                offlineDrama = null
+                playbackQueue = null
+            }
+            dropHistory { it.source == m }
+            refreshHistory()
+            syncHongguoCloud(force = true)
+        }
         feeds.keys.filter { it.startsWith("${m.id}/") }.forEach(feeds::remove)
         myPage.forget(m)
         if (m == Mode.FANQIE) {
@@ -3699,6 +3757,19 @@ class AppViewModel internal constructor(
         beginPhoneRoute()
         creator = ui
         if (touchRouting) phoneNav.push(PhoneRoute.Creator(ui))
+        intent(UiIntent.OpenCreator)
+        ensureCreatorFeed(ui)
+    }
+
+    /** 同音乐作品 (#1886): the posts that use [card]'s music, over the video it was opened from. */
+    internal fun openMusic(card: MediaCard) {
+        val id = card.musicId
+        if (!touchRouting || id.isEmpty()) return
+        stopFeedListening() // the feed goes on from the track heard, should the viewer come back
+        val ui = CreatorUi(card.source, authorId = "", initialName = card.musicTitle, musicId = id)
+        beginPhoneRoute()
+        creator = ui
+        phoneNav.push(PhoneRoute.Creator(ui))
         intent(UiIntent.OpenCreator)
         ensureCreatorFeed(ui)
     }
@@ -5187,6 +5258,7 @@ class AppViewModel internal constructor(
         val c = client ?: return
         videoDownloadRefusal(s)?.let { return showToast(it, ToastLevel.WARN) }
         val title = s.title.ifBlank { s.author }
+        val post = savedPost(s)
         videoDownload = VideoDownload(s.sessionId, title)
         showToast("开始下载：${title.ifBlank { "视频" }}")
         val privacy = playbackPrivacy()
@@ -5194,9 +5266,8 @@ class AppViewModel internal constructor(
             var own: PlaySession? = null
             try {
                 val fresh = acquirePlay(r, privacy, reuse = false).also { own = it }
-                val name = videoFileName(title, "MyDouyin_${System.currentTimeMillis()}")
                 val path = withContext(Dispatchers.IO) {
-                    saveVideo(getApplication(), c, fresh, name) { p ->
+                    saveVideo(getApplication(), c, fresh, saveNaming.name(post)) { p ->
                         withContext(Dispatchers.Main) { videoDownload = videoDownload?.copy(progress = p) }
                     }
                 }
@@ -7036,11 +7107,13 @@ class AppViewModel internal constructor(
 
     private fun changeAccount(m: Mode, done: String, change: suspend (CoreClient) -> List<SavedAccount>) {
         val c = client ?: return
+        val active = savedAccounts.firstOrNull { it.active }?.id
         viewModelScope.launch {
             runCatching { change(c) }.onSuccess { left ->
                 savedAccounts = left
                 if (left.isEmpty() && (remote as? RemoteState.Modal)?.kind == ModalKind.LOGOUT) closeModal()
                 showToast(done)
+                if (m == Mode.HONGGUO && active != null && left.any { it.active && it.id == active }) return@onSuccess
                 refreshAuth()
                 loadModes()
                 invalidateMode(m)

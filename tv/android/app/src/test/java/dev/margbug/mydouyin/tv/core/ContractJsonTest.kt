@@ -313,6 +313,8 @@ class ContractJsonTest {
         assertEquals("user1", biliAuth.account)
         assertFalse(biliAuth.multiAccount)
         assertTrue(auth.modes["youtube"]!!.multiAccount)
+        val hongguo = auth.modes.getValue("hongguo")
+        assertTrue(hongguo.multiAccount && hongguo.canQr && hongguo.signedIn)
         assertTrue(biliAuth.canQr && !biliAuth.canImport)
         assertTrue(auth.modes["live"]!!.canImport)
         val accounts: List<SavedAccount> = fixture("authAccounts", AccountsResponse.serializer()).accounts

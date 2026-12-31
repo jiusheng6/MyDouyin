@@ -148,6 +148,8 @@ import androidx.media3.ui.SubtitleView
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import dev.margbug.mydouyin.tv.R
+import dev.margbug.mydouyin.tv.image.SavedPost
+import dev.margbug.mydouyin.tv.image.savedPost
 import dev.margbug.mydouyin.tv.core.Comment
 import dev.margbug.mydouyin.tv.core.CommentReply
 import dev.margbug.mydouyin.tv.core.Episode
@@ -1721,7 +1723,7 @@ private fun BottomDrawer(
                             item { PillButton("进入作者主页", { vm.openCurrentPlayerCreator() }, leading = Glyph.User) }
                         }
                         if (s.cover.isNotBlank()) {
-                            item { PillButton("下载封面", { vm.downloadCover(vm.sessionCoverUrl(s)) }, leading = Glyph.Download) }
+                            item { PillButton("下载封面", { vm.downloadCover(vm.sessionCoverUrl(s), vm.savedPost(s)) }, leading = Glyph.Download) }
                         }
                         if (!isTv && sessionShareUrl(s) != null) {
                             item { PillButton("分享", vm::shareCurrentVideo, leading = Glyph.Share) }
@@ -2611,7 +2613,7 @@ private fun CommentsListContent(
                                     comment, threads[replyThreadKey(i, comment)],
                                     toggleReplies = { vm.toggleCommentReplies(i, comment) },
                                     loadMoreReplies = { vm.loadCommentReplies(i, comment) },
-                                    saveImages = vm::downloadImages,
+                                    saveImages = { vm.downloadImages(it, SavedPost(vm.savedPost(vm.playback.session).platform, title = "评论图片")) },
                                     verifyReplies = { challenge ->
                                         vm.playback.session?.source?.let { source ->
                                             vm.startVerification(source, challenge) { vm.loadCommentReplies(i, comment) }
@@ -3031,7 +3033,7 @@ private fun AppViewModel.pressDock(
     }
     is DockAction.Interact -> if (action.action == InteractAction.COLLECT) collectFromPlayer() else interact(action.action)
     DockAction.LocalBookmark -> togglePlayerBookmark()
-    DockAction.DownloadCover -> downloadCover(sessionCoverUrl(playback.session))
+    DockAction.DownloadCover -> downloadCover(sessionCoverUrl(playback.session), savedPost(playback.session))
     DockAction.ShareVideo -> shareCurrentVideo()
     DockAction.DownloadVideo -> toggleVideoDownload()
     DockAction.RefreshDouyin, DockAction.DislikeDouyin -> {

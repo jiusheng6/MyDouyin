@@ -1066,6 +1066,13 @@ val MediaCard.isPhotoNote: Boolean
     get() = extra["contentKind"]?.jsonPrimitive?.contentOrNull.equals("gallery", ignoreCase = true)
 
 /** Creator identifier (`sec_uid` for Douyin) carried by a video, live, or user card. */
+/** The 抖音 music a post uses, "" where its list does not say (#1886). */
+internal val MediaCard.musicId: String
+    get() = (extra["musicId"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+
+internal val MediaCard.musicTitle: String
+    get() = (extra["musicTitle"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+
 val MediaCard.creatorAuthorId: String
     get() = authorId.ifEmpty { if (id.startsWith("user:")) id.removePrefix("user:") else "" }
 

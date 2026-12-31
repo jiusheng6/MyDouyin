@@ -677,6 +677,8 @@ internal class ShortMoreActions(
     /** Saves the post to the album (#1761, #1776). */
     val onSave: (() -> Unit)?,
     val onDownloadCover: (() -> Unit)?,
+    /** 同音乐作品 (#1886), null where the post's music is not known. */
+    val onMusic: (() -> Unit)?,
     val onShare: () -> Unit,
     val onRefresh: (() -> Unit)?,
     val onDislike: (() -> Unit)?,
@@ -720,6 +722,7 @@ internal fun PhoneShortMoreSheet(
                 SheetActionItem(PhoneIcons.Download, "保存$what", it)
             },
             actions.onDownloadCover?.let { SheetActionItem(PhoneIcons.Download, "下载封面", it) },
+            actions.onMusic?.let { SheetActionItem(PhoneIcons.Music, stringResource(R.string.dy_same_music), it) },
             SheetActionItem(PhoneIcons.EyeOff, if (clean) "退出清屏" else "清屏", actions.onToggleClean),
             SheetActionItem(PhoneIcons.Lock, "锁屏", actions.onLock),
             actions.onDislike?.let { SheetActionItem(PhoneIcons.Close, "不感兴趣", it) },

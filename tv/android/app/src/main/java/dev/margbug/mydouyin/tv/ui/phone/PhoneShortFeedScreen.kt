@@ -1,5 +1,7 @@
 package dev.margbug.mydouyin.tv.ui.phone
 
+import dev.margbug.mydouyin.tv.R
+import dev.margbug.mydouyin.tv.image.savedPost
 import dev.margbug.mydouyin.tv.ui.commentTargetId
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -77,6 +79,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
@@ -100,6 +103,7 @@ import dev.margbug.mydouyin.tv.core.PlaySession
 import dev.margbug.mydouyin.tv.core.authorAvatarUrl
 import dev.margbug.mydouyin.tv.core.authorToken
 import dev.margbug.mydouyin.tv.core.creatorAuthorId
+import dev.margbug.mydouyin.tv.core.musicId
 import dev.margbug.mydouyin.tv.core.douyinMix
 import dev.margbug.mydouyin.tv.core.episodeIndex
 import dev.margbug.mydouyin.tv.core.isDouyinShortVideo
@@ -1522,6 +1526,9 @@ private fun ListenStage(vm: AppViewModel, modifier: Modifier) {
                 ListenButton(PhoneIcons.SkipForward, "下一条", 48.dp, audio.canStepForward) { audio.skip(1) }
             }
             Spacer(Modifier.height(6.dp))
+            track.card?.takeIf { it.musicId.isNotEmpty() }?.let { card ->
+                ListenPill(stringResource(R.string.dy_same_music_open)) { vm.openMusic(card) }
+            }
             ListenPill("返回看视频", vm::stopFeedListening)
         }
     }
@@ -1663,7 +1670,8 @@ private fun moreActions(
     onCaptionHidden = { hidden -> vm.phoneOverlay.updateAppearance { it.copy(captionShown = !hidden) } },
     onDownload = if (session.isLive || session.photos.isNotEmpty()) null else ({ enqueueDownload(vm, session, card) }),
     onSave = if (canSavePost(session, vm.modeInfo(session.source))) ({ vm.savePost(session) }) else null,
-    onDownloadCover = vm.sessionCoverUrl(session).takeIf { it.isNotBlank() }?.let { url -> { vm.downloadCover(url) } },
+    onDownloadCover = vm.sessionCoverUrl(session).takeIf { it.isNotBlank() }?.let { url -> { vm.downloadCover(url, vm.savedPost(session)) } },
+    onMusic = card?.takeIf { it.id == session.id && it.musicId.isNotEmpty() }?.let { { vm.openMusic(it) } },
     onShare = if (session.source == Mode.DOUYIN) onDouyinShare else ({ share(context, session, card) }),
     onRefresh = if (canDislike(session)) ({ vm.refreshDouyinRecommend() }) else null,
     onDislike = if (canDislike(session)) ({ vm.dislikeDouyinVideo() }) else null,

@@ -68,10 +68,13 @@ type hgCloudSync struct {
 // local watch history (hongguo-history.json) and the official QR account.
 type hongguoMode struct {
 	base
-	e    *env
-	svc  hg.Service
-	hist *hg.HistoryStore
-	acct hgAccount
+	e             *env
+	svc           hg.Service
+	hist          *hg.HistoryStore
+	acct          hgAccount
+	login         *hg.AccountService
+	dataDir       string
+	sessionPrefix string
 
 	series   *adaptCache[hg.Series]
 	episodes *adaptCache[[]hg.Episode]
@@ -103,16 +106,28 @@ func newHongguoMode(e *env) (adapter, error) {
 	if err != nil {
 		return nil, err
 	}
+	acct := newHGAccount(svc, e.profileDir)
+	dir := e.profileDir
+	var login *hg.AccountService
+	if a, ok := acct.(*hg.AccountService); ok {
+		login = a.LoginManager()
+		dir, err = hgAccountDir(dir, a.CurrentAccount().BizUserID)
+		if err != nil {
+			return nil, err
+		}
+	}
 	histPath := ""
-	if e.profileDir != "" {
-		histPath = filepath.Join(e.profileDir, "hongguo-history.json")
+	if dir != "" {
+		histPath = filepath.Join(dir, "hongguo-history.json")
 	}
 	hist, err := hg.NewHistoryStore(histPath)
 	if err != nil {
 		hist, _ = hg.NewHistoryStore("")
 	}
 	h := &hongguoMode{
-		e: e, svc: svc, hist: hist, acct: newHGAccount(svc, e.profileDir),
+		e: e, svc: svc, hist: hist, acct: acct, login: login, dataDir: dir,
+		sessionPrefix: "sess-hg-" + randHex(8) + "-",
+
 		series:        newAdaptCache[hg.Series](64),
 		episodes:      newAdaptCache[[]hg.Episode](16),
 		seasons:       newAdaptCache[[]hg.Season](32),
@@ -121,9 +136,9 @@ func newHongguoMode(e *env) (adapter, error) {
 		lastUpload:    map[string]time.Time{},
 		pendingUpload: map[string]hgPendingProgress{},
 		cloudFavs:     map[string]hg.Series{},
-		updates:       loadHGUpdates(e.profileDir),
+		updates:       loadHGUpdates(dir),
 
-		producers:       hg.NewProducerStore(e.profileDir),
+		producers:       hg.NewProducerStore(dir),
 		producerOf:      map[string]hg.Producer{},
 		producerAvatars: map[string]string{},
 	}
@@ -135,6 +150,9 @@ func newHongguoMode(e *env) (adapter, error) {
 // the shared timeline has it, so a 历史 card plays from where it says
 // (#1156), and takes out of 最近观看 what the desktop deleted (#1679).
 func (h *hongguoMode) takeSyncedHistory() {
+	if h.privateHistory() {
+		return
+	}
 	if h.hist.MergeSynced(h.e.hub.Recent(0), h.e.hub.Forgotten()) > 0 {
 		_ = h.hist.Flush()
 	}
@@ -202,11 +220,11 @@ func (h *hongguoMode) readCloudHistory(s *hgCloudSync) {
 	ctx, cancel := context.WithTimeout(context.Background(), hgCloudSyncTimeout)
 	defer cancel()
 	cloud, err := hg.ReadCloudHistory(ctx, h.acct)
-	if err == nil && h.hist.MergeCloudHistory(cloud) > 0 {
-		_ = h.hist.Flush()
-	}
 	h.mu.Lock()
-	if err == nil {
+	if err == nil && !h.closed {
+		if h.hist.MergeCloudHistory(cloud) > 0 {
+			_ = h.hist.Flush()
+		}
 		h.cloudSyncedAt = time.Now()
 	}
 	h.cloudSync, s.err = nil, err
@@ -2021,6 +2039,9 @@ const hgAttemptTimeout = 12 * time.Second
 const hgPreferH264 = true
 
 func (h *hongguoMode) Play(ctx context.Context, scope *PlayScope, req PlayRequest) (PlaySession, error) {
+	if h.login != nil {
+		scope.id = h.sessionPrefix + randHex(8)
+	}
 	// The account's history is only read once the stream is open, so it
 	// syncs beside the episodes, the playback and the stream (#1148).
 	var syncWG sync.WaitGroup
@@ -2757,6 +2778,9 @@ func hgImageType(data []byte) string {
 }
 
 func (h *hongguoMode) Auth(context.Context) AuthState {
+	if h.login != nil {
+		return AuthState{CanQR: true, MultiAccount: true, SignedIn: h.login.LoggedIn(), Account: h.login.CurrentAccount().Name}
+	}
 	st := AuthState{CanQR: h.acct != nil}
 	if h.signedIn() {
 		st.SignedIn, st.Account = true, h.acct.CurrentAccount().Name
@@ -2770,7 +2794,11 @@ func (h *hongguoMode) QRStart(ctx context.Context) (QRStart, error) {
 	if h.acct == nil {
 		return QRStart{}, ErrUnsupported("红果账号需要可写的配置目录")
 	}
-	qr, err := h.acct.QRGenerate(ctx)
+	a := h.acct
+	if h.login != nil {
+		a = h.login
+	}
+	qr, err := a.QRGenerate(ctx)
 	if err != nil {
 		return QRStart{}, hgError(err)
 	}
@@ -2798,7 +2826,11 @@ func (h *hongguoMode) QRPoll(ctx context.Context, id string) (QRPoll, error) {
 	if id == "" {
 		return QRPoll{}, errBadRequest("缺少 sessionId")
 	}
-	res, err := h.acct.QRPoll(ctx, id)
+	a := h.acct
+	if h.login != nil {
+		a = h.login
+	}
+	res, err := a.QRPoll(ctx, id)
 	if errors.Is(err, hg.ErrQRAttemptGone) {
 		return QRPoll{Status: QRExpired, Message: "二维码已失效，请刷新"}, nil
 	}
@@ -2816,9 +2848,25 @@ func (h *hongguoMode) QRPoll(ctx context.Context, id string) (QRPoll, error) {
 	case hg.QRCancelled:
 		return QRPoll{Status: QRExpired, Message: "已在手机上取消，请刷新二维码"}, nil
 	case hg.QRConfirmed:
-		acc, err := h.acct.QRComplete(ctx, id)
+		var acc hg.Account
+		if h.login != nil {
+			err = h.changeLogin(func(m *hg.AccountService) error {
+				var loginErr error
+				acc, loginErr = m.QRComplete(ctx, id)
+				return loginErr
+			}, true)
+		} else {
+			acc, err = a.QRComplete(ctx, id)
+		}
 		if err != nil {
 			return QRPoll{Status: QRFailed, Message: err.Error()}, nil
+		}
+		if h.login != nil {
+			fresh, err := h.e.peerMode(ModeHongguo)
+			if err != nil {
+				return QRPoll{}, err
+			}
+			h = fresh.(*hongguoMode)
 		}
 		go func() {
 			sctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -2831,7 +2879,13 @@ func (h *hongguoMode) QRPoll(ctx context.Context, id string) (QRPoll, error) {
 	return QRPoll{Status: QRWaiting, Message: "请使用红果短剧 App 扫码登录"}, nil
 }
 
-func (h *hongguoMode) Logout(context.Context) error {
+func (h *hongguoMode) Logout(ctx context.Context) error {
+	if h.login != nil {
+		if !h.signedIn() {
+			return h.changeLogin((*hg.AccountService).Logout, true)
+		}
+		return h.RemoveAccount(ctx, h.acct.CurrentAccount().BizUserID)
+	}
 	h.mu.Lock()
 	h.cloudSyncedAt = time.Time{}
 	clear(h.cloudFavs)
@@ -2853,6 +2907,10 @@ func (h *hongguoMode) Recent(ctx context.Context) ([]hub.Item, error) {
 		_ = h.syncCloudHistory(hctx, false)
 		cancel()
 	}
+	return h.localRecent(), nil
+}
+
+func (h *hongguoMode) localRecent() []hub.Item {
 	entries := h.hist.Recent()
 	out := make([]hub.Item, 0, len(entries))
 	for _, e := range entries {
@@ -2861,7 +2919,7 @@ func (h *hongguoMode) Recent(ctx context.Context) ([]hub.Item, error) {
 			Cover: e.CoverURL, Duration: e.Duration, Progress: e.Position, WatchedAt: e.UpdatedAt, RewoundAt: e.RewoundAt,
 		})
 	}
-	return out, nil
+	return out
 }
 
 func (h *hongguoMode) Trim() {

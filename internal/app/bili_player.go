@@ -1038,6 +1038,14 @@ func (a *app) biliLoadDetail(bp *biliPlayer) {
 			if detail.Owner.Name != "" {
 				bp.video.Owner = detail.Owner
 			}
+			if !detail.PubDate.IsZero() {
+				bp.video.PubDate = detail.PubDate
+			}
+			// The card's tag may be finer (小丑牌) than the detail's partition,
+			// which B站 now often leaves empty (#1896).
+			if bp.video.TName == "" {
+				bp.video.TName = detail.TName
+			}
 			bp.video.Stat = detail.Stat
 			bp.video.Desc = detail.Desc
 			cid := bp.currentCID()

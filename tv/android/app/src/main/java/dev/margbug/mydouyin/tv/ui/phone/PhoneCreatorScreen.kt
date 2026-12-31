@@ -194,6 +194,8 @@ internal data class CreatorHeroInfo(
     val following: String?,
     val likes: String?,
     val works: String?,
+    /** How many use the music, on [CreatorUi.musicId]'s page. */
+    val users: String?,
     val canFollow: Boolean,
     val followed: Boolean?,
 )
@@ -209,6 +211,7 @@ internal fun creatorHeroInfo(hero: MediaCard?): CreatorHeroInfo {
         following = creatorStatText(extra, "following"),
         likes = creatorStatText(extra, "likes", "liked"),
         works = creatorStatText(extra, "worksCount", "works"),
+        users = creatorStatText(extra, "users"),
         canFollow = (extra?.get("canFollow") as? JsonPrimitive)?.booleanOrNull == true,
         followed = (extra?.get("followed") as? JsonPrimitive)?.booleanOrNull,
     )
@@ -219,6 +222,7 @@ private class CreatorPage(
     val ui: CreatorUi,
     val modeInfo: ModeInfo,
     val name: String,
+    val author: String,
     val avatarUrl: String,
     val info: CreatorHeroInfo,
     val followed: Boolean,
@@ -294,6 +298,7 @@ internal fun PhoneCreatorScreen(
             ui = ui,
             modeInfo = modeInfo,
             name = hero?.title?.ifEmpty { null } ?: hero?.author?.ifEmpty { null } ?: ui.initialName.ifEmpty { "创作者" },
+            author = hero?.author.orEmpty(),
             avatarUrl = hero?.let(coverUrl)?.ifEmpty { null }
                 ?: ui.initialAvatar.takeIf { it.isNotEmpty() }?.let { vm.imageUrl(it, ui.source) }.orEmpty(),
             info = info,
@@ -340,7 +345,9 @@ internal fun PhoneCreatorScreen(
             .fillMaxSize()
             .background(MyDouyinColors.current.canvas)
             .focusProperties { onEnter = { if (blocked) cancelFocusChange() } }
-        if (ui.videoWaterfall) {
+        if (ui.musicId.isNotEmpty()) {
+            DouyinMusicPage(p, vm, actions, rootModifier)
+        } else if (ui.videoWaterfall) {
             VideoWaterfallProfile(vm, p, actions, rootModifier)
         } else if (ui.source == Mode.DOUYIN || ui.source == Mode.TIKTOK) {
             DouyinCreatorProfile(vm, p, actions, rootModifier)
@@ -384,7 +391,7 @@ private fun CreatorPagination(p: CreatorPage, grid: LazyGridState, columns: Int,
 private fun LazyGridScope.creatorStatusItems(vm: AppViewModel, p: CreatorPage) {
     when (val load = p.load) {
         Load.Loading -> item(key = "creator_loading", span = { GridItemSpan(maxLineSpan) }) {
-            StatusMessage(if (p.nameSearch) "正在搜索「${p.name}」的作品…" else "正在加载创作者作品…")
+            StatusMessage(if (p.nameSearch) "正在搜索「${p.name}」的作品…" else if (p.ui.musicId.isNotEmpty()) "加载中…" else "正在加载创作者作品…")
         }
         is Load.Failed -> item(key = "creator_error", span = { GridItemSpan(maxLineSpan) }) {
             ErrorPane(vm, load.error, autoFocus = false, mode = p.ui.source, retry = p.retry)
@@ -396,7 +403,7 @@ private fun LazyGridScope.creatorStatusItems(vm: AppViewModel, p: CreatorPage) {
                 }
             } else if (p.works.isEmpty()) {
                 item(key = "creator_empty", span = { GridItemSpan(maxLineSpan) }) {
-                    StatusMessage(if (p.nameSearch) "没有找到「${p.name}」的作品" else "该用户暂无可播放的视频作品")
+                    StatusMessage(if (p.nameSearch) "没有找到「${p.name}」的作品" else if (p.ui.musicId.isNotEmpty()) stringResource(R.string.dy_same_music_none) else "该用户暂无可播放的视频作品")
                 }
             } else if (!p.nameSearch) {
                 item(key = "creator_more", span = { GridItemSpan(maxLineSpan) }) { CreatorFooter(vm, p) }
@@ -583,6 +590,52 @@ private fun DouyinCreatorProfile(vm: AppViewModel, p: CreatorPage, actions: Crea
         }
         CreatorNavBar(progress, p.name, overBanner = true, onBack = actions.back, onShare = actions.share)
         if (p.hasNewer) NewestWorksButton(Modifier.align(Alignment.BottomCenter), vm::showNewestWorks)
+    }
+}
+
+/** 同音乐作品 (#1886): a music's cover, title, author and how many use it, over the posts that do. */
+@Composable
+private fun DouyinMusicPage(p: CreatorPage, vm: AppViewModel, actions: CreatorActions, modifier: Modifier) {
+    val tokens = MyDouyinColors.current
+    val grid = rememberLazyGridState()
+    val title = p.name.takeIf { it != "创作者" } ?: stringResource(R.string.dy_same_music)
+    Column(modifier) {
+        SettingsSubpageHeader(stringResource(R.string.dy_same_music), actions.back, Modifier.statusBarsPadding())
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            val columns = if (maxWidth >= 680.dp) 4 else 3
+            CreatorPagination(p, grid, columns, headerItems = 1, loadMore = actions.loadMore)
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(columns),
+                state = grid,
+                modifier = Modifier.fillMaxSize(),
+                horizontalArrangement = Arrangement.spacedBy(1.5.dp),
+                verticalArrangement = Arrangement.spacedBy(1.5.dp),
+            ) {
+                item(key = "music_header", span = { GridItemSpan(maxLineSpan) }) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    ) {
+                        MediaArtworkView(url = p.avatarUrl, seed = p.ui.musicId, title = title, modifier = Modifier.size(96.dp), shape = RoundedCornerShape(12.dp))
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                PhoneIcon(PhoneIcons.Music, null, Modifier.size(18.dp), tint = tokens.textPrimary)
+                                PhoneText(title, style = PhoneTypography.sectionTitle, color = tokens.textPrimary, maxLines = 2)
+                            }
+                            if (p.author.isNotBlank()) PhoneText(p.author, style = PhoneTypography.body, color = tokens.textSecondary, maxLines = 1)
+                            p.info.users?.takeIf { it != "0" }?.let {
+                                PhoneText(stringResource(R.string.dy_same_music_users, it), style = PhoneTypography.meta, color = tokens.textSecondary, maxLines = 1)
+                            }
+                        }
+                    }
+                }
+                itemsIndexed(p.works, key = { i, c -> "${c.source.id}:${c.id}:$i" }) { i, card ->
+                    DouyinWorkTile(card, playing = false, onClick = { actions.openWork(card) }, onLongClick = { actions.workMenu(card, i) })
+                }
+                creatorStatusItems(vm, p)
+            }
+        }
     }
 }
 

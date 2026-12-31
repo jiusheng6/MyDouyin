@@ -584,6 +584,7 @@ func contractFixtures() map[string]any {
 			"modes": map[Mode]AuthState{
 				ModeBili:    {SignedIn: true, Account: "user1", CanQR: true, CanImport: false},
 				ModeLive:    {SignedIn: false, Account: "", CanQR: false, CanImport: true},
+				ModeHongguo: {SignedIn: true, Account: "家人甲", CanQR: true, MultiAccount: true},
 				ModeYouTube: {SignedIn: true, Account: "Alice", CanQR: true, MultiAccount: true},
 			},
 		},

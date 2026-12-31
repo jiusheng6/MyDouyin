@@ -1982,24 +1982,40 @@ func (a *app) tvLiveView(c *ui.Context, t *tvApp) {
 		a.tvEmpty(c, "直播源里没有频道", "")
 		return
 	}
-	ui.Row(c.Key("tv-live-bar")).Padding(8, inset+barGutter, 4, inset).Gap(10).AlignItems(ui.Center).Children(func() {
-		ui.ScrollHorizontal(c.Key("tv-live-groups")).Grow(1).Height(30+barGutter).Padding(0, 0, barGutter, 0).Gap(6).AlignItems(ui.Center).Children(func() {
-			for i, g := range t.liveGroups {
-				if a.rrPill(c, fmt.Sprintf("tv-lg:%d", i), fmt.Sprintf("%s %d", g.Name, len(g.Channels)), i == t.liveGroupIdx && t.liveFilter == "") {
-					t.liveGroupIdx, t.liveFilter = i, ""
-					t.liveList = ui.ListState{}
-				}
-			}
+	room := winW - a.pageLeft() - inset*2 - barGutter
+	ui.Row(c.Key("tv-live-menu")).Grow(1).MinHeight(0).AlignItems(ui.Stretch).Children(func() {
+		if len(t.liveGroups) > 1 {
+			const railW = 200
+			ui.Box(c).Width(max(0, inset-16)).Shrink(0) // the rows' names line up with the page's edge
+			a.tvLiveGroupRail(c, "tv-lg", t, &t.liveRail, &t.liveList, railW)
+			ui.Box(c).Width(16).Shrink(0)
+			room -= railW
+		} else {
+			ui.Box(c).Width(inset).Shrink(0)
+		}
+		ui.Column(c.Key("tv-live-channels")).Grow(1).Basis(0).MinWidth(0).MinHeight(0).AlignItems(ui.Stretch).Children(func() {
+			a.tvLiveChannelGrid(c, t, room, inset)
 		})
+	})
+}
+
+// tvLiveChannelGrid is the active group's channels in room, under the filter.
+func (a *app) tvLiveChannelGrid(c *ui.Context, t *tvApp, room, inset float32) {
+	chs := t.liveChannels()
+	ui.Row(c.Key("tv-live-bar")).Padding(8, inset+barGutter, 4, 0).Gap(10).AlignItems(ui.Center).Children(func() {
+		if t.liveFilter == "" {
+			ui.Text(c, tl(t.liveGroups[t.liveGroupIdx].Name)).FontSize(16).FontWeight(boldWeight(700)).TextColor(pal.strong).SingleLine().Shrink(1).MinWidth(0)
+		}
+		ui.Text(c, tl(fmt.Sprintf("%d 个频道", len(chs)))).FontSize(12).TextColor(pal.faint).SingleLine().Shrink(0)
+		ui.Spacer(c)
 		tvField(c, "tv-live-filter", &t.liveFilter, &t.liveFilterBx, "筛选频道").Width(180).Shrink(0)
 	})
-	chs := t.liveChannels()
-	cols := max(2, min(6, int((winW-a.pageLeft()-inset*2-barGutter+12)/(220+12))))
+	cols := max(1, min(6, int((room+12)/(220+12))))
 	nRows := (len(chs) + cols - 1) / cols
 	t.liveList.KeepOffset = true
 	a.registerBackToTopList(&t.liveList)
 	ui.List(c.Key(fmt.Sprintf("tv-live-grid:%d:%d", t.liveSrc, t.liveGroupIdx)), &t.liveList, nRows, func(row int) {
-		ui.Row(c).Padding(0, inset+barGutter, 12, inset).Gap(12).AlignItems(ui.Stretch).Children(func() {
+		ui.Row(c).Padding(0, inset+barGutter, 12, 0).Gap(12).AlignItems(ui.Stretch).Children(func() {
 			for j := range cols {
 				idx := row*cols + j
 				if idx >= len(chs) {

@@ -122,6 +122,7 @@ import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import dev.margbug.mydouyin.tv.image.savedPost
 import dev.margbug.mydouyin.tv.LocalPipController
 import dev.margbug.mydouyin.tv.core.CoreClient
 import dev.margbug.mydouyin.tv.core.DanmakuItem
@@ -1703,7 +1704,7 @@ private fun MoreSheet(vm: AppViewModel, s: PlaySession, card: MediaCard?, grid: 
                 if (!s.isLive) PhoneSecondaryButton("离线下载", { enqueueLongDownload(vm, s, card); close() }, leadingIcon = PhoneIcons.Download)
                 if (canSavePost(s, vm.modeInfo(s.source))) PhoneSecondaryButton("保存视频", { vm.savePost(s); close() }, leadingIcon = PhoneIcons.Download)
                 PhoneSecondaryButton("分享", { shareSession(context, s, card); close() }, leadingIcon = PhoneIcons.Share)
-                if (s.cover.isNotBlank()) PhoneSecondaryButton("下载封面", { vm.downloadCover(vm.sessionCoverUrl(s)); close() }, leadingIcon = PhoneIcons.Download)
+                if (s.cover.isNotBlank()) PhoneSecondaryButton("下载封面", { vm.downloadCover(vm.sessionCoverUrl(s), vm.savedPost(s)); close() }, leadingIcon = PhoneIcons.Download)
             }
             Spacer(Modifier.height(8.dp))
         }
@@ -1823,7 +1824,10 @@ internal fun DanmakuSection(vm: AppViewModel, underTabs: Boolean = false) {
     }
 }
 
-/** Live channels: switches the room that is heard (#1508), or with [addToGrid] adds one beside the rest. */
+/**
+ * Live channels, by group where there are several (#1884), opened at the one playing: switches the room
+ * that is heard (#1508), or with [addToGrid] adds one beside the rest.
+ */
 @Composable
 private fun ChannelsSheet(vm: AppViewModel, pool: MultiLivePlayerPool, addToGrid: Boolean, onDismiss: () -> Unit) {
     val tokens = MyDouyinColors.current
@@ -1841,14 +1845,15 @@ private fun ChannelsSheet(vm: AppViewModel, pool: MultiLivePlayerPool, addToGrid
             "选中的频道会放进红框窗格（第 ${pool.activeIndex + 1} 格）", Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
             style = PhoneTypography.meta, color = tokens.textTertiary,
         )
-        LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(bottom = 16.dp)) {
-            var flat = 0
-            live.groups.forEach { (group, cards) ->
-                val offset = flat
-                flat += cards.size
-                if (live.groups.size > 1) item("g:$group:$offset") {
-                    PhoneText(group.ifBlank { "全部" }, Modifier.padding(start = 16.dp, top = 12.dp, bottom = 4.dp), style = PhoneTypography.meta, color = tokens.textTertiary)
-                }
+        val offsets = live.groups.runningFold(0) { sum, g -> sum + g.second.size }
+        var group by rememberSaveable { mutableIntStateOf(live.groups.indices.first { live.index < offsets[it + 1] }) }
+        val gi = group.coerceIn(0, live.groups.lastIndex)
+        val offset = offsets[gi]
+        val cards = live.groups[gi].second
+        Row(Modifier.weight(1f).fillMaxWidth().padding(top = 8.dp)) {
+            if (live.groups.size > 1) PhoneLiveGroupRail(live.groups.map { it.first to it.second.size }, gi, { group = it }, 16.dp)
+            val list = key(gi) { rememberLazyListState((live.index - offset - 2).takeIf { live.index - offset in cards.indices }?.coerceAtLeast(0) ?: 0) }
+            LazyColumn(Modifier.weight(1f).fillMaxHeight(), state = list, contentPadding = PaddingValues(bottom = 16.dp)) {
                 itemsIndexed(cards, key = { i, c -> "c:${offset + i}:${c.id}" }) { i, ch ->
                     val index = offset + i
                     val inMain = main != null && ch.source == main.source && ch.id == main.id

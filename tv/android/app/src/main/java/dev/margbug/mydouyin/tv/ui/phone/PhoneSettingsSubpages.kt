@@ -140,6 +140,7 @@ internal enum class SettingsSubpage(val title: String) {
     GESTURES("四象限自定义手势"),
     LOCKS("平台密码锁"),
     INCOGNITO("按平台设置无痕模式"),
+    SAVE_NAMING("保存文件命名"),
 }
 
 // ------------------------------------------------------------------ option pickers
@@ -665,8 +666,8 @@ internal fun SettingsSliderRow(
 
 /** A pushed page's bar: a back button and the centred title. */
 @Composable
-internal fun SettingsSubpageHeader(title: String, onBack: () -> Unit) {
-    Box(Modifier.fillMaxWidth().height(52.dp).padding(horizontal = 12.dp)) {
+internal fun SettingsSubpageHeader(title: String, onBack: () -> Unit, modifier: Modifier = Modifier) {
+    Box(modifier.fillMaxWidth().height(52.dp).padding(horizontal = 12.dp)) {
         PhoneIconButton(icon = PhoneIcons.ArrowLeft, contentDescription = "返回", onClick = onBack, modifier = Modifier.align(Alignment.CenterStart))
         PhoneText(
             title,

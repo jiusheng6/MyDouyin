@@ -4,6 +4,8 @@ package media
 
 import (
 	"math"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -197,6 +199,44 @@ func TestWindowsSplitAudio1xBypassesWSOLAAndSnapsExactTarget(t *testing.T) {
 		if speed, pitch := ap.Speed(), ap.PreservesPitch(); math.Abs(speed-tc.want) > 1e-6 || pitch != tc.pitch {
 			t.Errorf("asked for %.6fx on the way to %.6fx: plays at %.6fx, preserving pitch %v, want %.6fx, %v",
 				tc.request, tc.target, speed, pitch, tc.want, tc.pitch)
+		}
+	}
+}
+
+// #1829: Media Foundation's clock begins at the first picture's decode time,
+// 57 ms before this clip's sound: the split sound is silent till then, from
+// its start and sought back there.
+func TestWindowsSplitSoundWaitsForItsTime(t *testing.T) {
+	cdn := splitCDN(t, "#EXTM3U\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-TARGETDURATION:2\n#EXTINF:2.0,\na.ts\n#EXT-X-ENDLIST\n")
+	u, split := splitProxy(t, cdn)
+	get(t, playlistURL.FindString(string(get(t, u)))) // the split learns its segments
+	base := u[:strings.LastIndexByte(u, '/')+1] + "audio.ts"
+	raw, err := openAudioDecoder(base + "?from=0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	d := &splitDecoder{split: split, base: base}
+	defer d.Close()
+	read := func(r interface{ Read([]float32) (int, error) }, frames int) []float32 {
+		t.Helper()
+		buf := make([]float32, 2*frames)
+		for n := 0; n < len(buf); {
+			k, err := r.Read(buf[n:])
+			if n += k; err != nil && n < len(buf) {
+				t.Fatal(err)
+			}
+		}
+		return buf
+	}
+	const gap = 57 * sampleRate / 1000
+	want := append(make([]float32, 2*gap), read(raw, 4800)...)
+	for _, from := range []string{"opened", "sought back"} {
+		if err := d.SetPosition(0); err != nil {
+			t.Fatal(err)
+		}
+		if got := read(d, gap+4800); !slices.Equal(got, want) {
+			t.Fatalf("%s at 0: not 57 ms of silence, then the sound from its first sample", from)
 		}
 	}
 }

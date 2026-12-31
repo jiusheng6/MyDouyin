@@ -169,6 +169,44 @@ func TestQRLoginVerifiesThenSavesSession(t *testing.T) {
 	}
 }
 
+func TestHongguoAddAndRestoreLogin1885(t *testing.T) {
+	s, f := newTestAccount(t)
+	s.multi = true
+	f.handle("/reading/user/info/v1/", func(w http.ResponseWriter, r *http.Request) {
+		cookie, _ := r.Cookie("sessionid")
+		id := "11"
+		if cookie.Value == "second" {
+			id = "22"
+		}
+		writeJSON(w, map[string]any{"code": 0, "data": map[string]any{"biz_user_id": id, "user_name": "同名"}})
+	})
+	for _, value := range []string{"first", "second", "renewed"} {
+		if _, err := s.CompleteCookieLogin(t.Context(), map[string]string{"sessionid": value}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := s.Accounts(); len(got) != 2 || got[0].BizUserID != "11" {
+		t.Fatal(got)
+	}
+	for _, id := range []string{"22", "11"} {
+		if err := s.SwitchAccount(id); err != nil {
+			t.Fatal(err)
+		}
+		reopened := &AccountService{sessionPath: s.sessionPath}
+		reopened.loadSession()
+		if reopened.CurrentAccount().BizUserID != id {
+			t.Fatal("active account not restored")
+		}
+		want := map[string]string{"11": "renewed", "22": "second"}[id]
+		if reopened.session.Cookie != "sessionid="+want {
+			t.Fatal("wrong restored session")
+		}
+	}
+	if err := s.RemoveAccount("22"); err != nil || len(s.Accounts()) != 1 || s.CurrentAccount().BizUserID != "11" {
+		t.Fatal("removing inactive login changed current account")
+	}
+}
+
 func TestCompleteCookieLoginVerifiesThenSavesSession(t *testing.T) {
 	s, f := newTestAccount(t)
 	const profilePath = "/reading/user/info/v1/"

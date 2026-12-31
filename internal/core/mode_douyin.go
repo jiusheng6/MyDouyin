@@ -53,6 +53,8 @@ type dyAPI interface {
 	Collected() dy.Pager[dy.Video]
 	CollectedMixes() dy.Pager[dy.CollectedMix]
 	MixVideos(string) dy.Pager[dy.Video]
+	MusicInfo(musicID string) (dy.Music, int64, error)
+	MusicVideos(musicID string) dy.Pager[dy.Video]
 	WatchLater() dy.Pager[dy.Video]
 	MyPosts(secUID string) dy.Pager[dy.Video]
 	LiveRoom(ctx context.Context, webRID string) (dy.Video, error)
@@ -381,6 +383,9 @@ func (m *dyMode) Feed(ctx context.Context, q FeedQuery) (FeedPage, error) {
 	}
 	if id, ok := strings.CutPrefix(q.Channel, "mix:"); ok {
 		return m.mixFeed(ctx, id)
+	}
+	if id, ok := strings.CutPrefix(q.Channel, "music:"); ok {
+		return m.musicFeed(ctx, id, q.Cursor)
 	}
 	if q.Channel == "mine" {
 		return m.mineFeed(ctx, q)
@@ -1362,6 +1367,47 @@ func (m *dyMode) mixFeed(ctx context.Context, id string) (FeedPage, error) {
 		return FeedPage{}, err
 	}
 	return FeedPage{Items: mix.cards}, nil
+}
+
+// musicFeed is the feed channel music:<id> (#1886): the posts that use a music,
+// its card with extra["users"] as the first page's hero. A music that cannot
+// be told of still lists its posts.
+func (m *dyMode) musicFeed(ctx context.Context, id, cursor string) (FeedPage, error) {
+	if id == "" {
+		return FeedPage{}, errBadRequest("缺少音乐 ID")
+	}
+	type info struct {
+		music dy.Music
+		users int64
+		err   error
+	}
+	told := make(chan info, 1)
+	if cursor == "" {
+		go func() {
+			mu, users, err := m.api().MusicInfo(id)
+			told <- info{mu, users, err}
+		}()
+	}
+	cards, next, err := m.collectVideoPages(ctx, "music:"+id, cursor, func() dy.Pager[dy.Video] { return m.api().MusicVideos(id) }, 1, 3)
+	if err != nil {
+		return FeedPage{}, dyErr(err)
+	}
+	page := FeedPage{Items: cards, NextCursor: next, HasMore: next != ""}
+	if cursor != "" {
+		return page, nil
+	}
+	select {
+	case <-ctx.Done():
+		return FeedPage{}, ctx.Err()
+	case in := <-told:
+		if in.err != nil {
+			log.Printf("core: douyin music %s: %v", id, in.err)
+			break
+		}
+		page.Hero = &MediaCard{Source: ModeDouyin, ID: "music:" + id, Title: in.music.Title, Author: in.music.Author,
+			Cover: m.e.ImageURL(ModeDouyin, in.music.Cover), CoverFormat: "auto", Aspect: Aspect9x16, Extra: map[string]any{"users": in.users}}
+	}
+	return page, nil
 }
 
 func (m *dyMode) mix(ctx context.Context, id string) (dyMix, error) {
@@ -2857,11 +2903,21 @@ func shortCard(e *env, mode Mode, v dy.Video) MediaCard {
 	if v.AINotice != "" {
 		extra["aiNotice"] = v.AINotice
 	}
+	if v.Music.ID != "" {
+		extra["musicId"], extra["musicTitle"] = v.Music.ID, v.Music.Title
+	}
 	if v.CommentSearch.Word != "" {
 		extra["commentSearch"] = v.CommentSearch.Word
 	}
 	if words := relatedSearches(v); len(words) > 0 {
 		extra["relatedSearches"] = words
+	}
+	// Who the author is to a reader, for a client naming a file: AuthorID is Douyin's long sec_uid (#1890).
+	if v.AuthorHandle != "" {
+		extra["authorHandle"] = v.AuthorHandle
+	}
+	if v.AuthorUID != "" {
+		extra["authorUid"] = v.AuthorUID
 	}
 	if v.Avatar != "" {
 		extra["authorAvatar"] = e.ImageURL(mode, v.Avatar)

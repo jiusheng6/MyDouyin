@@ -109,6 +109,10 @@
     <string name="me_dm_inbox">进入收件箱</string>
     <string name="me_dm_requests">进入消息请求</string>
     <string name="me_dm_none">不接收</string>
+    <string name="dy_same_music">同音乐作品</string>
+    <string name="dy_same_music_open">查看同音乐作品</string>
+    <string name="dy_same_music_users">%1$s人使用</string>
+    <string name="dy_same_music_none">没有可播放的同音乐作品</string>
     <string name="live_from_start">从头播放</string>
     <string name="live_back">回到直播</string>
 </resources>

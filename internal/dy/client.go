@@ -71,6 +71,9 @@ type Client struct {
 
 	appFeedMu sync.Mutex
 	appFeed   *appFeed // the App's recommendations (appfeed.go), built on first use
+
+	musicVisitorMu    sync.Mutex
+	musicVisitorLogin login // who a music's page is read as without a login (musicVisitor)
 }
 
 const replyPageCooldown = 10 * time.Minute

@@ -50,6 +50,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
+import dev.margbug.mydouyin.tv.image.SaveNaming
 import dev.margbug.mydouyin.tv.BuildConfig
 import dev.margbug.mydouyin.tv.R
 import dev.margbug.mydouyin.tv.core.CoreClient
@@ -265,6 +266,7 @@ internal fun PhoneSettingsScreen(vm: AppViewModel) {
                 SettingsSubpage.GESTURES -> PhoneQuadrantSettingsPage(vm, pop, openPicker)
                 SettingsSubpage.LOCKS -> PhonePlatformLocksPage(vm, pop)
                 SettingsSubpage.INCOGNITO -> PhoneIncognitoSourcesPage(vm, pop)
+                SettingsSubpage.SAVE_NAMING -> PhoneSaveNamingPage(vm, pop)
             }
         }
     }
@@ -532,6 +534,15 @@ private fun SettingsMainList(
                         vm.openPluginSettings(info.id)
                     }
                 }
+            }
+        }
+
+        item(key = "group-save") {
+            PhoneSectionGroup(title = "保存到相册") {
+                SettingsValueRow(
+                    PhoneIcons.Download, SettingsSubpage.SAVE_NAMING.title, if (vm.saveNaming == SaveNaming()) "默认" else "自定义",
+                    subtitle = "视频、图片和封面的文件名格式",
+                ) { push(SettingsSubpage.SAVE_NAMING) }
             }
         }
 

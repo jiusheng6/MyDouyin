@@ -380,7 +380,9 @@ func (c *Core) feed(r *http.Request) (any, error) {
 	if ho, ok := a.(historyOwner); ok {
 		account = ho.HistoryAccount()
 	}
-	if isHistory {
+	hgMode, _ := a.(*hongguoMode)
+	private := hgMode != nil && hgMode.privateHistory()
+	if isHistory && !private {
 		p.Items = c.hidden.visibleCards(p.Items, c.env.hub, account)
 	}
 	if len(p.Shelves) > 0 {
@@ -390,7 +392,9 @@ func (c *Core) feed(r *http.Request) (any, error) {
 				if incognito {
 					continue
 				}
-				sh.Items = c.hidden.visibleCards(sh.Items, c.env.hub, account)
+				if !private {
+					sh.Items = c.hidden.visibleCards(sh.Items, c.env.hub, account)
+				}
 			}
 			shown = append(shown, sh)
 		}
@@ -514,7 +518,7 @@ func resumeSec(pos, dur int) int {
 // fillResume puts the hub's record of the item into a detail the site
 // gave no resume point for, unless that record starts over (resumeSec).
 func (c *Core) fillResume(m Mode, d *Detail) {
-	if d.ResumePositionSec > 0 || d.Card.ID == "" || (m == ModeHongguo && d.Card.Episode > 0) {
+	if d.ResumePositionSec > 0 || d.Card.ID == "" || (m == ModeHongguo && (d.Card.Episode > 0 || c.privateHongguo() != nil)) {
 		return
 	}
 	it, ok := c.env.hub.Get(hubSource(m), d.Card.ID)
@@ -956,7 +960,6 @@ func (c *Core) progress(r *http.Request) (any, error) {
 	if c.env.hub.Pause().For(hubSource(p.Source)) { // 无痕模式: neither the hub nor the site hears of the play (#1151)
 		return map[string]bool{"ok": true}, nil
 	}
-	c.downloads.watched(p)
 	it := hub.Item{
 		Source: hubSource(p.Source), ID: p.ID, Episode: p.EpisodeIndex + 1, Ref: p.Ref,
 		Title: p.Card.Title, Author: p.Card.Author, UID: p.Card.AuthorID, Cover: rawCover(p.Card.Cover),
@@ -970,9 +973,18 @@ func (c *Core) progress(r *http.Request) (any, error) {
 	}
 	// A companion can record hub history without ever opening a player.
 	// Don't fetch a catalog for those sessionless, episode-less entries.
-	if p.Source == ModeHongguo && (p.SessionID != "" || p.EpisodeID != "" || loadedAdapter != nil) {
+	private := false
+	if p.Source == ModeHongguo {
+		private = c.privateHongguo() != nil
+	}
+	if p.Source == ModeHongguo && (p.SessionID != "" || p.EpisodeID != "" || loadedAdapter != nil || private) {
 		h, err := c.hongguo()
 		if err == nil {
+			if strings.HasPrefix(p.SessionID, "sess-hg-") && !strings.HasPrefix(p.SessionID, h.sessionPrefix) {
+				c.profileMu.RUnlock()
+				return map[string]bool{"ok": true}, nil
+			}
+			private = h.privateHistory()
 			err = h.report(r.Context(), p, true)
 		}
 		if err != nil {
@@ -982,8 +994,9 @@ func (c *Core) progress(r *http.Request) (any, error) {
 		it.TotalEpisodes = p.Card.TotalEpisodes
 		loadedAdapter = nil // Already recorded locally and queued for upload.
 	}
+	c.downloads.watched(p, private)
 	// The hub's history is shared with TVs and older apps, which could not open a 图文 post.
-	if d, ok := loadedAdapter.(*dyMode); !ok || !d.isPhotos(p.ID) {
+	if d, ok := loadedAdapter.(*dyMode); !private && (!ok || !d.isPhotos(p.ID)) {
 		c.env.hub.Record(it)
 	}
 	if loadedAdapter != nil {
@@ -1256,6 +1269,12 @@ func (c *Core) localHistory() []hub.Item {
 
 // filterHistory keeps the hub records the TV can reopen.
 func (c *Core) filterHistory(items []hub.Item, all []Mode) []hub.Item {
+	if h := c.privateHongguo(); h != nil {
+		items = slices.DeleteFunc(items, func(it hub.Item) bool { return it.Source == hub.Hongguo })
+		if !c.env.hub.Pause().For(hub.Hongguo) {
+			items = hub.Merge(items, h.localRecent())
+		}
+	}
 	return slices.DeleteFunc(items, func(it hub.Item) bool {
 		m, ok := parseModeIn(string(it.Source), all)
 		// The desktop's custom book sources (src:<source>:<book>) have no TV reader.
@@ -1307,6 +1326,9 @@ func (p *recentProvider) Recent(ctx context.Context) (items []hub.Item, err erro
 	done := make(chan result, 1)
 	go func() {
 		items, err := p.a.Recent(ctx)
+		if h, ok := p.a.(*hongguoMode); ok && h.privateHistory() {
+			items = nil // filterHistory adds the current account after the shared timeline is filtered.
+		}
 		done <- result{items: items, err: err}
 	}()
 	select {
@@ -1390,6 +1412,24 @@ func (c *Core) itemCard(it hub.Item) MediaCard {
 func (c *Core) deleteHistory(r *http.Request) (any, error) {
 	q := r.URL.Query()
 	src, id := q.Get("source"), q.Get("id")
+	if src == string(ModeHongguo) || src == "" {
+		if h := c.privateHongguo(); h != nil {
+			if id != "" {
+				return map[string]bool{"ok": true}, h.RemoveHistory(id)
+			}
+			if err := h.hist.ClearHistory(); err != nil {
+				return nil, err
+			}
+			if src == "" {
+				for _, m := range c.allModes() {
+					if m != ModeHongguo {
+						c.env.hub.Clear(hubSource(m))
+					}
+				}
+			}
+			return map[string]bool{"ok": true}, nil
+		}
+	}
 	switch {
 	case src == "" && id == "":
 		c.env.hub.Clear("")
@@ -1631,7 +1671,9 @@ func (c *Core) changeAccount(r *http.Request, change func(accountSwitcher, conte
 	if err := change(as, r.Context(), r.PathValue("id")); err != nil {
 		return nil, err
 	}
-	if a.Auth(r.Context()) != before { // removing a saved account that is not in use changes nothing
+	// Two family members can have the same display name.
+	h, ok := a.(*hongguoMode)
+	if a.Auth(r.Context()) != before || ok && h.login.CurrentAccount().BizUserID != h.acct.CurrentAccount().BizUserID {
 		c.emitAuth(r.Context(), m, a)
 	}
 	return accountsResponse{Accounts: as.Accounts(r.Context())}, nil

@@ -94,8 +94,8 @@ fun CreatorScreen(vm: AppViewModel, blocked: Boolean, ui: CreatorUi? = vm.creato
     val isTv = LocalIsTv.current
     if (ui.folder != null) return TvboxFolderScreen(vm, ui, ui.folder, blocked)
     if (!isTv) {
-        // A phone keeps the phone page in landscape too; only a tablet gets the wide layout, but for 推特's waterfall.
-        if (LocalTouchLayout.current == TouchLayout.Phone || ui.videoWaterfall) {
+        // A phone keeps the phone page in landscape too; only a tablet gets the wide layout, but for 推特's waterfall and a music's posts.
+        if (LocalTouchLayout.current == TouchLayout.Phone || ui.videoWaterfall || ui.musicId.isNotEmpty()) {
             PhoneCreatorScreen(vm = vm, ui = ui, blocked = blocked)
         } else {
             WideCreatorScreen(vm = vm, ui = ui, blocked = blocked, isTv = false)

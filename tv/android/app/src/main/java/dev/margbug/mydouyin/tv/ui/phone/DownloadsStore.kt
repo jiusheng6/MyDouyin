@@ -8,6 +8,8 @@ import dev.margbug.mydouyin.tv.core.CoreException
 import dev.margbug.mydouyin.tv.core.unit
 import dev.margbug.mydouyin.tv.core.DownloadItem
 import dev.margbug.mydouyin.tv.core.DownloadRequest
+import dev.margbug.mydouyin.tv.core.Mode
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -60,11 +62,16 @@ internal class DownloadsStore(
     var error by mutableStateOf<String?>(null)
         private set
 
-    fun refresh() {
+    private var refreshJob: Job? = null
+
+    fun refresh(hongguoChanged: Boolean = false) {
         val c = client() ?: return
-        if (loading) return
+        if (hongguoChanged) {
+            refreshJob?.cancel()
+            items = items.filterNot { it.source == Mode.HONGGUO }
+        } else if (loading) return
         loading = true
-        scope.launch {
+        refreshJob = scope.launch {
             runCatching { c.downloads() }
                 .onSuccess { items = it; error = null }
                 .onFailure { if (it is CancellationException) throw it; error = messageOf(it) }

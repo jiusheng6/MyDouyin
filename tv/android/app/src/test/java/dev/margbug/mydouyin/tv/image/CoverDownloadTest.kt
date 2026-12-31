@@ -215,11 +215,11 @@ class CoverDownloadTest {
     fun aDouyinVideoIsSavedAsTheMp4ItPlays() {
         val seen = CopyOnWriteArrayList<String>()
         val playing = PlaySession(
-            "on-screen", Mode.DOUYIN, "v1", streamUrl = "http://127.0.0.1:1/v1.mp4",
+            "on-screen", Mode.DOUYIN, "v1", title = "看日落/海边", author = "热可可", authorId = "sec", streamUrl = "http://127.0.0.1:1/v1.mp4",
             qualities = listOf(QualityOption("智能"), QualityOption("1080P", active = true)),
         )
         val (toast, files) = savePost(playing, { playing.copy(sessionId = "own", streamUrl = it.url("/clip.mp4").toString()) }, seen)
-        assertEquals(setOf("Movies/MyDouyin/MyDouyin_T.mp4"), files.keys)
+        assertEquals(setOf("Movies/MyDouyin/抖音_热可可_sec_看日落 海边.mp4"), files.keys)
         assertArrayEquals(mp4.toByteArray(), files.values.single())
         assertTrue(toast, toast.startsWith("已保存视频：Movies/MyDouyin/"))
         assertEquals(listOf("POST /api/v1/play v1@1080P", "GET /clip.mp4", "DELETE /api/v1/play/own"), seen.toList())
@@ -237,7 +237,7 @@ class CoverDownloadTest {
             )
         }, CopyOnWriteArrayList()) { _, clip, music, out -> out.writeBytes(clip.readBytes() + music.readBytes()) }
         assertEquals(
-            listOf("Pictures/MyDouyin/MyDouyin_T_1MP.jpg", "Pictures/MyDouyin/MyDouyin_T_2.png", "Pictures/MyDouyin/MyDouyin_T_3.png"),
+            listOf("Pictures/MyDouyin/抖音_1MP.jpg", "Pictures/MyDouyin/抖音_2.png", "Pictures/MyDouyin/抖音_3.png"),
             files.keys.toList(),
         )
         val motion = files.values.first()
@@ -320,7 +320,7 @@ class CoverDownloadTest {
             val resolver = shadowOf(app.contentResolver)
             resolver.setNextDatabaseIdForInserts(0)
             listOf(1L, 2L).forEach { resolver.registerOutputStream(ContentUris.withAppendedId(Media.EXTERNAL_CONTENT_URI, it), ByteArrayOutputStream()) }
-            compose.runMain { vm.downloadImages(listOf("one", "two", "three").map { "$path&n=$it" }) }
+            compose.runMain { vm.downloadImages(listOf("one", "two", "three").map { "$path&n=$it" }, SavedPost("推特", "Yellow FQ", "davidella5", "试试水")) }
             compose.waitUntil(60_000) {
                 ShadowLooper.idleMainLooper()
                 vm.toast?.message?.contains("张失败") == true
@@ -328,7 +328,7 @@ class CoverDownloadTest {
             assertEquals("已保存 2/3 张图片，1 张失败", vm.toast!!.message)
             val names = resolver.insertStatements.map { it.contentValues.getAsString(Media.DISPLAY_NAME) }
             assertEquals(2, names.size)
-            assertTrue(names[0].endsWith("_1.png") && names[1].endsWith("_3.png"))
+            assertEquals(listOf("推特_Yellow FQ_davidella5_试试水_1.png", "推特_Yellow FQ_davidella5_试试水_3.png"), names)
             assertEquals(listOf("one", "two", "three"), List(3) { server.takeRequest(1, TimeUnit.SECONDS)!!.requestUrl!!.queryParameter("n") })
         }
     }

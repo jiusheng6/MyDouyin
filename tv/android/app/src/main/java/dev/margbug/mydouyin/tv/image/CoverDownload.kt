@@ -35,7 +35,7 @@ import okhttp3.Request
 import okio.ByteString.Companion.decodeHex
 import okio.ByteString.Companion.toByteString
 
-internal fun AppViewModel.downloadCover(url: String) {
+internal fun AppViewModel.downloadCover(url: String, post: SavedPost) {
     val core = client
     if (core == null || url.isBlank()) {
         showToast("封面暂不可用，请刷新后重试", ToastLevel.ERROR)
@@ -43,7 +43,7 @@ internal fun AppViewModel.downloadCover(url: String) {
     }
     viewModelScope.launch {
         val location = try {
-            withContext(Dispatchers.IO) { saveImage(getApplication<Application>(), core, url) }
+            withContext(Dispatchers.IO) { saveImage(getApplication<Application>(), core, url, saveNaming.name(post, cover = true)) }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -66,23 +66,22 @@ internal fun imageSaveSummary(saved: Int, total: Int): Pair<String, ToastLevel> 
 
 /**
  * Saves the pictures of a post (#737) one after another, in order, numbered under one name so they sort as
- * they were posted; one that fails does not stop the rest.
+ * they were posted; one that fails does not stop the rest. [urls] are some or [all] of the [post]'s, and keep their number in it.
  */
-internal fun AppViewModel.downloadImages(urls: List<String>) {
+internal fun AppViewModel.downloadImages(urls: List<String>, post: SavedPost, all: List<String> = urls) {
     val core = client
-    val wanted = urls.filter { it.isNotBlank() }
+    val wanted = urls.mapIndexed { i, url -> (if (urls.size == all.size) i else all.indexOf(url).coerceAtLeast(0)) to url }.filter { it.second.isNotBlank() }
     if (core == null || wanted.isEmpty()) {
         showToast("图片暂不可用，请刷新后重试", ToastLevel.ERROR)
         return
     }
     if (wanted.size > 1) showToast("正在保存 ${wanted.size} 张图片…")
     viewModelScope.launch {
-        val stamp = System.currentTimeMillis()
         val app = getApplication<Application>()
         var saved = 0
-        wanted.forEachIndexed { i, url ->
+        wanted.forEach { (i, url) ->
             val ok = try {
-                withContext(Dispatchers.IO) { saveImage(app, core, url, "MyDouyin_${stamp}_${i + 1}") }
+                withContext(Dispatchers.IO) { saveImage(app, core, url, saveNaming.name(post, i, all.size)) }
                 true
             } catch (e: CancellationException) {
                 throw e
@@ -146,7 +145,7 @@ private fun saveToAlbum(context: Context, name: String, ext: String, mime: Strin
     val video = mime.startsWith("video/")
     val dir = if (video) Environment.DIRECTORY_MOVIES else Environment.DIRECTORY_PICTURES
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-        val file = File.createTempFile("${name}_", ".$ext", context.getExternalFilesDir(dir) ?: context.filesDir)
+        val file = newFile(context.getExternalFilesDir(dir) ?: context.filesDir, name, ext)
         try {
             file.outputStream().use(write)
         } catch (e: Exception) {
@@ -196,14 +195,14 @@ internal fun AppViewModel.savePost(session: PlaySession, addMusic: AddMusic = ::
     showToast("正在保存…")
     val app = getApplication<Application>()
     viewModelScope.launch {
-        val name = "MyDouyin_${System.currentTimeMillis()}"
+        val named = savedPost(session)
         val quality = session.qualities.firstOrNull { it.active }?.id.orEmpty()
         val (message, level) = try {
             val post = core.play(request.copy(quality = quality))
             try {
                 withContext(Dispatchers.IO) {
-                    if (post.photos.isEmpty()) "已保存视频：${saveVideo(app, core, post.streamUrl, name)}" to ToastLevel.INFO
-                    else savePhotos(app, core, post, name, addMusic)
+                    if (post.photos.isEmpty()) "已保存视频：${saveVideo(app, core, post.streamUrl, saveNaming.name(named))}" to ToastLevel.INFO
+                    else savePhotos(app, core, post, { saveNaming.name(named, it, post.photos.size) }, addMusic)
                 }
             } finally {
                 withContext(NonCancellable) { runCatching { core.closePlay(post.sessionId) } }
@@ -221,15 +220,15 @@ internal fun AppViewModel.savePost(session: PlaySession, addMusic: AddMusic = ::
 internal typealias AddMusic = suspend (Context, File, File, File) -> Unit
 
 /** Saves [post]'s pictures in order; a 实况 one that cannot be put together is saved still, and one that fails does not stop the rest. */
-private suspend fun savePhotos(context: Context, core: CoreClient, post: PlaySession, name: String, addMusic: AddMusic): Pair<String, ToastLevel> {
+private suspend fun savePhotos(context: Context, core: CoreClient, post: PlaySession, nameOf: (Int) -> String, addMusic: AddMusic): Pair<String, ToastLevel> {
     val photos = post.photos
-    val work = File(context.cacheDir, "motion-$name").apply { mkdirs() }
+    val work = File(context.cacheDir, "motion-${System.currentTimeMillis()}").apply { mkdirs() }
     var moving = 0
     var saved = 0
     try {
         photos.forEachIndexed { i, photo ->
             currentCoroutineContext().ensureActive()
-            val each = "${name}_${i + 1}"
+            val each = nameOf(i)
             if (photo.isLive && runCatching { saveMotionPhoto(context, core, photo, post.streamUrl, each, work, addMusic) }.isSuccess) {
                 moving++
                 saved++
@@ -257,7 +256,7 @@ private suspend fun saveMotionPhoto(context: Context, core: CoreClient, photo: S
     val jpeg = if (picture.toByteString(0, 3) == "ffd8ff".decodeHex()) picture else ByteArrayOutputStream().also {
         BitmapFactory.decodeByteArray(picture, 0, picture.size).compress(Bitmap.CompressFormat.JPEG, 95, it)
     }.toByteArray()
-    val clip = File(work, "$name.mp4")
+    val clip = File(work, "joined.mp4")
     addMusic(context, core.download(photo.liveUrl.toHttpUrl(), File(work, "clip")), core.download(music.toHttpUrl(), File(work, "music")), clip)
     saveToAlbum(context, "${name}MP", "jpg", "image/jpeg") { out ->
         out.write(motionPhotoHead(jpeg, clip.length()))

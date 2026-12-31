@@ -102,10 +102,11 @@ type QRPollResult struct {
 // accountSession is what hongguo-session.json holds. Cookie and Token never
 // leave this package except as headers of account API requests.
 type accountSession struct {
-	Cookie  string  `json:"cookie"`
-	Token   string  `json:"token,omitempty"`
-	Account Account `json:"account"`
-	SavedAt int64   `json:"saved_at"`
+	Cookie  string           `json:"cookie"`
+	Token   string           `json:"token,omitempty"`
+	Account Account          `json:"account"`
+	SavedAt int64            `json:"saved_at"`
+	Others  []accountSession `json:"others,omitempty"`
 }
 
 type qrAttempt struct {
@@ -137,6 +138,7 @@ type AccountService struct {
 	hydrate     func(ctx context.Context, ids []string) (map[string]Series, error)
 	now         func() time.Time
 
+	multi          bool
 	session        *accountSession
 	gen            uint64
 	attempts       map[string]*qrAttempt
@@ -147,11 +149,30 @@ type AccountService struct {
 // NewAccountService binds the account side to c's profile directory and
 // anonymous device registration. Discover uses this service's current session.
 func NewAccountService(c *Client) *AccountService {
+	s := newAccountService(c)
+	s.loadSession()
+	c.mu.Lock()
+	c.account = s
+	c.mu.Unlock()
+	return s
+}
+
+// LoginManager owns QR attempts and the saved logins. Requests already using
+// the client keep their original session, even across a multi-page sync.
+func (s *AccountService) LoginManager() *AccountService {
+	m := newAccountService(s.client)
+	m.session, _ = s.snapshot()
+	m.multi = true
+	return m
+}
+
+func newAccountService(c *Client) *AccountService {
 	c.mu.RLock()
 	cfg, profilePath := c.cfg, c.profilePath
 	c.mu.RUnlock()
 	s := &AccountService{
 		client:         c,
+		gen:            uint64(time.Now().UnixNano()), // Discover cursors must not survive a client replacement.
 		cfg:            cfg,
 		apiBase:        accountAPIBase,
 		passport:       passportBase,
@@ -195,10 +216,6 @@ func NewAccountService(c *Client) *AccountService {
 	s.hydrate = func(ctx context.Context, ids []string) (map[string]Series, error) {
 		return hydrateSeries(ctx, c, ids)
 	}
-	s.loadSession()
-	c.mu.Lock()
-	c.account = s
-	c.mu.Unlock()
 	return s
 }
 
@@ -363,21 +380,80 @@ func (s *AccountService) loadSession() {
 	s.mu.Unlock()
 }
 
+// Accounts returns the active login first. Only public profile fields leave hg.
+func (s *AccountService) Accounts() []Account {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.session == nil {
+		return nil
+	}
+	out := []Account{s.session.Account}
+	for _, other := range s.session.Others {
+		out = append(out, other.Account)
+	}
+	return out
+}
+
+func (s *AccountService) exceptLocked(id string) []accountSession {
+	current := *s.session
+	current.Others = nil
+	all := append([]accountSession{current}, s.session.Others...)
+	return slices.DeleteFunc(all, func(a accountSession) bool { return a.Account.BizUserID == id })
+}
+
+func (s *AccountService) SwitchAccount(id string) error { return s.changeAccount(id, false) }
+func (s *AccountService) RemoveAccount(id string) error { return s.changeAccount(id, true) }
+
+func (s *AccountService) changeAccount(id string, remove bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.session == nil || id == "" {
+		return ErrNotLoggedIn
+	}
+	next := *s.session
+	if next.Account.BizUserID != id {
+		i := slices.IndexFunc(next.Others, func(a accountSession) bool { return a.Account.BizUserID == id })
+		if i < 0 {
+			return errors.New("红果账号不存在")
+		}
+		next = next.Others[i]
+	}
+	left := s.exceptLocked(id)
+	if remove {
+		if len(left) == 0 {
+			return s.logoutLocked()
+		}
+		next, left = left[0], left[1:]
+	}
+	next.Others = left
+	if err := writeSessionFile(s.sessionPath, &next); err != nil {
+		return err
+	}
+	s.session = &next
+	s.gen++
+	clear(s.attempts)
+	s.cooldownUntil = time.Time{}
+	return nil
+}
+
 // Logout deletes the saved session and invalidates every request and QR
 // attempt started under it.
 func (s *AccountService) Logout() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.logoutLocked()
+}
+
+func (s *AccountService) logoutLocked() error {
+	if s.sessionPath != "" {
+		if err := os.Remove(s.sessionPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
 	s.session = nil
 	s.gen++
 	s.cooldownUntil = time.Time{}
 	clear(s.attempts)
-	if s.sessionPath == "" {
-		return nil
-	}
-	if err := os.Remove(s.sessionPath); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
 	return nil
 }
 
@@ -540,6 +616,9 @@ func (s *AccountService) verifyAndSaveLogin(ctx context.Context, cand *accountSe
 	}
 	if err := ctx.Err(); err != nil {
 		return Account{}, err
+	}
+	if s.multi && s.session != nil {
+		cand.Others = s.exceptLocked(acc.BizUserID)
 	}
 	if err := writeSessionFile(s.sessionPath, cand); err != nil {
 		return Account{}, fmt.Errorf("保存红果登录状态失败：%w", err)

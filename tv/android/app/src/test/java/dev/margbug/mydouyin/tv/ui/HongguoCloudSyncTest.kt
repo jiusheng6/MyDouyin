@@ -40,7 +40,7 @@ class HongguoCloudSyncTest {
     private lateinit var server: MockWebServer
     private val signedIn = AtomicBoolean(true)
     private val syncCalls = AtomicInteger(0)
-    private val historyCalls = AtomicInteger(0)
+    private val historyCalls = CopyOnWriteArrayList<Boolean>()
     private val updateCheckDone = AtomicBoolean(false)
     private val deletedReservations = CopyOnWriteArrayList<Triple<String, String, String>>()
 
@@ -58,7 +58,7 @@ class HongguoCloudSyncTest {
     fun setUp() {
         signedIn.set(true)
         syncCalls.set(0)
-        historyCalls.set(0)
+        historyCalls.clear()
         deletedReservations.clear()
         server = MockWebServer()
         server.dispatcher = object : Dispatcher() {
@@ -105,7 +105,7 @@ class HongguoCloudSyncTest {
                         jsonResponse(CoreJson.encodeToString(FeedPage(items = listOf(card))))
                     }
                     "/api/v1/hub/history" -> {
-                        historyCalls.incrementAndGet()
+                        historyCalls += url.queryParameter("remote") != "false"
                         jsonResponse(
                             buildJsonObject {
                                 put("items", CoreJson.parseToJsonElement(CoreJson.encodeToString(listOf(cloudCard))))
@@ -169,7 +169,9 @@ class HongguoCloudSyncTest {
         // First onResumed syncs Hongguo cloud and refreshes unified history.
         vm.onResumed()
         waitUntil { syncCalls.get() == 1 && vm.history.valueOrNull?.any { it.id == "7300001" } == true }
-        assertEquals(1, historyCalls.get())
+        waitUntil { historyCalls.size >= 2 }
+        assertEquals(1, historyCalls.count { it })
+        assertEquals(1, historyCalls.count { !it })
 
         // Another onResumed 10s later is debounced.
         nowMs += 10_000L
@@ -181,7 +183,9 @@ class HongguoCloudSyncTest {
         // After the 45s debounce window, onResumed triggers a fresh cloud sync.
         nowMs += AppViewModel.HONGGUO_CLOUD_SYNC_DEBOUNCE_MS
         vm.onResumed()
-        waitUntil { syncCalls.get() == 2 && historyCalls.get() == 2 }
+        waitUntil { syncCalls.get() == 2 && historyCalls.size >= 4 }
+        assertEquals(2, historyCalls.count { it })
+        assertEquals(2, historyCalls.count { !it })
     }
 
     @Test
@@ -194,7 +198,7 @@ class HongguoCloudSyncTest {
         Thread.sleep(150)
         ShadowLooper.idleMainLooper()
         assertEquals(0, syncCalls.get())
-        assertEquals(0, historyCalls.get())
+        assertTrue(historyCalls.isEmpty())
     }
 
     /** #1790: 追剧 lists at once; the check for new episodes runs behind it and then updates the cards. */

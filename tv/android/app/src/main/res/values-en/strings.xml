@@ -108,6 +108,10 @@
     <string name="me_dm_inbox">Inbox</string>
     <string name="me_dm_requests">Message requests</string>
     <string name="me_dm_none">Don\'t receive</string>
+    <string name="dy_same_music">Same sound</string>
+    <string name="dy_same_music_open">See posts with this sound</string>
+    <string name="dy_same_music_users">Used by %1$s</string>
+    <string name="dy_same_music_none">No playable posts with this sound</string>
     <string name="live_from_start">Play from start</string>
     <string name="live_back">Back to live</string>
 </resources>

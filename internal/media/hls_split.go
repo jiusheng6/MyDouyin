@@ -61,8 +61,9 @@ type hlsSplit struct {
 	// playhead is where the picture is: audio.ts fetches no further than
 	// splitAhead past it.
 	playhead time.Duration
-	// lead is, of segments audio.ts began at, how much later the picture
-	// begins in it than the sound.
+	// lead is, of segments audio.ts began at, how much later the picture's
+	// clock begins in it than the sound: less than nothing where B-frames
+	// have it begin first.
 	lead map[int]time.Duration
 
 	// wrapped is how to read the segments unwrapHLS renamed, by the address it
@@ -547,7 +548,7 @@ func (route *proxyRoute) serveSplitAudio(ctx context.Context, w http.ResponseWri
 		}
 		if i == from {
 			lead := time.Duration(0)
-			if v, a, ok := segmentPTS(ts); ok {
+			if v, a, ok := segmentStarts(ts); ok {
 				lead = time.Duration((v - a) * int64(time.Second) / 90000)
 			}
 			s.mu.Lock()
@@ -556,7 +557,7 @@ func (route *proxyRoute) serveSplitAudio(ctx context.Context, w http.ResponseWri
 			}
 			s.lead[i] = lead
 			s.mu.Unlock()
-			VideoDiagf("split audio from segment %d, picture %v after sound", i, lead)
+			VideoDiagf("split audio from segment %d, picture's clock %v after sound", i, lead)
 			w.WriteHeader(http.StatusOK)
 		}
 		if _, err := w.Write(stripTS(ts, true)); err != nil {
@@ -568,9 +569,12 @@ func (route *proxyRoute) serveSplitAudio(ctx context.Context, w http.ResponseWri
 	}
 }
 
-// segmentPTS returns the earliest PTS, in 90 kHz ticks, of a segment's
-// first video stream and of its sound.
-func segmentPTS(ts []byte) (video, sound int64, ok bool) {
+// segmentStarts returns where, in 90 kHz ticks, Media Foundation's clock
+// begins in a segment of pictures alone, and the earliest PTS of its sound.
+// The clock begins at the first picture's decode time, not when it shows:
+// with B-frames the picture shows that much into it, 80 ms for two of them
+// at 25 fps (#1829).
+func segmentStarts(ts []byte) (video, sound int64, ok bool) {
 	vs, _ := tsStreams(ts, isVideoStreamType)
 	as, _ := tsStreams(ts, isSplitSoundType)
 	if len(vs) == 0 || len(as) == 0 {
@@ -587,12 +591,12 @@ func segmentPTS(ts []byte) (video, sound int64, ok bool) {
 		if !has {
 			continue
 		}
-		pts, _, _, ok := parsePES(payload)
+		pts, dts, _, ok := parsePES(payload)
 		if !ok || payload[7]>>6 < 2 {
 			continue // no PTS
 		}
-		if pid == vs[0] && (video < 0 || pts < video) {
-			video = pts
+		if pid == vs[0] && (video < 0 || dts < video) {
+			video = dts
 		} else if pid == as[0] && (sound < 0 || pts < sound) {
 			sound = pts
 		}

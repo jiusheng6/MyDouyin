@@ -770,6 +770,19 @@ func (s *HistoryStore) RemoveHistory(seriesID string) error {
 	return s.flushOnce()
 }
 
+// ClearHistory clears this viewer's progress in one write, keeping favorites.
+func (s *HistoryStore) ClearHistory() error {
+	s.mu.Lock()
+	at := s.now()
+	for id, entry := range s.entries {
+		if hasWatchHistory(entry) {
+			s.removeLocked(id, at)
+		}
+	}
+	s.mu.Unlock()
+	return s.flushOnce()
+}
+
 func (s *HistoryStore) removeLocked(seriesID string, at time.Time) {
 	s.hidden[seriesID] = at
 	if entry := s.entries[seriesID]; entry.Favorited {

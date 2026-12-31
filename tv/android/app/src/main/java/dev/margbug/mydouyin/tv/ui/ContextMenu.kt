@@ -37,6 +37,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
+import dev.margbug.mydouyin.tv.image.SavedPost
+import dev.margbug.mydouyin.tv.image.savedPost
 import dev.margbug.mydouyin.tv.AppActivity
 import dev.margbug.mydouyin.tv.R
 import dev.margbug.mydouyin.tv.core.InteractAction
@@ -126,10 +128,10 @@ private fun dislikeAction(vm: AppViewModel, card: MediaCard? = null) =
         vm.dislikeDouyinVideo(card)
     }
 
-private fun coverAction(vm: AppViewModel, url: String) =
+private fun coverAction(vm: AppViewModel, url: String, post: SavedPost) =
     ContextMenuAction("download_cover", "下载封面", Glyph.Download) {
         vm.closeModal()
-        vm.downloadCover(url)
+        vm.downloadCover(url, post)
     }
 
 /** [historyPicks] offers 继续观看's 批量删除, which only the TV pane has (#887). */
@@ -142,7 +144,7 @@ internal fun buildContextMenu(vm: AppViewModel, returnTo: RemoteState, historyPi
                     vm.closeModal()
                     vm.refreshDouyinRecommend()
                 })
-                vm.sessionCoverUrl(vm.playback.session).takeIf { it.isNotBlank() }?.let { add(coverAction(vm, it)) }
+                vm.sessionCoverUrl(vm.playback.session).takeIf { it.isNotBlank() }?.let { add(coverAction(vm, it, vm.savedPost(vm.playback.session))) }
                 if (vm.canShowDouyinDislike(vm.playbackQueue?.feedKey)) add(dislikeAction(vm))
             },
         )
@@ -233,7 +235,7 @@ internal fun buildContextMenu(vm: AppViewModel, returnTo: RemoteState, historyPi
                     vm.dismissContextMenuForAction()
                     vm.openDetail(related)
                 })
-                if (related.cover.isNotBlank()) add(coverAction(vm, vm.coverUrl(related)))
+                if (related.cover.isNotBlank()) add(coverAction(vm, vm.coverUrl(related), vm.savedPost(related)))
             })
         }
         val card = det?.card ?: detailUi?.card
@@ -285,7 +287,7 @@ internal fun buildContextMenu(vm: AppViewModel, returnTo: RemoteState, historyPi
                     )
                 }
             }
-            if (card != null && card.cover.isNotBlank()) add(coverAction(vm, vm.coverUrl(card)))
+            if (card != null && card.cover.isNotBlank()) add(coverAction(vm, vm.coverUrl(card), vm.savedPost(card)))
             add(
                 ContextMenuAction(id = "refresh", label = "刷新详情", leading = Glyph.Refresh) {
                     vm.closeModal()
@@ -353,7 +355,7 @@ internal fun buildContextMenu(vm: AppViewModel, returnTo: RemoteState, historyPi
                     },
                 )
             }
-            if (card.cover.isNotBlank()) add(coverAction(vm, vm.coverUrl(card)))
+            if (card.cover.isNotBlank()) add(coverAction(vm, vm.coverUrl(card), vm.savedPost(card)))
             if (cardSupportsCreatorMenu(card) && returnTo != RemoteState.CreatorSheet) {
                 add(
                     ContextMenuAction(
