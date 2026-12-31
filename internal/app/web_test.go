@@ -170,21 +170,29 @@ func TestWatchedPiggybacksOnWarmWeb(t *testing.T) {
 	}
 }
 
-func TestSignPageStateResetOnDestroy(t *testing.T) {
+func TestPageKeptWarmDuringSearchAndComments(t *testing.T) {
 	t.Parallel()
-	a := &app{}
-	w := &a.web
-	w.a, w.signOnly = a, true
-	w.destroy()
-	if w.signOnly {
-		t.Fatal("destroy left signOnly set")
+	c := &dy.Client{}
+	a := &app{c: c, signedIn: true, pages: []*page{{title: "搜索：猫", query: "猫"}}}
+	if a.pageKeptWarm() {
+		t.Fatal("should not keep warm outside RepliesOnPage cooldown")
+	}
+	c.KeepReplyPage()
+	if !a.pageKeptWarm() {
+		t.Fatal("expected search page to stay warm during RepliesOnPage cooldown")
+	}
+	a.pages = []*page{{title: "推荐"}}
+	if a.pageKeptWarm() {
+		t.Fatal("should not keep warm after leaving search with no comment sheet")
 	}
 }
 
-func TestFullPageCheckRejectsSignPage(t *testing.T) {
+func TestFullPageCheckWaitsForLiveSecuritySDK(t *testing.T) {
 	t.Parallel()
-	if !strings.Contains(fullPageCheckJS, `if (window.__mdSignPage) return "wait"`) {
-		t.Fatalf("fullPageCheckJS must wait while signPage is still mounted: %s", fullPageCheckJS)
+	for _, want := range []string{`if (window.__mdSignPage) return "wait"`, `window.securitySDK`, `window.DTraitSDK`, `return "bdms-only"`} {
+		if !strings.Contains(fullPageCheckJS, want) {
+			t.Fatalf("fullPageCheckJS missing %q: %s", want, fullPageCheckJS)
+		}
 	}
 }
 

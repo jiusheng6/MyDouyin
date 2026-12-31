@@ -776,9 +776,15 @@ func (a *app) view(c *ui.Context) {
 		if chat := a.liveChat; chat != nil && chat.view != nil {
 			ui.WebView(c.Key("live-web"), chat.view).Absolute().Top(0).Left(0).Size(4, 4).ZIndex(-3)
 		}
-		if w := a.dyWeb(); w.a == a && w.v != nil && w.layout && !a.loginOpen { // the login lays it out itself
-			// Laid out for a script, under the app: the rows paint over it.
-			ui.WebView(c.Key("bg-web"), w.v).Absolute().Top(0).Left(0).Right(0).Bottom(0).ZIndex(-2)
+		if w := a.dyWeb(); w.a == a && w.v != nil && !a.loginOpen { // the login lays it out itself
+			if w.layout {
+				// Laid out for a script, under the app: the rows paint over it.
+				ui.WebView(c.Key("bg-web"), w.v).Absolute().Top(0).Left(0).Right(0).Bottom(0).ZIndex(-2)
+			} else {
+				// Keep a real desktop viewport even while hidden so Douyin's bdms
+				// never signs requests with innerWidth=0 / innerHeight=0.
+				ui.WebView(c.Key("bg-web"), w.v).Absolute().Top(0).Left(0).Size(1280, 800).Opacity(0).ZIndex(-3)
+			}
 		}
 		if a.ttWeb.v != nil && a.ttWeb.layout && !a.ttWeb.localAuth {
 			title := a.ttWeb.title

@@ -1972,6 +1972,57 @@ func TestMine(t *testing.T) {
 	}
 }
 
+func TestMineLikesRefreshOnDirtyAndShortStale(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
+	restarts := 0
+	likes := &page{
+		title:    "喜欢",
+		grid:     true,
+		done:     true,
+		loadedAt: now,
+		list:     []*slot{{v: dy.Video{ID: "old1"}}},
+		restart: func() dy.Pager[dy.Video] {
+			restarts++
+			return func() ([]dy.Video, error) { return []dy.Video{{ID: "new1"}, {ID: "old1"}}, nil }
+		},
+	}
+	feed := stub("推荐", 1)
+	a := withRoots(&app{
+		pages:  []*page{feed},
+		now:    func() time.Time { return now },
+		posted: make(chan func(), 16),
+		mine:   map[string]*page{"喜欢": likes},
+	})
+
+	// Within 15s and not dirty: opening 喜欢 keeps existing list.
+	now = now.Add(5 * time.Second)
+	a.showMine("喜欢")
+	if restarts != 0 || len(likes.list) != 1 {
+		t.Fatalf("within window refreshed unexpectedly: restarts=%d len=%d", restarts, len(likes.list))
+	}
+
+	// Switch away, mark dirty (local like), and return immediately: refreshes at once.
+	a.root(feed)
+	a.markMineDirty("喜欢")
+	a.showMine("喜欢")
+	if restarts != 1 || likes.dirty {
+		t.Fatalf("dirty likes did not refresh immediately: restarts=%d dirty=%v", restarts, likes.dirty)
+	}
+	drain(t, a, func() bool { return !likes.fetching })
+	if len(likes.list) != 2 || likes.list[0].v.ID != "new1" {
+		t.Fatalf("after dirty refresh: list=%d", len(likes.list))
+	}
+
+	// Switch away, advance past mineListStaleAfter (external web/phone like), return: refreshes without waiting 20m.
+	a.root(feed)
+	now = now.Add(mineListStaleAfter + time.Second)
+	a.showMine("喜欢")
+	if restarts != 2 {
+		t.Fatalf("stale likes did not refresh after %v: restarts=%d", mineListStaleAfter, restarts)
+	}
+}
+
 // 我的 opened from elsewhere shows its own back button and name, and that
 // button goes back to the page it was opened from, over it as it was.
 func TestMineBackReturnsToWhereItCameFrom(t *testing.T) {

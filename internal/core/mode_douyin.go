@@ -178,6 +178,7 @@ func newDYMode(e *env) (adapter, error) {
 		return nil, ErrUpstream(fmt.Errorf("抖音初始化失败：%w", err))
 	}
 	c.SetWeb(e.Web("douyin"))
+	c.EnableAppCommentFallback()
 	var disliked []string
 	if raw, err := os.ReadFile(filepath.Join(e.dataDir, dyDislikesFile)); err == nil && json.Unmarshal(raw, &disliked) != nil {
 		disliked = nil

@@ -463,19 +463,26 @@ const capEl = document.getElementById("captcha_container");
 const capBefore = capEl ? capEl.childElementCount : 0;
 const bodyBefore = document.body ? document.body.childElementCount : 0;
 const hasCaptcha = () => {
-  if (capEl && capEl.childElementCount > capBefore) return true;
+  if (capEl && capEl.childElementCount > capBefore) return "capEl";
   if (window.__mdSignPage && document.body && document.body.childElementCount > bodyBefore) {
     for (let i = bodyBefore; i < document.body.children.length; i++) {
       const tag = document.body.children[i].tagName;
-      if (tag !== "SCRIPT" && tag !== "STYLE" && tag !== "LINK") return true;
+      if (tag !== "SCRIPT" && tag !== "STYLE" && tag !== "LINK") return "signBody";
     }
   }
-  if (document.querySelector(".captcha_verify_container, .vc-captcha-verify-container, #secsdk-captcha-drag-wrapper, iframe[src*='/verifycenter/captcha/'], #vc_captcha_wrapper")) return true;
-  return [...document.querySelectorAll("#uc-second-verify *, .second-verify-mask, [class*='second_verify_mask'], [class*='face_auth_mask'], .vc-second-valid-container, .vc-second-valid-mask")].some(el => {
+  const m = document.querySelector(".captcha_verify_container, .vc-captcha-verify-container, #secsdk-captcha-drag-wrapper, iframe[src*='/verifycenter/captcha/'], #vc_captcha_wrapper");
+  if (m) return "sel";
+  if ([...document.querySelectorAll("#uc-second-verify *, .second-verify-mask, [class*='second_verify_mask'], [class*='face_auth_mask'], .vc-second-valid-container, .vc-second-valid-mask")].some(el => {
     const r = el.getBoundingClientRect();
     return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility === "visible";
-  });
+  })) return "secondVerify";
+  return "";
 };
+const vp = (why) => ({
+  why,
+  innerW: typeof innerWidth === "number" ? innerWidth : 0,
+  innerH: typeof innerHeight === "number" ? innerHeight : 0,
+});
 return await new Promise((resolve, reject) => {
   let done = false;
   const finish = (v) => {
@@ -486,12 +493,47 @@ return await new Promise((resolve, reject) => {
     resolve(v);
   };
   const iv = setInterval(() => {
-    if (hasCaptcha()) finish({ http: 200, text: "", verify: true });
+    const reason = hasCaptcha();
+    if (reason) finish(Object.assign({ http: 200, text: "", verify: true }, vp("captcha:" + reason)));
   }, 200);
-  const to = setTimeout(() => finish({ http: 200, text: "", verify: true }), 10000);
-  fetch(url, { method: "`+method+`", credentials: "include", headers: guardHeaders }).then(async (r) => {
+  const to = setTimeout(() => finish(Object.assign({ http: 200, text: "", verify: true }, vp("timeout"))), 10000);
+  if (!guardHeaders.Accept) guardHeaders.Accept = "application/json, text/plain, */*";
+  const getCk = (k) => {
+    if (typeof document.cookie !== "string") return "";
+    const m = document.cookie.match(new RegExp("(?:^|; )" + k + "=([^;]*)"));
+    return m && m[1] ? decodeURIComponent(m[1]) : "";
+  };
+  const ckUifid = getCk("UIFID");
+  if (!guardHeaders.uifid && ckUifid) guardHeaders.uifid = ckUifid;
+  let reqUrl = url;
+  if (typeof URL === "function" && reqUrl.includes("/search/")) {
+    try {
+      const u = new URL(reqUrl);
+      const setIf = (k, v) => { if (v && !u.searchParams.has(k)) u.searchParams.set(k, v); };
+      setIf("update_version_code", "170400");
+      setIf("pc_client_type", "1");
+      setIf("version_code", "190600");
+      setIf("version_name", "19.6.0");
+      setIf("cookie_enabled", "true");
+      if (typeof screen === "object" && screen) {
+        if (screen.width) setIf("screen_width", String(screen.width));
+        if (screen.height) setIf("screen_height", String(screen.height));
+      }
+      if (typeof performance === "object" && performance && typeof performance.getEntriesByType === "function") {
+        for (const pe of performance.getEntriesByType("resource")) {
+          const wm = pe.name && pe.name.match(/[?&]webid=(\d+)/);
+          if (wm && wm[1]) { setIf("webid", wm[1]); break; }
+        }
+      }
+      if (ckUifid) setIf("uifid", ckUifid);
+      const ckFp = getCk("s_v_web_id");
+      if (ckFp) { setIf("verifyFp", ckFp); setIf("fp", ckFp); }
+      reqUrl = u.toString();
+    } catch {}
+  }
+  fetch(reqUrl, { method: "`+method+`", credentials: "include", headers: guardHeaders }).then(async (r) => {
     const text = await r.text();
-    finish({ http: r.status, text, verifyHeader: r.headers.get("x-vc-bdturing-parameters") || "", unsigned: signingReady && !signed });
+    finish(Object.assign({ http: r.status, text, verifyHeader: r.headers.get("x-vc-bdturing-parameters") || "", unsigned: signingReady && !signed }, vp("resp")));
   }).catch((e) => {
     if (!done) {
       done = true;
@@ -510,9 +552,16 @@ return await new Promise((resolve, reject) => {
 		Verify       bool
 		VerifyHeader string `json:"verifyHeader"`
 		Unsigned     bool
+		InnerW       int    `json:"innerW"`
+		InnerH       int    `json:"innerH"`
+		Why          string `json:"why"`
 	}
 	if err := json.Unmarshal(b, &r); err != nil {
 		return nil, err
+	}
+	if strings.Contains(path, "/search/") && (r.Verify || strings.TrimSpace(r.VerifyHeader) != "" || r.HTTP != 200) {
+		log.Printf("dy: pageGet %s held back: http=%d why=%s bdt=%t inner=%dx%d",
+			path, r.HTTP, r.Why, strings.TrimSpace(r.VerifyHeader) != "", r.InnerW, r.InnerH)
 	}
 	switch {
 	case r.Verify || strings.TrimSpace(r.VerifyHeader) != "":

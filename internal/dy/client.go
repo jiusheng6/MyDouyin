@@ -72,6 +72,11 @@ type Client struct {
 	appFeedMu sync.Mutex
 	appFeed   *appFeed // the App's recommendations (appfeed.go), built on first use
 
+	appCommentsMu      sync.Mutex
+	appComments        appCommentAPI // anonymous App comment reader (app_comments.go)
+	appCommentFallback atomic.Bool
+	pageFirstSearch    atomic.Bool // route signed-in search directly through live pageGet
+
 	musicVisitorMu    sync.Mutex
 	musicVisitorLogin login // who a music's page is read as without a login (musicVisitor)
 }
@@ -106,6 +111,20 @@ func (c *Client) KeepReplyPage() {
 // captcha at that size, which Douyin's captcha keeps and fails as [5014][502]
 // (#34). The app's verification asks it from a page laid out instead.
 func (c *Client) onPage() bool { return c.now().UnixNano() < c.replyPageUntil.Load() }
+
+// EnablePageFirstSearch routes signed-in search requests directly through the
+// live douyin.com WebView page instead of first firing a Go net/http request
+// with a different TLS/UA fingerprint that can trip verify_check on the session.
+func (c *Client) EnablePageFirstSearch() {
+	c.pageFirstSearch.Store(true)
+}
+
+func (c *Client) usePageForSearch() bool {
+	if c == nil || c.web == nil {
+		return false
+	}
+	return c.onPage() || (c.pageFirstSearch.Load() && c.SignedIn())
+}
 
 // RepliesOnPage is onPage for the app, which keeps the page while it lasts.
 func (c *Client) RepliesOnPage() bool { return c.onPage() }
@@ -2354,7 +2373,7 @@ const maxEmptySearchPages = 2
 func searchPager[T any](c *Client, path string, query func(offset int) string, keep func([]T) []Video) Pager[Video] {
 	offset, id, empty := 0, "", 0
 	return pager(func() ([]Video, bool, error) {
-		var r struct {
+		type searchResp struct {
 			searchStatus
 			Data    []T
 			List    []T `json:"aweme_list"` // where an author's page's search has its entries
@@ -2364,15 +2383,43 @@ func searchPager[T any](c *Client, path string, query func(offset int) string, k
 				LogID string `json:"logid"`
 			}
 		}
+		var r searchResp
 		q := query(offset)
 		if id != "" {
 			q += "&search_id=" + url.QueryEscape(id)
 		}
-		if err := c.getJSONOrPage(path, q, &r); err != nil {
+		var usedPage bool
+		var err error
+		if c.usePageForSearch() {
+			usedPage = true
+			var pb []byte
+			pb, err = c.pageGet(path, q)
+			err = decodeReply(path, pb, err, &r)
+		} else {
+			usedPage, err = c.getJSONOrPageTracked(path, q, &r)
+		}
+		if !usedPage && c.web != nil && (errors.Is(err, ErrVerify) || (err == nil && r.heldBack())) {
+			// Direct Go HTTP (Go TLS + Go a_bogus) is held back by Douyin search far
+			// more often than the live douyin.com page signed by official bdms/securitySDK.
+			// Ask the live page first before surfacing ErrVerify; pageFetch aborts cleanly
+			// if the page itself is challenged.
+			var pr searchResp
+			if pb, perr := c.pageGet(path, q); perr == nil {
+				if derr := decodeReply(path, pb, nil, &pr); derr == nil && !pr.heldBack() {
+					r = pr
+					err = nil
+					usedPage = true
+				}
+			}
+		}
+		if err != nil {
 			return nil, false, err
 		}
 		if r.heldBack() {
 			return nil, false, ErrVerify
+		}
+		if usedPage {
+			c.KeepReplyPage()
 		}
 		out := keep(append(r.Data, r.List...))
 		if len(out) == 0 {
@@ -2422,19 +2469,44 @@ func (c *Client) SearchMention(name string) (User, error) {
 }
 
 func (c *Client) searchUsers(keyword string) ([]User, bool, error) {
-	var r struct {
+	type usersResp struct {
 		searchStatus
 		HasMore json.RawMessage `json:"has_more"`
 		List    []struct {
 			U profile `json:"user_info"`
 		} `json:"user_list"`
 	}
+	var r usersResp
+	const path = "/aweme/v1/web/discover/search/"
 	q := "search_channel=aweme_user_web&search_source=normal_search&query_correct_type=1&is_filter_search=0&from_group_id=&offset=0&count=10&keyword=" + url.QueryEscape(keyword)
-	if err := c.getJSONOrPage("/aweme/v1/web/discover/search/", q, &r); err != nil {
+	var usedPage bool
+	var err error
+	if c.usePageForSearch() {
+		usedPage = true
+		var pb []byte
+		pb, err = c.pageGet(path, q)
+		err = decodeReply(path, pb, err, &r)
+	} else {
+		usedPage, err = c.getJSONOrPageTracked(path, q, &r)
+	}
+	if !usedPage && c.web != nil && (errors.Is(err, ErrVerify) || (err == nil && r.heldBack())) {
+		var pr usersResp
+		if pb, perr := c.pageGet(path, q); perr == nil {
+			if derr := decodeReply(path, pb, nil, &pr); derr == nil && !pr.heldBack() {
+				r = pr
+				err = nil
+				usedPage = true
+			}
+		}
+	}
+	if err != nil {
 		return nil, false, err
 	}
 	if r.heldBack() {
 		return nil, false, ErrVerify
+	}
+	if usedPage {
+		c.KeepReplyPage()
 	}
 	out := make([]User, len(r.List))
 	for i, x := range r.List {
@@ -3133,7 +3205,7 @@ func (c *Client) Comments(videoID string) Pager[Comment] {
 func (c *Client) CommentsAt(videoID, target string) Pager[Comment] {
 	const path = "/aweme/v1/web/comment/list/"
 	cursor := 0
-	return pager(func() (_ []Comment, _ bool, err error) {
+	fetchWeb := func() (_ []Comment, _ bool, err error) {
 		var r struct {
 			status
 			List    []comment `json:"comments"`
@@ -3168,6 +3240,16 @@ func (c *Client) CommentsAt(videoID, target string) Pager[Comment] {
 		more := r.HasMore != 0 && r.Cursor > cursor
 		cursor = r.Cursor
 		return out, more, nil
+	}
+	return pager(func() ([]Comment, bool, error) {
+		prev := cursor
+		out, more, err := fetchWeb()
+		if err != nil && c.appCommentFallbackOn(target) {
+			if cs, more, ok := c.appCommentsFallback(videoID, "", prev, &cursor); ok {
+				return cs, more, nil
+			}
+		}
+		return out, more, err
 	})
 }
 
@@ -3187,7 +3269,7 @@ const repliesPath = "/aweme/v1/web/comment/list/reply/"
 func (c *Client) RepliesAt(videoID, commentID, target string) Pager[Comment] {
 	const path = repliesPath
 	cursor := 0
-	return pager(func() (_ []Comment, _ bool, err error) {
+	fetchWeb := func() (_ []Comment, _ bool, err error) {
 		q := fmt.Sprintf("item_id=%s&comment_id=%s&cut_version=1&cursor=%d&count=20&item_type=0", url.QueryEscape(videoID), url.QueryEscape(commentID), cursor)
 		if cursor == 0 && target != "" {
 			q += "&insert_ids=" + url.QueryEscape(target)
@@ -3247,7 +3329,7 @@ func (c *Client) RepliesAt(videoID, commentID, target string) Pager[Comment] {
 			usedPage = true
 		}
 		if len(b) == 0 {
-			return nil, false, errors.New("抖音没给回复，可能要重新扫码登录")
+			return nil, false, errRepliesEmpty
 		}
 		var r struct {
 			status
@@ -3275,6 +3357,16 @@ func (c *Client) RepliesAt(videoID, commentID, target string) Pager[Comment] {
 		more := r.HasMore != 0 && r.Cursor > cursor
 		cursor = r.Cursor
 		return out, more, nil
+	}
+	return pager(func() ([]Comment, bool, error) {
+		prev := cursor
+		out, more, err := fetchWeb()
+		if err != nil && c.appCommentFallbackOn(target) {
+			if rs, more, ok := c.appCommentsFallback(videoID, commentID, prev, &cursor); ok {
+				return rs, more, nil
+			}
+		}
+		return out, more, err
 	})
 }
 

@@ -847,7 +847,14 @@ func (a *app) relationsFoot(c *ui.Context, l *relationList) {
 // would otherwise be retried every frame the card is open.
 func (a *app) warmLikes() {
 	p := a.mine["喜欢"]
-	if p == nil || p.next == nil || len(p.list) > 0 || p.fetching || p.done || p.msg != "" {
+	if p == nil || p.next == nil || p.fetching || p.playing {
+		return
+	}
+	if p.restart != nil && (len(a.pages) == 0 || a.cur() != p) &&
+		(p.dirty || (!p.loadedAt.IsZero() && a.clockNow().Sub(p.loadedAt) >= mineListStaleAfter)) {
+		a.empty(p)
+	}
+	if len(p.list) > 0 || p.done || p.msg != "" {
 		return
 	}
 	a.more(p)

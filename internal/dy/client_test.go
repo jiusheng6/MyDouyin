@@ -634,36 +634,78 @@ func TestVerifyHeldBack(t *testing.T) {
 // recorded 2026-11-29: status 0, nothing found, and the verification header.
 const searchHeld = `{"status_code":0,"aweme_list":null,"has_more":0,"cursor":10,"search_nil_info":{"search_nil_type":"verify_check","is_load_more":"first_flush","search_nil_item":"verify_check","text_type":9},"data":[]}`
 
-// A search held back for Douyin's verification is ErrVerify, not a search
-// that found nothing: from the client, without asking the page before it
-// passed (#34), and from the page while it is held back too. Once the page
-// has passed, its results come.
+// Held back on direct Go HTTP, Search asks the live douyin.com page first
+// (signed by official bdms/securitySDK); only when the page is held back too
+// does it return ErrVerify. Once the page answers, KeepReplyPage routes later
+// searches directly through the page without firing another refused Go request.
 func TestSearchHeldBack(t *testing.T) {
 	t.Parallel()
+	directCalls := 0
 	c := &Client{http: &http.Client{Transport: funcRT(func(*http.Request) (*http.Response, error) {
+		directCalls++
 		h := http.Header{"X-Vc-Bdturing-Parameters": {"eyJ0eXBlIjoidmVyaWZ5In0="}}
 		return &http.Response{StatusCode: 200, Status: "200 OK", Header: h, Body: io.NopCloser(strings.NewReader(searchHeld))}, nil
 	})}, signer: sign.New(ua)}
 	c.login.Store(&login{cookie: "sessionid=s"})
 	if _, err := c.Search("猫", SearchFilter{})(); !errors.Is(err, ErrVerify) {
-		t.Fatalf("client held back: %v", err)
+		t.Fatalf("client held back without web: %v", err)
 	}
-	w := &fakeWeb{replies: []string{reply(searchHeld),
-		reply(`{"status_code":0,"data":[{"aweme_info":{"aweme_id":"7","desc":"猫","video":{"play_addr":{"url_list":["https://x/aweme/v1/play/?7"]}}}}],"has_more":0,"cursor":10}`)}}
+	okReply := reply(`{"status_code":0,"data":[{"aweme_info":{"aweme_id":"7","desc":"猫","video":{"play_addr":{"url_list":["https://x/aweme/v1/play/?7"]}}}}],"has_more":0,"cursor":10}`)
+	w := &fakeWeb{replies: []string{reply(searchHeld), okReply, okReply}}
 	c.SetWeb(w)
-	if _, err := c.Search("猫", SearchFilter{})(); !errors.Is(err, ErrVerify) || len(w.scripts) != 0 {
-		t.Fatalf("held back, not passed yet: %v, the page asked %d times", err, len(w.scripts))
+	// Direct Go held back -> asks live page -> page also held back -> ErrVerify.
+	if _, err := c.Search("猫", SearchFilter{})(); !errors.Is(err, ErrVerify) || len(w.scripts) != 1 {
+		t.Fatalf("page held back too: err=%v, page asked %d times", err, len(w.scripts))
 	}
-	c.KeepReplyPage() // what the app does once the page passed
-	if _, err := c.Search("猫", SearchFilter{})(); !errors.Is(err, ErrVerify) {
-		t.Fatalf("page held back: %v", err)
+	if c.RepliesOnPage() {
+		t.Fatal("RepliesOnPage should remain off when page was held back")
 	}
+	// Direct Go held back -> asks live page -> page answers -> returns results & enables RepliesOnPage.
 	vs, err := c.Search("猫", SearchFilter{})()
 	if err != nil || len(vs) != 1 || vs[0].ID != "7" {
-		t.Fatalf("page passed: %v %v", vs, err)
+		t.Fatalf("page answered: %v %v", vs, err)
+	}
+	if !c.RepliesOnPage() {
+		t.Fatal("expected RepliesOnPage enabled after live page answered search")
 	}
 	if want, _ := json.Marshal(SearchVerifyPath("猫", SearchFilter{})); !strings.Contains(w.scripts[0], strings.Trim(string(want), `"`)) {
 		t.Fatalf("page asked %q", w.scripts[0])
+	}
+	// Next search during cooldown skips direct Go HTTP completely and goes straight to the live page.
+	beforeDirect := directCalls
+	vs, err = c.Search("猫", SearchFilter{})()
+	if err != nil || len(vs) != 1 || vs[0].ID != "7" {
+		t.Fatalf("cooldown search: %v %v", vs, err)
+	}
+	if directCalls != beforeDirect {
+		t.Fatalf("expected cooldown search to skip direct Go HTTP, got %d extra direct calls", directCalls-beforeDirect)
+	}
+}
+
+func TestEnablePageFirstSearchSkipsDirectHTTPWhenSignedIn(t *testing.T) {
+	t.Parallel()
+	directCalls := 0
+	c := &Client{http: &http.Client{Transport: funcRT(func(*http.Request) (*http.Response, error) {
+		directCalls++
+		return &http.Response{StatusCode: 200, Status: "200 OK", Body: io.NopCloser(strings.NewReader(searchHeld))}, nil
+	})}, signer: sign.New(ua)}
+	c.login.Store(&login{cookie: "sessionid=s", signedIn: true})
+	okVideo := reply(`{"status_code":0,"data":[{"aweme_info":{"aweme_id":"9","desc":"猫","video":{"play_addr":{"url_list":["https://x/aweme/v1/play/?9"]}}}}],"has_more":0,"cursor":10}`)
+	okUser := reply(`{"status_code":0,"has_more":0,"user_list":[{"user_info":{"sec_uid":"u9","nickname":"猫主"}}]}`)
+	w := &fakeWeb{replies: []string{okVideo, okUser}}
+	c.SetWeb(w)
+	c.EnablePageFirstSearch()
+
+	vs, err := c.SearchGeneral("猫", SearchFilter{})()
+	if err != nil || len(vs) != 1 || vs[0].ID != "9" {
+		t.Fatalf("page-first general search: vs=%v err=%v", vs, err)
+	}
+	us, _, err := c.searchUsers("猫")
+	if err != nil || len(us) != 1 || us[0].ID != "u9" {
+		t.Fatalf("page-first user search: us=%v err=%v", us, err)
+	}
+	if directCalls != 0 {
+		t.Fatalf("expected 0 direct Go HTTP calls with EnablePageFirstSearch, got %d", directCalls)
 	}
 }
 
