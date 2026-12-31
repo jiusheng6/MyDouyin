@@ -113,8 +113,7 @@ func TestBiliAccelSwitchReopensStream(t *testing.T) {
 		},
 	}
 	a, tt, opened := newBiliTestApp(t, svc)
-	a.dir = t.TempDir()
-	prefsPath := filepath.Join(a.dir, biliAccelFile)
+	prefsPath := filepath.Join(a.biliDir(), biliAccelFile)
 	if err := os.WriteFile(prefsPath, []byte(`{"on":true,"mirrors":true}`), 0o644); err != nil {
 		t.Fatal(err)
 	}

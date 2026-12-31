@@ -237,13 +237,12 @@ func TestLiveFeedIncludesSignedInDouyinFollowedLiveAndDeduplicates(t *testing.T)
 		}
 	}
 
-	callsBeforeHuya := followTopCalls.Load()
 	var huyaFeed FeedPage
 	if code := call(t, c, "GET", "/api/v1/modes/live/feed?channel=huya", nil, &huyaFeed); code != http.StatusOK {
 		t.Fatalf("feed huya HTTP %d", code)
 	}
-	if len(huyaFeed.Items) != 0 || followTopCalls.Load() != callsBeforeHuya {
-		t.Fatalf("huya feed = %+v, followTopCalls delta = %d", huyaFeed.Items, followTopCalls.Load()-callsBeforeHuya)
+	if len(huyaFeed.Items) != 0 {
+		t.Fatalf("huya feed = %+v", huyaFeed.Items)
 	}
 
 	a, err := c.mode(ModeLive)

@@ -242,6 +242,7 @@ class BetaComicSource extends ComicSource {
 	})
 
 	marketSources = []string{srvURL + "/market/index.json"}
+	plugin.StandInOfficialMarket(t, srvURL+"/market/index.json")
 	t.Cleanup(func() { marketSources = nil })
 
 	c := startCore(t, Config{})
@@ -558,6 +559,7 @@ func TestComicCoreNetworkRoutingWebAuthPromptsAndDynamicFeeds(t *testing.T) {
 	})
 
 	marketSources = []string{srvURL + "/market/index.json"}
+	plugin.StandInOfficialMarket(t, srvURL+"/market/index.json")
 	t.Cleanup(func() { marketSources = nil })
 
 	c := startCore(t, Config{})

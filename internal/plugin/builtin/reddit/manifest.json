@@ -1,6 +1,6 @@
 {
   "id": "reddit",
-  "version": "0.1.5",
+  "version": "0.1.7",
   "name": "MyReddit",
   "label": "Reddit",
   "aliases": [
@@ -13,11 +13,44 @@
   "group": "video_community",
   "accentColor": "#FF4500",
   "layout": "timeline",
+  "timeline": {
+    "handlePrefix": "u/",
+    "showDistinctTitle": true,
+    "composer": false,
+    "exploreHeading": "热门社区",
+    "darkAccentColor": "#FF7849",
+    "communityPrefix": "r/",
+    "postUrls": [
+      "https://www.reddit.com/r/{community}/comments/{id}/",
+      "https://www.reddit.com/comments/{id}/"
+    ],
+    "postIdPrefixes": ["t3_", "t1_"],
+    "voteBar": true,
+    "threadReplies": true,
+    "commentSorts": [
+      { "value": "", "label": "最佳" },
+      { "value": "sort:top", "label": "高赞" },
+      { "value": "sort:new", "label": "最新" }
+    ],
+    "embedLinks": true,
+    "profileStats": [
+      { "value": "fans", "label": "总声望" },
+      { "value": "posts", "label": "发帖声望" },
+      { "value": "liked", "label": "评论声望" }
+    ],
+    "hostTranslate": true
+  },
   "homePreload": true,
   "entry": "plugin.ts",
   "icon": "icon.svg",
   "iconPng": "icon.png",
   "searchHint": "搜索帖子、r/社区、u/用户 或粘贴 reddit.com 链接直开…",
+  "auth": {
+    "popupHosts": ["google.com", "googleusercontent.com", "gstatic.com", "apple.com", "icloud.com"],
+    "sessionCookies": ["reddit_session", "token_v2"],
+    "visitorSession": true,
+    "nativeUserAgent": true
+  },
   "network": {
     "baseUrl": "https://www.reddit.com",
     "loginUrl": "https://www.reddit.com/login/",

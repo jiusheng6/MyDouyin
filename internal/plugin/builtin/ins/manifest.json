@@ -1,6 +1,6 @@
 {
   "id": "ins",
-  "version": "0.1.11",
+  "version": "0.1.13",
   "name": "MyIns",
   "label": "Instagram",
   "aliases": [
@@ -30,6 +30,9 @@
   },
   "auth": {
     "webSign": true,
+    "sessionCookies": [
+      "sessionid"
+    ],
     "volatileCookies": [
       "wd",
       "dpr",

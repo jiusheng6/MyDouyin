@@ -8,6 +8,27 @@ import (
 	"douyin/internal/plugin"
 )
 
+func TestNoteSegsAcFunEmotTokens(t *testing.T) {
+	p := &pluginApp{
+		id: "acfun",
+		wf: pluginWaterfall{emojis: map[string]string{
+			"[emot=acfun,2789/]":  "https://img.example/2789.gif",
+			"[emot=blizzard,07/]": "https://img.example/b07.gif",
+		}},
+	}
+	got := p.noteSegs("哈[emot=blizzard,07/]哈[emot=acfun,2789/][不在表里的括号]", nil)
+	want := []noteSeg{
+		{kind: noteSegText, text: "哈"},
+		{kind: noteSegEmoji, text: "[emot=blizzard,07/]", url: "https://img.example/b07.gif"},
+		{kind: noteSegText, text: "哈"},
+		{kind: noteSegEmoji, text: "[emot=acfun,2789/]", url: "https://img.example/2789.gif"},
+		{kind: noteSegText, text: "[不在表里的括号]"},
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("AcFun emote segs = %+v, want %+v", got, want)
+	}
+}
+
 func TestNoteSegsCache(t *testing.T) {
 	t.Parallel()
 	p := &pluginApp{id: "zhihu"}

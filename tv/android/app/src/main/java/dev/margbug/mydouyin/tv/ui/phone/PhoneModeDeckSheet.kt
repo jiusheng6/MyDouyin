@@ -1,8 +1,12 @@
 package dev.margbug.mydouyin.tv.ui.phone
 
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -13,14 +17,29 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
@@ -28,6 +47,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.unit.toOffset
+import androidx.compose.ui.unit.toSize
+import androidx.compose.ui.zIndex
 import dev.margbug.mydouyin.tv.core.Mode
 import dev.margbug.mydouyin.tv.core.ModeInfo
 import dev.margbug.mydouyin.tv.remote.UiIntent
@@ -41,12 +63,96 @@ import dev.margbug.mydouyin.tv.ui.designsystem.PhoneIcons
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneText
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneTypography
 import dev.margbug.mydouyin.tv.ui.designsystem.modeAccentFor
+import dev.margbug.mydouyin.tv.ui.designsystem.rememberPhoneHaptics
 
 internal const val MODE_DECK_GRID_TAG = "mode_deck_grid"
+private const val HELD_SCALE = 1.1f
+private val ModeCardShape = RoundedCornerShape(12.dp)
+
+/** The card held in the 切换平台 grid and its group as the finger has arranged it so far (#1791). */
+private class ModeDrag(val grid: LazyGridState) {
+    var mode by mutableStateOf<Mode?>(null)
+        private set
+    var group by mutableStateOf(emptyList<Mode>())
+        private set
+
+    /** The grid's index of the group's first card. */
+    private var first = 0
+
+    /** Where the held card's corner is in the viewport, whatever place the grid gives it meanwhile. */
+    private var corner by mutableStateOf(Offset.Zero)
+
+    private fun item(m: Mode?) = grid.layoutInfo.visibleItemsInfo.firstOrNull { it.key == m?.id }
+
+    fun start(m: Mode, modes: List<Mode>) {
+        val held = item(m) ?: return
+        corner = held.offset.toOffset()
+        first = held.index - modes.indexOf(m)
+        group = modes
+        mode = m
+    }
+
+    fun stop() {
+        mode = null
+    }
+
+    fun by(delta: Offset) {
+        corner += delta
+        makeRoom()
+    }
+
+    /** How far the held card is drawn from its place in the grid. */
+    fun shift(): Offset = item(mode)?.let { corner - it.offset.toOffset() } ?: Offset.Zero
+
+    /** Moves the held card to the place its centre is over: by index, right even before the grid lays out the last move. */
+    private fun makeRoom() {
+        val held = item(mode) ?: return
+        val info = grid.layoutInfo
+        // A card held off the grid's edge is over the row at that edge.
+        val center = Offset(
+            corner.x + held.size.width / 2f,
+            (corner.y + held.size.height / 2f).coerceIn(info.viewportStartOffset + 1f, info.viewportEndOffset - 1f),
+        )
+        val over = info.visibleItemsInfo.firstOrNull { Rect(it.offset.toOffset(), it.size.toSize()).contains(center) } ?: return
+        val from = group.indexOf(mode)
+        val to = over.index - first
+        if (to == from || to !in group.indices) return
+        // The grid would follow its first card to that card's new place.
+        grid.requestScrollToItem(grid.firstVisibleItemIndex, grid.firstVisibleItemScrollOffset)
+        group = group.toMutableList().apply { add(to, removeAt(from)) }
+    }
+
+    /**
+     * How far the held card is past the grid's top (negative) or bottom edge; 0 once its place falls two rows
+     * behind, for its group ends there and scrolling on would take that place, and the drag with it, off screen.
+     */
+    private fun past(): Float {
+        val held = item(mode) ?: return 0f
+        val info = grid.layoutInfo
+        val (top, bottom) = info.viewportStartOffset to info.viewportEndOffset
+        val height = held.size.height
+        return when {
+            corner.y < top && held.offset.y < top + 2 * height -> corner.y - top
+            corner.y + height > bottom && held.offset.y + height > bottom - 2 * height -> corner.y + height - bottom
+            else -> 0f
+        }
+    }
+
+    val pastEdge by derivedStateOf { past() != 0f }
+
+    /** Scrolls the grid on towards the edge the card is held past. */
+    suspend fun scrollOn(maxStep: Float) {
+        while (true) {
+            withFrameNanos { }
+            if (grid.scrollBy(past().coerceIn(-maxStep, maxStep)) != 0f) makeRoom()
+        }
+    }
+}
 
 /**
  * The platform switcher (iOS `ModeDeckSheetController`): every visible platform as a card in a grid, plugins under
- * the built-ins. The sheet grows with them, and the grid scrolls once they fill the screen (#1717).
+ * the built-ins. The sheet grows with them, and the grid scrolls once they fill the screen (#1717). Holding a card
+ * and dragging it arranges its group (#1791).
  */
 @Composable
 internal fun PhoneModeDeckSheet(
@@ -54,8 +160,14 @@ internal fun PhoneModeDeckSheet(
     onDismiss: () -> Unit,
 ) {
     val tokens = MyDouyinColors.current
-    val modes = ModeGroup.visibleGroups(vm.hiddenModes, vm.modes).flatMap { it.visibleModes(vm.hiddenModes, vm.modes) }
+    val modes = vm.modeOrder.sorted(ModeGroup.visibleGroups(vm.hiddenModes, vm.modes).flatMap { it.visibleModes(vm.hiddenModes, vm.modes) })
     val (plugins, builtIns) = modes.partition { vm.modeInfo(it).isPlugin }
+
+    val grid = rememberLazyGridState()
+    val drag = remember { ModeDrag(grid) }
+    val haptics = rememberPhoneHaptics()
+    val edgeStep = with(LocalDensity.current) { 10.dp.toPx() }
+    if (drag.pastEdge) LaunchedEffect(Unit) { drag.scrollOn(edgeStep) }
 
     PhoneBottomSheet(onDismiss = onDismiss) {
         val sheet = this
@@ -64,6 +176,17 @@ internal fun PhoneModeDeckSheet(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             PhoneText("切换平台", Modifier.weight(1f), style = PhoneTypography.sectionTitle, maxLines = 1)
+            val arranged = !vm.modeOrder.isDefault(vm.modes)
+            PhoneText(
+                if (arranged) "恢复默认顺序" else "长按拖动排序",
+                Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .then(if (arranged) Modifier.clickable(role = Role.Button) { vm.modeOrder.reset(vm.modes) } else Modifier)
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                style = PhoneTypography.meta,
+                color = if (arranged) tokens.textSecondary else tokens.textTertiary,
+                maxLines = 1,
+            )
             PhoneIconButton(
                 icon = PhoneIcons.Close,
                 contentDescription = "关闭",
@@ -77,6 +200,7 @@ internal fun PhoneModeDeckSheet(
         }
         LazyVerticalGrid(
             columns = GridCells.Adaptive(76.dp),
+            state = grid,
             modifier = Modifier.fillMaxWidth().weight(1f, fill = false).testTag(MODE_DECK_GRID_TAG),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -91,8 +215,42 @@ internal fun PhoneModeDeckSheet(
                         color = tokens.textTertiary,
                     )
                 }
-                items(group, key = { it.id }) { mode ->
-                    ModeCard(vm, mode) {
+                items(if (drag.mode in group) drag.group else group, key = { it.id }) { mode ->
+                    val held = drag.mode == mode
+                    val current by rememberUpdatedState(group)
+                    ModeCard(
+                        vm, mode, held,
+                        // The held card follows the finger; the others slide to their new places.
+                        modifier = Modifier
+                            .animateItem(placementSpec = if (held) null else spring(stiffness = Spring.StiffnessMediumLow))
+                            .zIndex(if (held) 1f else 0f)
+                            .graphicsLayer {
+                                val shift = if (held) drag.shift() else Offset.Zero
+                                translationX = shift.x
+                                translationY = shift.y
+                                scaleX = if (held) HELD_SCALE else 1f
+                                scaleY = scaleX
+                                shape = ModeCardShape
+                                shadowElevation = if (held) 10.dp.toPx() else 0f
+                            },
+                        dragging = Modifier.pointerInput(mode) {
+                            detectDragGesturesAfterLongPress(
+                                onDragStart = {
+                                    haptics.longPress()
+                                    drag.start(mode, current)
+                                },
+                                onDragEnd = {
+                                    if (drag.group != current) vm.modeOrder.arrange(drag.group)
+                                    drag.stop()
+                                },
+                                onDragCancel = drag::stop,
+                                onDrag = { change, delta ->
+                                    change.consume()
+                                    drag.by(delta * HELD_SCALE) // delta is in the enlarged card's own pixels
+                                },
+                            )
+                        },
+                    ) {
                         sheet.dismiss {
                             vm.chooseMode(mode)
                             vm.intent(UiIntent.ModeChosen)
@@ -105,19 +263,22 @@ internal fun PhoneModeDeckSheet(
 }
 
 @Composable
-private fun ModeCard(vm: AppViewModel, mode: Mode, onClick: () -> Unit) {
+private fun ModeCard(vm: AppViewModel, mode: Mode, held: Boolean, modifier: Modifier, dragging: Modifier, onClick: () -> Unit) {
     val tokens = MyDouyinColors.current
     val info = vm.modeInfo(mode)
     val active = vm.mode == mode
     val accent = modeAccentFor(mode, info, tokens.isDark)
-    val shape = RoundedCornerShape(12.dp)
+    val shape = ModeCardShape
     Column(
-        modifier = Modifier
+        modifier = modifier
             .clip(shape)
+            .background(tokens.surfacePopover)
             .background(if (active) accent.copy(alpha = if (tokens.isDark) 0.14f else 0.08f) else tokens.surfaceElevated)
-            .border(if (active) 1.5.dp else 1.dp, if (active) accent else tokens.hairline, shape)
+            .border(if (active || held) 1.5.dp else 1.dp, if (active || held) accent else tokens.hairline, shape)
             .semantics { selected = active }
             .clickable(role = Role.Button, onClick = onClick)
+            // Inside the click, so letting a held card go does not open its platform.
+            .then(dragging)
             // One height for all: a Latin name's line is shorter than a Chinese one's.
             .height(98.dp)
             .padding(start = 4.dp, top = 11.dp, end = 4.dp),

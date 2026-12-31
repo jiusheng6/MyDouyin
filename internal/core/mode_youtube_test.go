@@ -16,6 +16,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
 
+	"douyin/internal/companion"
 	"douyin/internal/yt"
 )
 
@@ -207,6 +208,32 @@ func TestYouTubePlayWithoutSignerAsksForCompanion(t *testing.T) {
 	}
 	if !strings.Contains(env.Error.Message, "客厅伴侣") {
 		t.Fatalf("message gives no way out: %q", env.Error.Message)
+	}
+}
+
+// #1859: the Docker companion pairs but cannot sign. The answer says which
+// machine to pair, not that an upstream failed.
+func TestYouTubePlayWithSignerlessCompanionAsksForDesktop(t *testing.T) {
+	c := startYTCore(t)
+	srv := companion.NewServer(companion.ServerConfig{Port: companionPort(t), StateDir: t.TempDir(), Name: "NAS"}, companion.Handlers{})
+	if err := srv.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(srv.Close)
+	code, _ := srv.NewCode()
+	if _, err := c.comp.client.Pair(t.Context(), "127.0.0.1", srv.Port(), code); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(10 * time.Second); !c.comp.client.Online(); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the companion never came online")
+		}
+	}
+
+	status, env := postPlay(t, c, "dQw4w9WgXcQ")
+
+	if status != http.StatusServiceUnavailable || env.Error.Code != "need_companion" || !strings.Contains(env.Error.Message, "Docker") {
+		t.Fatalf("got %d %+v", status, env)
 	}
 }
 

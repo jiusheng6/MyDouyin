@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -30,8 +31,10 @@ const (
 	fragCatchUp = 3 * time.Second
 	// fragReplay is how far back a new connection's first keyframe may be
 	// and be the CDN's GOP cache sending again what came before; further
-	// back, the stream's clock started over.
+	// back, the stream's clock started over, unless that keyframe is one of
+	// the fragKeys latest: a GOP may last longer (#1807).
 	fragReplay = 10_000 // ms
+	fragKeys   = 8
 	// fragClockJump is how far forward a stream's clock may jump and be
 	// frames lost rather than the clock started over.
 	fragClockJump = 30_000 // ms
@@ -49,6 +52,8 @@ type fragCutter struct {
 	broken  bool  // the frames that come next are a new connection's
 	resume  bool  // a new connection replays frames out already: go on past c.last
 	disc    bool  // the next fragment follows a break
+
+	keys []int64 // the source DTS of the fragKeys latest keyframes out
 
 	video, audio *InitTrackMeta // the configs init was made of
 	init         int            // p.inits' index of the fragments' init.mp4
@@ -93,7 +98,7 @@ func (c *fragCutter) add(f flvFrame, d frameReader) (bool, error) {
 			return false, nil
 		}
 		t := f.dts - c.base
-		if t <= c.last && c.last-t <= fragReplay {
+		if t <= c.last && (c.last-t <= fragReplay || slices.Contains(c.keys, f.dts)) {
 			c.broken, c.resume = false, true
 			return false, nil
 		}
@@ -151,6 +156,9 @@ func (c *fragCutter) add(f flvFrame, d frameReader) (bool, error) {
 		if err := c.open(t, f.key, d); err != nil {
 			return ended, err
 		}
+	}
+	if f.key {
+		c.keys = append(c.keys[max(0, len(c.keys)-fragKeys+1):], f.dts)
 	}
 	c.cur.v = append(c.cur.v, fMP4Sample{DTS: t * 90, PTS: pts * 90, Dur: uint32(max(c.lastDur, 1) * 90), IsSync: f.key, Data: f.data})
 	c.last = t

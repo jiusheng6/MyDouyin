@@ -15,7 +15,7 @@ import (
 var errLiveNativePlayback = errors.New("直播原生播放器打开或播放失败，请重试或在浏览器中观看")
 
 // liveYouTubeSABROptions prepares the desktop live source without changing the
-// ordinary YouTube VOD path. TV OAuth sources must never mint WEB PO tokens.
+// ordinary YouTube VOD path.
 func (a *app) liveYouTubeSABROptions(ctx context.Context, svc yt.Service, ws *yt.WatchSession, qualityID string) (media.StreamOptions, error) {
 	if ws == nil || svc == nil || ws.ServerABRURL == "" {
 		return media.StreamOptions{}, errors.New("缺少 SABR 流地址")
@@ -43,11 +43,7 @@ func (a *app) liveYouTubeSABROptions(ctx context.Context, svc yt.Service, ws *yt
 			return "", nil, errors.New("缺少 SABR 流地址")
 		}
 		if a.prepareYTSABR != nil {
-			u, po, err := a.prepareYTSABR(pctx, ps, session)
-			if session.TVClient {
-				po = nil
-			}
-			return u, po, err
+			return a.prepareYTSABR(pctx, ps, session)
 		}
 		return a.ytWeb.PrepareSABR(pctx, ps, session)
 	}
@@ -56,10 +52,7 @@ func (a *app) liveYouTubeSABROptions(ctx context.Context, svc yt.Service, ws *yt
 		return media.StreamOptions{}, err
 	}
 	src := a.ytSABRSource(svc, ws, v, audio, u, po, prep, nil)
-	if ws.TVClient {
-		src.OnMintPo = nil
-	}
-	// LiveWatch preserves the live/TV request identity and avoids VOD fallback.
+	// LiveWatch preserves the live request identity and avoids VOD fallback.
 	var mu sync.Mutex
 	jsURL := ws.PlayerJSURL
 	src.OnSolveN = func(sctx context.Context, n string) (string, error) {
@@ -82,7 +75,7 @@ func (a *app) liveYouTubeSABROptions(ctx context.Context, svc yt.Service, ws *yt
 		if err != nil {
 			return media.SABRReloadResult{}, err
 		}
-		if nws == nil || nws.VideoID != ws.VideoID || nws.TVClient != ws.TVClient || nws.ClientVersion != ws.ClientVersion {
+		if nws == nil || nws.VideoID != ws.VideoID || nws.ClientVersion != ws.ClientVersion {
 			return media.SABRReloadResult{}, errors.New("直播播放来源已变化，请重试")
 		}
 		// The existing media plan keeps the original tracks across reloads.
@@ -103,5 +96,5 @@ func (a *app) liveYouTubeSABROptions(ctx context.Context, svc yt.Service, ws *yt
 		mu.Unlock()
 		return media.SABRReloadResult{StreamingURL: nu, UstreamerConfig: nws.UstreamerConfig, PoToken: np}, nil
 	}
-	return media.StreamOptions{Headers: svc.MediaHeaders(), Client: svc.MediaClient(), SABR: src}, nil
+	return media.StreamOptions{Headers: yt.MediaHeadersFor(ws), Client: svc.MediaClient(), SABR: src}, nil
 }

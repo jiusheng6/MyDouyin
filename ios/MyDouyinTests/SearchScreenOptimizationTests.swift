@@ -136,6 +136,28 @@ final class SearchScreenOptimizationTests: XCTestCase {
 
     // MARK: - 3. Compact Full-Width Vertical User List Layout
 
+    /// #1690: the videos show before the accounts and live rooms are there, which then go above them.
+    func testVideosDoNotWaitForTheRestOfTheSearch() async throws {
+        let (store, router, vc, window) = try makeCoreBackedSearch(mode: .douyin)
+        _ = (store, router, window)
+        let rest = "/api/v1/search?cursor=search-rest"
+        MockURLProtocol.route("/api/v1/search/suggest", 200, Data(#"{"suggestions":[],"hot":[],"recent":[]}"#.utf8))
+        MockURLProtocol.route("/api/v1/search", 200, Data(#"{"sections":[{"source":"douyin","kind":"video","label":"视频","restCursor":"search-rest","items":[{"id":"v1","source":"douyin","title":"大肥鱼上岸"}]}]}"#.utf8))
+        MockURLProtocol.route(rest, 200, Data(#"{"sections":[{"source":"douyin","kind":"user","label":"用户","items":[{"id":"user:u","source":"douyin","title":"大肥鱼本人","extra":{"kind":"user"}}]}]}"#.utf8))
+        MockURLProtocol.delay(rest, 1.5)
+
+        func labels() -> [String] {
+            vc.view.layoutIfNeeded()
+            return allVisibleLabels(in: vc.view).compactMap(\.text)
+        }
+        vc.openSearch(query: "大肥鱼")
+        try await waitUntil("the videos") { labels().contains("大肥鱼上岸") }
+        XCTAssertFalse(labels().contains("大肥鱼本人"), "the accounts are still on their way")
+        try await waitUntil("the accounts") { labels().contains("大肥鱼本人") }
+        XCTAssertTrue(labels().contains("大肥鱼上岸"))
+        XCTAssertEqual(MockURLProtocol.captured(path: "/api/v1/search").count, 2)
+    }
+
     func testUserSearchResultsRenderAsCompactFullWidthListRowsNotWaterfallColumns() async throws {
         let (_, router, vc, window) = try makeCoreBackedSearch(mode: .douyin)
         _ = window

@@ -289,12 +289,8 @@ func (a *app) browserTickBackgroundTabs(now time.Time) {
 		}
 		switch t.mode {
 		case modeDouyin, modeTikTok:
-			if t.short != nil && len(t.short.pages) > 0 {
-				if p := t.short.pages[len(t.short.pages)-1]; p != nil && p.idx >= 0 && p.idx < len(p.list) {
-					if sl := p.list[p.idx]; sl != nil {
-						tickVP(sl.vp)
-					}
-				}
+			if a.browserTabPlaying(t) {
+				a.browserWithTab(t, a.followShort)
 			}
 		case modeBili:
 			a.browserTickBackgroundBili(t)
@@ -657,6 +653,7 @@ func (a *app) browserShutdownBackgroundTabs() {
 			return
 		}
 		seen[t] = true
+		t.ml.stopRecordings()
 		a.browserCheckpointBackgroundTab(t)
 		if (t.mode == modeDouyin || t.mode == modeTikTok) && t.short != nil && t.short.liveChat != nil && t.short.liveChat != a.liveChat {
 			chat := t.short.liveChat
@@ -725,6 +722,9 @@ func (a *app) browserTabPreview(t *browserTab) browserTabPreviewInfo {
 		playing:  a.browserTabPlaying(t),
 		muted:    t.muted,
 		sleeping: t.sleeping,
+	}
+	if acc, ok := a.tabAccount(t); ok {
+		info.platform += " · " + acc.Name
 	}
 	if t.kind == browserTabNew {
 		info.platform = ""

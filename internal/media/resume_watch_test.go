@@ -14,14 +14,14 @@ func TestResumeWatch(t *testing.T) {
 	s := time.Second
 
 	var w resumeWatch
-	w.pause(at(0))
-	w.pause(at(30 * s)) // still the same pause
-	w.resume(at(3*time.Minute), 40*s, 40*s, 1.5, false)
+	w.pause(at(0), 5*time.Millisecond)
+	w.pause(at(30*s), s) // still the same pause
+	w.resume(at(3*time.Minute), 40*s, 40*s+40*time.Millisecond, 1.5, false)
 	if got := w.report(at(3*time.Minute+s), 41*s, 40*s); got != "" {
 		t.Errorf("reported before the watch was over: %q", got)
 	}
 	w.sought()
-	const want = "split: resumed after 3m0s paused: in 2s the picture moved 2s and the sound 600ms, the sound sought 1 times, target 1.50x, speed changed=false, video seek=false, picture minus sound 0s to 1.4s"
+	const want = "split: resumed after 3m0s paused: in 2s the picture moved 2s and the sound 560ms, the sound sought 1 times, target 1.50x, speed changed=false, video seek=false, picture minus sound 5ms playing before the pause, -40ms to 1.4s since"
 	if got := w.report(at(3*time.Minute+2*s), 42*s, 40*s+600*time.Millisecond); got != want {
 		t.Errorf("report = %q, want %q", got, want)
 	}
@@ -29,7 +29,7 @@ func TestResumeWatch(t *testing.T) {
 		t.Errorf("reported twice: %q", got)
 	}
 
-	w.pause(at(4 * time.Minute))
+	w.pause(at(4*time.Minute), 0)
 	w.resume(at(4*time.Minute+5*s), 50*s, 50*s, 1, true)
 	if got := w.report(at(4*time.Minute+8*s), 53*s, 53*s); got != "" {
 		t.Errorf("reported a 5 s pause: %q", got)

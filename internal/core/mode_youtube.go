@@ -36,6 +36,17 @@ type ytAccounts interface {
 	RemoveAccount(id string) error
 }
 
+// ytWebLogin is the sign-in by YouTube's web cookies. While one is kept it is
+// the account in use, so choosing a TV login has to clear it.
+type ytWebLogin interface {
+	SetWebCookie(ctx context.Context, raw string) (yt.Account, error)
+	HasWebLogin() bool
+	ClearWebCookie() error
+}
+
+// ytWebAccount is the web sign-in's ID among the saved accounts.
+const ytWebAccount = "web"
+
 type ytWatchLater interface {
 	RemoveFromWatchLater(ctx context.Context, videoID string) error
 }
@@ -272,6 +283,9 @@ func (m *ytMode) RemoveHistory(id string) error {
 }
 
 func (m *ytMode) HistoryAccount() string {
+	if m.webSignedIn() {
+		return ytWebAccount
+	}
 	acc, ok := m.svc.(ytAccounts)
 	if !ok {
 		return ""
@@ -878,7 +892,11 @@ func (m *ytMode) Play(ctx context.Context, scope *PlayScope, req PlayRequest) (P
 		}
 	}
 	s.setVolumeGain(ws.Loudness)
-	opts := media.StreamOptions{Headers: m.svc.MediaHeaders(), Client: m.svc.MediaClient(), Loudness: ws.Loudness}
+	mediaHeaders := m.svc.MediaHeaders()
+	if ws.StreamUA != "" {
+		mediaHeaders = yt.MediaHeadersFor(ws)
+	}
+	opts := media.StreamOptions{Headers: mediaHeaders, Client: m.svc.MediaClient(), Loudness: ws.Loudness}
 	if ws.PlaysHLS() {
 		u, err := m.stream(scope, ctx, ws.HLSManifestURL, opts, false)
 		if err != nil {
@@ -903,7 +921,7 @@ func (m *ytMode) Play(ctx context.Context, scope *PlayScope, req PlayRequest) (P
 	if err != nil {
 		return PlaySession{}, m.err(err)
 	}
-	s.StreamURL, s.StreamType = u, "hls"
+	s.StreamURL, s.StreamType, s.LiveDVR = u, "hls", ws.DVRSegment > 0
 	if vf.Width > 0 && vf.Height > 0 {
 		s.AspectRatio = float64(vf.Width) / float64(vf.Height)
 		s.IsVertical = vf.Height > vf.Width
@@ -1041,7 +1059,7 @@ func (m *ytMode) sabrSource(ws *yt.WatchSession, vf, af *yt.Format, solved strin
 	src := &media.SABRSource{
 		VideoID: ws.VideoID, StreamingURL: solved, UstreamerConfig: ws.UstreamerConfig, PoToken: po,
 		ClientNameID: ws.SABRClient(), ClientVersion: ws.ClientVersion, Video: ytSABRTrack(*vf),
-		Duration: time.Duration(ws.Detail.DurationSec) * time.Second, Live: ws.IsLive,
+		Duration: time.Duration(ws.Detail.DurationSec) * time.Second, Live: ws.IsLive, DVR: ws.DVRSegment,
 		OnMintPo: func(ctx context.Context) ([]byte, error) {
 			if current().TVClient {
 				return nil, nil
@@ -1308,7 +1326,39 @@ func (m *ytMode) CreateCollectFolder(ctx context.Context, req CollectFolderCreat
 
 func (m *ytMode) Auth(context.Context) AuthState {
 	_, multi := m.svc.(ytAccounts)
-	return AuthState{SignedIn: m.svc.HasSession(), Account: m.svc.CurrentAccount().Name, CanQR: true, MultiAccount: multi}
+	return AuthState{SignedIn: m.svc.HasSession(), Account: m.svc.CurrentAccount().Name, CanQR: true, CanImport: true, MultiAccount: multi}
+}
+
+func (m *ytMode) webSignedIn() bool {
+	w, ok := m.svc.(ytWebLogin)
+	return ok && w.HasWebLogin()
+}
+
+// ImportAuth signs in with youtube.com's cookies.
+func (m *ytMode) ImportAuth(ctx context.Context, raw []byte) (AuthState, error) {
+	w, ok := m.svc.(ytWebLogin)
+	if !ok {
+		return AuthState{}, ErrUnsupported("YouTube 暂不支持导入登录")
+	}
+	cookie, err := extractPluginCookie(raw)
+	if err != nil {
+		return AuthState{}, errBadRequest(err.Error())
+	}
+	ctx, cancel := context.WithTimeout(ctx, ytTimeout)
+	defer cancel()
+	if _, err := w.SetWebCookie(ctx, cookie); err != nil {
+		return AuthState{}, errBadRequest(err.Error())
+	}
+	m.forgetAccount()
+	return m.Auth(ctx), nil
+}
+
+// leaveWebLogin makes the TV login the account in use again.
+func (m *ytMode) leaveWebLogin() error {
+	if !m.webSignedIn() {
+		return nil
+	}
+	return m.svc.(ytWebLogin).ClearWebCookie()
 }
 
 func (m *ytMode) Accounts(context.Context) []SavedAccount {
@@ -1316,22 +1366,40 @@ func (m *ytMode) Accounts(context.Context) []SavedAccount {
 	if !ok {
 		return []SavedAccount{}
 	}
-	saved := acc.Accounts()
-	out := make([]SavedAccount, len(saved))
-	for i, a := range saved {
-		out[i] = SavedAccount{
-			ID: a.ID, Name: adaptFirst(a.Account.Name, a.Account.Handle, "YouTube 账号"), Handle: a.Account.Handle,
-			Avatar: m.imageURL(a.Account.Avatar), Active: a.Active,
-		}
+	web := m.webSignedIn()
+	out := []SavedAccount{}
+	add := func(id string, a yt.Account, active bool) {
+		out = append(out, SavedAccount{
+			ID: id, Name: adaptFirst(a.Name, a.Handle, "YouTube 账号"), Handle: a.Handle,
+			Avatar: m.imageURL(a.Avatar), Active: active,
+		})
+	}
+	if web {
+		add(ytWebAccount, m.svc.CurrentAccount(), true)
+	}
+	for _, a := range acc.Accounts() {
+		add(a.ID, a.Account, a.Active && !web)
 	}
 	return out
 }
 
 func (m *ytMode) SwitchAccount(_ context.Context, id string) error {
-	return m.changeAccount(id, ytAccounts.SwitchAccount)
+	if id == ytWebAccount && m.webSignedIn() {
+		return nil
+	}
+	return m.changeAccount(id, func(acc ytAccounts, id string) error {
+		if err := acc.SwitchAccount(id); err != nil {
+			return err
+		}
+		return m.leaveWebLogin()
+	})
 }
 
 func (m *ytMode) RemoveAccount(_ context.Context, id string) error {
+	if id == ytWebAccount && m.webSignedIn() {
+		m.forgetAccount()
+		return m.leaveWebLogin()
+	}
 	return m.changeAccount(id, ytAccounts.RemoveAccount)
 }
 
@@ -1407,6 +1475,9 @@ func (m *ytMode) QRPoll(ctx context.Context, sid string) (QRPoll, error) {
 		m.mu.Lock()
 		delete(m.devCodes, sid)
 		m.mu.Unlock()
+		if err := m.leaveWebLogin(); err != nil {
+			return QRPoll{}, err
+		}
 		m.forgetAccount() // a login takes over from the account in use
 		return QRPoll{Status: QRConfirmed, Account: r.Account.Name, Message: r.Message}, nil
 	case yt.DeviceAuthSlowDown:
@@ -1421,6 +1492,9 @@ func (m *ytMode) QRPoll(ctx context.Context, sid string) (QRPoll, error) {
 
 func (m *ytMode) Logout(context.Context) error {
 	m.forgetAccount()
+	if m.webSignedIn() {
+		return m.leaveWebLogin() // a TV login kept beside it takes its place
+	}
 	return m.svc.Logout()
 }
 

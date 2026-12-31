@@ -68,11 +68,15 @@ func (a *app) pluginLoadUserProfile(p *pluginApp, up *pluginUserPage) {
 }
 
 func (a *app) pluginUserView(c *ui.Context, p *pluginApp, pg *pluginPage) {
+	if pluginIsVideo(p) {
+		a.pluginVideoUserView(c, p, pg)
+		return
+	}
 	if pluginIsTimeline(p) {
 		a.pluginTimelineUserView(c, p, pg)
 		return
 	}
-	if isInsPlugin(p) {
+	if p.socialStyle() {
 		a.pluginInsUserView(c, p, pg)
 		return
 	}
@@ -134,7 +138,7 @@ func (a *app) pluginUserHead(c *ui.Context, p *pluginApp, key string, up *plugin
 			case prof == nil:
 				ui.Text(c, tl("载入中…")).FontSize(13).TextColor(pal.muted)
 			default:
-				if meta := pluginUserProfileMeta(p.id, prof); len(meta) > 0 {
+				if meta := pluginUserProfileMeta(p.manifest, prof); len(meta) > 0 {
 					rawText(c, strings.Join(meta, "    ")).FontSize(13).TextColor(pal.faint)
 				}
 				if prof.Desc != "" {
@@ -156,29 +160,21 @@ func (a *app) pluginUserHead(c *ui.Context, p *pluginApp, key string, up *plugin
 	})
 }
 
-// pluginUserProfileMeta formats a profile's ID and location line without
-// forcing Xiaohongshu-specific prefixes on other waterfall plugins.
-func pluginUserProfileMeta(pluginID string, prof *plugin.UserProfile) []string {
+// pluginUserProfileMeta formats a profile's ID and location line, worded as
+// the manifest's ProfileSpec says.
+func pluginUserProfileMeta(m plugin.Manifest, prof *plugin.UserProfile) []string {
 	if prof == nil {
 		return nil
 	}
 	var meta []string
 	if id := strings.TrimSpace(prof.RedID); id != "" {
-		switch {
-		case strings.HasPrefix(id, "@"):
-			meta = append(meta, id)
-		case pluginID == "xhs":
-			meta = append(meta, tl("小红书号：")+id)
-		default:
-			meta = append(meta, tl("账号：")+id)
+		if !strings.HasPrefix(id, "@") {
+			id = tl(pluginFirstNonEmpty(m.Profile.IDLabel, "账号：")) + id
 		}
+		meta = append(meta, id)
 	}
 	if loc := strings.TrimSpace(prof.Location); loc != "" {
-		if pluginID == "xhs" {
-			meta = append(meta, tl("IP属地：")+loc)
-		} else {
-			meta = append(meta, loc)
-		}
+		meta = append(meta, tl(m.Profile.LocationLabel)+loc)
 	}
 	return meta
 }
@@ -272,7 +268,7 @@ func (p *pluginApp) noteSegs(text string, at []plugin.NoteUser) []noteSeg {
 		words(s[last:])
 	}
 	insInline := func(s string) {
-		if !isInsPlugin(p) {
+		if !p.socialStyle() {
 			emojis(s)
 			return
 		}

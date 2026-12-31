@@ -4,6 +4,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -16,6 +17,7 @@ import dev.margbug.mydouyin.tv.ui.phone.PhoneShortRail
 import dev.margbug.mydouyin.tv.ui.phone.ShortCellMode
 import dev.margbug.mydouyin.tv.ui.phone.dramaMetaLine
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -54,5 +56,26 @@ class HongguoDramaPills1122Test {
         compose.onNodeWithText("12.3万").assertExists()
         compose.onNodeWithContentDescription("追剧").performClick()
         compose.onNodeWithContentDescription("取消追剧").assertIsSelected()
+    }
+
+    /** #1826: over 追剧 the drama's 出品方 opens its page, and one without leaves no gap; 分享 shares, 更多 being in the bar. */
+    @Test
+    fun theRailOpensTheProducerAndShares() {
+        var opened = 0
+        var shared = 0
+        var known by mutableStateOf(true)
+        compose.setContent {
+            PhoneShortRail(
+                ShortCellMode.DRAMA_RECOMMEND, session(false), authorName = "17K剧场", avatarUrl = "", onAvatar = if (known) ({ opened++ }) else null,
+                onFollow = {}, onLike = {}, onComments = {}, onCollect = {}, onEpisodes = {}, onShare = { shared++ }, onListen = null,
+            )
+        }
+        val avatar = compose.onNodeWithContentDescription("出品方主页")
+        assertTrue(avatar.getUnclippedBoundsInRoot().bottom <= compose.onNodeWithContentDescription("追剧").getUnclippedBoundsInRoot().top)
+        avatar.performClick()
+        compose.onNodeWithContentDescription("分享").performClick()
+        assertEquals(1 to 1, opened to shared)
+        known = false
+        avatar.assertDoesNotExist()
     }
 }

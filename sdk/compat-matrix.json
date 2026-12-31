@@ -1,0 +1,169 @@
+{
+  "apiVersion": 2,
+  "platforms": [
+    "desktop",
+    "android",
+    "android_tv",
+    "ios",
+    "web"
+  ],
+  "features": [
+    {
+      "name": "player.v2",
+      "since": "0.3.40",
+      "platforms": [
+        "desktop",
+        "android",
+        "android_tv",
+        "ios"
+      ],
+      "fallback": "网页版按普通方式播放",
+      "dynamic": false
+    },
+    {
+      "name": "work.related.v1",
+      "since": "0.3.40",
+      "platforms": [
+        "desktop",
+        "android",
+        "android_tv",
+        "ios"
+      ],
+      "fallback": "网页版不显示相关推荐",
+      "dynamic": false
+    },
+    {
+      "name": "media_transform.v1",
+      "since": "0.3.41",
+      "platforms": [
+        "desktop",
+        "android",
+        "android_tv",
+        "ios",
+        "web"
+      ],
+      "fallback": "",
+      "dynamic": false
+    },
+    {
+      "name": "poster_transform.v1",
+      "since": "0.3.36",
+      "platforms": [
+        "desktop",
+        "android",
+        "android_tv",
+        "ios",
+        "web"
+      ],
+      "fallback": "",
+      "dynamic": false
+    },
+    {
+      "name": "to_simplified.v1",
+      "since": "0.3.41",
+      "platforms": [
+        "desktop",
+        "android",
+        "android_tv",
+        "ios",
+        "web"
+      ],
+      "fallback": "",
+      "dynamic": false
+    },
+    {
+      "name": "chapter_markdown.v1",
+      "since": "0.3.44",
+      "platforms": [
+        "desktop"
+      ],
+      "fallback": "其他端只显示 paragraphs，两种都要填",
+      "dynamic": false
+    },
+    {
+      "name": "episode_locked.v1",
+      "since": "0.3.45",
+      "platforms": [
+        "desktop",
+        "android",
+        "android_tv"
+      ],
+      "fallback": "iOS 和网页版暂未适配分集锁定；桌面端置灰，手机和电视端会在切集时跳过",
+      "dynamic": false
+    },
+    {
+      "name": "chapter_notes.v1",
+      "since": "0.3.44",
+      "platforms": [
+        "desktop"
+      ],
+      "fallback": "其他端没有划线和想法入口，正文要能单独阅读",
+      "dynamic": false
+    },
+    {
+      "name": "auth.web_sign.v1",
+      "since": "0.3.30",
+      "platforms": [
+        "desktop",
+        "android",
+        "android_tv",
+        "ios"
+      ],
+      "fallback": "网页版没有内置网页登录，靠 cookie_auth 导入 Cookie；手机和电视端还要声明 cookie_auth，并用 auth.sessionCookies 或 requiredCookies 写明登录后的 Cookie 才能自动识别登录",
+      "dynamic": false
+    },
+    {
+      "name": "network.user_agent.v1",
+      "since": "0.3.38",
+      "platforms": [
+        "desktop",
+        "android",
+        "android_tv",
+        "ios",
+        "web"
+      ],
+      "fallback": "",
+      "dynamic": false
+    },
+    {
+      "name": "home_preload.v1",
+      "since": "0.3.22",
+      "platforms": [
+        "desktop"
+      ],
+      "fallback": "其他端滚动到页尾才加载下一页，homeFeed 仍要正常分页",
+      "dynamic": false
+    },
+    {
+      "name": "ui_slots.v1",
+      "since": "0.3.30",
+      "platforms": [
+        "desktop"
+      ],
+      "fallback": "其他端忽略频道的 view、viewOptions 和图标，按 kind 显示",
+      "dynamic": false
+    },
+    {
+      "name": "kit.v1",
+      "since": "0.3.46",
+      "platforms": [
+        "desktop",
+        "android",
+        "android_tv",
+        "ios",
+        "web"
+      ],
+      "fallback": "",
+      "dynamic": false
+    },
+    {
+      "name": "media.h5e",
+      "since": "0.3.19",
+      "platforms": [
+        "desktop"
+      ],
+      "fallback": "其他端请改用不加密的线路",
+      "dynamic": true
+    }
+  ]
+}

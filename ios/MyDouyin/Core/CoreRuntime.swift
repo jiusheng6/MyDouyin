@@ -1,5 +1,6 @@
 import CFNetwork
 import Foundation
+import Security
 import UIKit
 #if canImport(MyDouyinCore)
 import MyDouyinCore
@@ -274,10 +275,39 @@ actor CoreRuntime {
             deviceId: deviceID,
             deviceName: deviceName,
             appVersion: version + "-ios",
+            platform: "ios",
+            hostVersion: version,
             systemProxy: currentSystemProxyURL(),
             enableRemoteWeb: false,
-            utcOffsetSec: TimeZone.current.secondsFromGMT()
+            utcOffsetSec: TimeZone.current.secondsFromGMT(),
+            secretKey: loginKey()
         )
+    }
+
+    /// The key the core seals its login files with (#1743), in base64: random, made once, and kept in the Keychain
+    /// of this device, readable in the background once it was unlocked. Empty leaves the files as they are, in the
+    /// app's container: before the first unlock, and in a build signed without a Keychain group.
+    nonisolated static func loginKey(service: String = "dev.margbug.mydouyin.login-key") -> String {
+        let item: [CFString: Any] = [
+            kSecClass: kSecClassGenericPassword,
+            kSecAttrService: service,
+            kSecAttrAccount: "core",
+        ]
+        func saved() -> (OSStatus, String) {
+            var found: CFTypeRef?
+            let query = item.merging([kSecReturnData: true, kSecMatchLimit: kSecMatchLimitOne]) { $1 }
+            let status = SecItemCopyMatching(query as CFDictionary, &found)
+            return (status, (found as? Data)?.base64EncodedString() ?? "")
+        }
+        let (status, key) = saved()
+        guard status == errSecItemNotFound else { return key }
+        var bytes = [UInt8](repeating: 0, count: 32)
+        guard SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess else { return "" }
+        SecItemAdd(item.merging([
+            kSecValueData: Data(bytes),
+            kSecAttrAccessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+        ]) { $1 } as CFDictionary, nil)
+        return saved().1 // only what the next start finds too
     }
 
     /// The system HTTP, HTTPS or SOCKS proxy as "http://host:port" / "socks5://host:port", or "" when absent.

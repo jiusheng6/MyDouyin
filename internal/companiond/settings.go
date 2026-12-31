@@ -4,11 +4,11 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 
 	"douyin/internal/netproxy"
+	"douyin/internal/securestore"
 )
 
 const (
@@ -343,6 +343,7 @@ var machineLocalSettingsKeys = []string{
 	"fqSidecarChapterPath",
 	"hgSignerToken",
 	"hgSourceReader",
+	"hgSoftDecode",
 	"pluginSoftDecode",
 }
 
@@ -483,36 +484,4 @@ func (st *settingsStore) MergeBackupSettings(raw json.RawMessage) (string, error
 	return next.ProxyURL, nil
 }
 
-func writeAtomic0600(path string, data []byte) error {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	f, err := os.CreateTemp(dir, ".tmp-*")
-	if err != nil {
-		return err
-	}
-	tmp := f.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmp)
-		}
-	}()
-	if err := f.Chmod(0o600); err != nil {
-		_ = f.Close()
-		return err
-	}
-	if _, err := f.Write(data); err != nil {
-		_ = f.Close()
-		return err
-	}
-	if err := f.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		return err
-	}
-	cleanup = false
-	return nil
-}
+func writeAtomic0600(path string, data []byte) error { return securestore.WriteFile(path, data) }

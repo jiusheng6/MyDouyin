@@ -95,7 +95,7 @@ func newMockJellyfinServer(t *testing.T, opts mockJellyfinOptions) (*httptest.Se
 		"Id":                  "mov_dune",
 		"Name":                "沙丘2",
 		"Type":                "Movie",
-		"Overview":            "保罗·厄崔迪与弗雷曼人联手展开复仇之战。",
+		"Overview":            "保罗·厄崔迪与弗雷曼人联手<br>展开<i>复仇</i>之战。",
 		"ProductionYear":      2024,
 		"CommunityRating":     8.6,
 		"OfficialRating":      "PG-13",
@@ -702,7 +702,7 @@ func TestJellyfinManifestBundleIconAndSeedMarket(t *testing.T) {
 	if err := json.Unmarshal(b.ManifestJSON, &m); err != nil {
 		t.Fatalf("unmarshal jellyfin manifest: %v", err)
 	}
-	if m.ID != "jellyfin" || m.Version != "0.1.2" || m.Name != "MyJellyfin" || m.Label != "Jellyfin" {
+	if m.ID != "jellyfin" || m.Version != "0.1.4" || m.Name != "MyJellyfin" || m.Label != "Jellyfin" {
 		t.Fatalf("unexpected jellyfin manifest identity: %+v", m)
 	}
 	if !slices.Equal(m.Aliases, []string{"jellyfin", "myjellyfin", "jf"}) {
@@ -756,7 +756,7 @@ func TestJellyfinManifestBundleIconAndSeedMarket(t *testing.T) {
 	if !jfItem.Official || jfItem.Name != "MyJellyfin" || jfItem.Label != "Jellyfin" || jfItem.LabelEn != "Jellyfin" || jfItem.AccentColor != "#00A4DC" {
 		t.Fatalf("unexpected jellyfin market item: %+v", jfItem)
 	}
-	if !strings.HasSuffix(jfItem.DownloadURL, "/jellyfin-0.1.2.mdp") {
+	if !strings.HasSuffix(jfItem.DownloadURL, "/jellyfin-0.1.4.mdp") {
 		t.Fatalf("unexpected jellyfin DownloadURL: %q", jfItem.DownloadURL)
 	}
 	if len(jfItem.IconPNG) == 0 {
@@ -930,7 +930,7 @@ func TestJellyfinEndToEndWorkflow(t *testing.T) {
 			strings.Contains(h, `Client="MyDouyin"`) &&
 			strings.Contains(h, `Device="MyDouyin"`) &&
 			strings.Contains(h, `DeviceId="`) &&
-			strings.Contains(h, `Version="0.1.2"`) &&
+			strings.Contains(h, `Version="0.1.4"`) &&
 			strings.Contains(h, `Token="tok_jf_pw_88887777"`) {
 			hasCanonicalAuth = true
 			break

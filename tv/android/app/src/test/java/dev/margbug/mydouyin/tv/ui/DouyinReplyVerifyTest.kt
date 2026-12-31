@@ -91,6 +91,16 @@ class DouyinReplyVerifyTest {
                         passed.set(true)
                         MockResponse().addHeader("Connection", "close").setBody("""{"ok":true}""")
                     }
+                    url.encodedPath == "/api/v1/auth/tiktok/verified" -> {
+                        passed.set(true)
+                        MockResponse().addHeader("Connection", "close").setBody("""{"ok":true}""")
+                    }
+                    url.encodedPath == "/api/v1/modes/tiktok/feed" -> MockResponse().addHeader("Connection", "close").setBody(
+                        """{"hero":{"source":"tiktok","id":"user:MS4w_bob","title":"Bob"},""" +
+                            if (passed.get()) """"items":[{"source":"tiktok","id":"7","title":"clip"}]}"""
+                            else """"items":[],"itemsError":{"code":"need_verify","message":"TikTok 要求先完成验证","action":"retry",""" +
+                                """"verify":{"pageUrl":"https://www.tiktok.com/explore","probeUrl":"https://www.tiktok.com/api/post/item_list/?secUid=MS4w_bob"}}}""",
+                    )
                     url.encodedPath == "/api/v1/auth/douyin/import" -> {
                         imports.add(request.body.readUtf8())
                         passed.set(true)
@@ -139,6 +149,7 @@ class DouyinReplyVerifyTest {
             isAccessible = true
             invoke(vm, CoreUi.Ready)
         }
+        vm.listWebLogins()
         return vm
     }
 
@@ -191,6 +202,25 @@ class DouyinReplyVerifyTest {
         composeRule.onNodeWithText("去验证").assertDoesNotExist()
     }
 
+    /** #1748: a TikTok creator's works held back are verified here and load by themselves, not on a paired computer. */
+    @Test
+    fun heldBackTikTokWorksVerifyHereAndLoadOncePassed() {
+        val vm = readyVm()
+        composeRule.setContent { CompositionLocalProvider(LocalIsTv provides false) { AppRoot(vm) } }
+        composeRule.runOnIdle { vm.openCreator(Mode.TIKTOK, "MS4w_bob", name = "Bob") }
+        waitFor { runCatching { composeRule.onNodeWithText("去验证").assertIsDisplayed() }.isSuccess }
+        composeRule.onNodeWithText("连接桌面伴侣").assertDoesNotExist()
+        composeRule.onNodeWithText("去验证").performTouchInput { click() }
+        composeRule.runOnIdle {
+            assertEquals(Mode.TIKTOK, vm.verification?.mode)
+            vm.verificationPassed()
+        }
+        val works = { vm.feeds[vm.feedKey(Mode.TIKTOK, "author:MS4w_bob")]?.load?.valueOrNull?.items.orEmpty() }
+        waitFor { works().isNotEmpty() }
+        assertEquals(listOf("7"), works().map { it.id })
+        assertNull(vm.verification)
+    }
+
     /**
      * #1520: the computer's login, still on the phone after 客厅伴侣 is disconnected, shows signed in and is answered
      * with nothing: the dialog says so, and a login made here loads the replies by itself.
@@ -238,11 +268,11 @@ class DouyinReplyVerifyTest {
         tapHeldBackReplies(vm, "本机重新登录")
         composeRule.runOnIdle {
             assertNull(vm.verification)
-            assertEquals(Mode.DOUYIN, vm.webLogin?.site?.mode)
+            assertEquals(Mode.DOUYIN, vm.webLogin?.mode)
         }
 
         CookieManager.getInstance().setCookie("https://www.douyin.com/", "sessionid=tablet; Domain=.douyin.com; Path=/")
-        composeRule.runOnIdle { vm.finishWebLogin("sessionid=tablet") }
+        composeRule.runOnIdle { vm.finishWebLogin { readWebLogin(vm.webLogin!!, null, "") } }
         waitFor { replyRequests.size == 2 && runCatching { composeRule.onNodeWithText("楼中楼").assertIsDisplayed() }.isSuccess }
         composeRule.onNodeWithText("楼中楼").assertIsDisplayed()
     }
@@ -292,6 +322,11 @@ class DouyinReplyVerifyTest {
         assertFalse(verifyProbePassed(200, "", """{"status_code":0,"verify_data":{"type":"verify"}}"""))
         assertTrue(verifyProbePassed(200, "", """{"status_code":0,"verify_data":{}}"""))
         assertFalse(verifyProbePassed(200, "", """{"status_code":0,"search_nil_info":{"search_nil_type":"verify_check"}}"""))
+        // TikTok's lists (#1748).
+        assertTrue(verifyProbePassed(200, "", """{"statusCode":0,"itemList":[]}"""))
+        assertFalse(verifyProbePassed(200, "", """{"statusCode":10000}"""))
+        assertFalse(verifyProbePassed(200, "", """{"statusCode":0,"verify_event":"search"}"""))
+        assertFalse(verifyProbePassed(200, "", "{}"))
     }
 
     @Test

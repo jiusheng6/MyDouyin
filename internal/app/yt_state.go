@@ -135,16 +135,22 @@ type ytApp struct {
 	root  ytRootKind
 	stack []*ytPage
 
-	home        *ytVideoList
-	exploreIdx  int
-	exploreList map[int]*ytVideoList
-	subs        *ytVideoList
-	subsFilter  ytSubsFilter
-	prefs       ytPrefs
-	live        *ytVideoList
-	mineTab     int                     // an index into mineTabs
-	mineLists   map[string]*ytVideoList // by browse ID
-	playlists   ytPlaylistsState
+	home                             *ytVideoList
+	homeLive                         *ytVideoList
+	homeLiveTried                    bool
+	homeFillPages, homeLiveFillPages int
+	exploreIdx                       int
+	exploreList                      map[int]*ytVideoList
+	subs                             *ytVideoList
+	subsGroupFillPages               int
+	subsGroupsAsked                  int // the channels 订阅 had when its end last asked for more
+	subsFilter                       ytSubsFilter
+	stripWheels                      map[string]*ytStripWheelState
+	prefs                            ytPrefs
+	live                             *ytVideoList
+	mineTab                          int                     // an index into mineTabs
+	mineLists                        map[string]*ytVideoList // by browse ID
+	playlists                        ytPlaylistsState
 
 	searchBox     ui.Handle
 	searchFieldEl ui.Element
@@ -191,6 +197,7 @@ func newYTApp(cfg yt.Config) *ytApp {
 		cfg:          cfg,
 		root:         ytRootHome,
 		home:         newYTVideoList(),
+		homeLive:     newYTVideoList(),
 		exploreList:  map[int]*ytVideoList{},
 		subs:         newYTVideoList(),
 		live:         newYTVideoList(),
@@ -215,6 +222,9 @@ func (y *ytApp) initImages(a *app) {
 		im.cacheDir = filepath.Join(a.cacheDir, "yt-covers")
 	}
 	im.releasePixels = a.win != nil
+	// A 640×360 cover is 0.9 MiB: the default budget held 13, less than one
+	// screen of 订阅's shelves, and each scroll loaded them again.
+	im.keep, im.budget = 96, 56<<20
 	y.img = im
 }
 
@@ -314,7 +324,8 @@ const ytPrefsFile = "youtube-prefs.json"
 // ytPrefs are YouTube's choices kept from run to run, in the profile
 // beside its session.
 type ytPrefs struct {
-	HideShorts bool `json:"hideShorts,omitempty"` // 订阅 without Shorts
+	HideShorts bool `json:"hideShorts,omitempty"` // 首页 and 订阅 without Shorts
+	HideLive   bool `json:"hideLive,omitempty"`   // 首页 without its 直播 shelf (#1843)
 	Sponsor    bool `json:"sponsor,omitempty"`    // 空降助手 on YouTube videos (SponsorBlock)
 }
 
@@ -351,9 +362,12 @@ func (a *app) ytSetPrefs(p ytPrefs) {
 	}
 }
 
-// ytOwnPlaylists lists the account's own playlists, as *yt.Client does.
+// ytOwnPlaylists lists, fills and makes the account's own playlists, as
+// *yt.Client does.
 type ytOwnPlaylists interface {
 	Playlists(ctx context.Context, videoID string) ([]yt.OwnPlaylist, error)
+	SetInPlaylist(ctx context.Context, playlistID, videoID string, in bool) error
+	CreatePlaylist(ctx context.Context, title string, private bool, videoID string) (yt.OwnPlaylist, error)
 }
 
 // ytPlaylistsState is the account's own playlists, 我的's tabs after its
@@ -511,6 +525,13 @@ func (a *app) ytPop() {
 	y.stack = y.stack[:len(y.stack)-1]
 }
 
+// ytExitPlayer leaves the video for the page it was opened from, out of 剧场
+// and the full screen it took too; 默认剧场模式 stays as it is (#1843).
+func (a *app) ytExitPlayer() {
+	a.setFullScreen(false)
+	a.ytPop()
+}
+
 func (a *app) ytPageRefresh() (string, bool, func()) {
 	y := a.yt
 	if y == nil || y.svc == nil {
@@ -592,6 +613,11 @@ func (a *app) ytEnsureActiveLoaded() {
 		if !y.home.loaded && !y.home.loading && y.home.err == "" {
 			a.ytLoadHome(true)
 		}
+		if !y.prefs.HideLive && y.homeLive != nil && !y.homeLive.loaded && !y.homeLive.loading && y.homeLive.err == "" {
+			if !y.homeLiveTried {
+				a.ytLoadHomeLive(true)
+			}
+		}
 	case ytRootExplore:
 		l := y.exploreFeed(y.exploreIdx)
 		if !l.loaded && !l.loading && l.err == "" {
@@ -657,8 +683,15 @@ func (a *app) ytLoadFeed(l *ytVideoList, reset bool, fetchFn func(ctx context.Co
 		if err != nil {
 			return
 		}
-		// The page shows first: the avatars come after, when the feed lacks them.
+		// The page shows first: the channels its cards leave out come after.
+		// Only 订阅 needs a Short's; elsewhere its card shows views alone.
 		owned := slices.Clone(page.Items)
+		if l != y.subs {
+			owned = slices.DeleteFunc(owned, func(v yt.Video) bool { return v.IsShort && v.Author == "" })
+		}
+		if len(owned) == 0 {
+			return
+		}
 		svc.FillOwners(context.Background(), owned)
 		a.post(func() {
 			if !a.ownsYT(y) || l.gen != gen {
@@ -670,6 +703,7 @@ func (a *app) ytLoadFeed(l *ytVideoList, reset bool, fetchFn func(ctx context.Co
 			}
 			for i := range l.items {
 				if v, ok := byID[l.items[i].CardKey()]; ok && l.items[i].AuthorAvatar == "" {
+					l.items[i].Author = ytFirstNonEmpty(l.items[i].Author, v.Author)
 					l.items[i].AuthorAvatar = v.AuthorAvatar
 					l.items[i].ChannelID = ytFirstNonEmpty(l.items[i].ChannelID, v.ChannelID)
 				}
@@ -683,8 +717,38 @@ func (a *app) ytLoadHome(reset bool) {
 	if y == nil || y.svc == nil {
 		return
 	}
-	svc := y.svc
-	a.ytLoadFeed(y.home, reset, svc.Home)
+	if reset {
+		y.homeFillPages = 0
+	}
+	a.ytLoadFeed(y.home, reset, y.svc.Home)
+}
+
+// ytLoadHomeLive loads the Live topic channel's wall for the home page's
+// 直播 horizontal shelf, where the mixed home feed may carry only a few live
+// cards of its own.
+type ytHomeLiveShelf interface {
+	HomeLiveShelf(context.Context, string) (yt.FeedPage, error)
+}
+
+func (a *app) ytLoadHomeLive(reset bool) {
+	y := a.yt
+	if y == nil || y.svc == nil {
+		return
+	}
+	y.homeLiveTried = true
+	feeder, ok := y.svc.(ytHomeLiveShelf)
+	if !ok {
+		return
+	}
+	if y.homeLive == nil {
+		y.homeLive = newYTVideoList()
+	}
+	if reset {
+		y.homeLiveFillPages = 0
+	}
+	a.ytLoadFeed(y.homeLive, reset, func(ctx context.Context, cont string) (yt.FeedPage, error) {
+		return feeder.HomeLiveShelf(ctx, cont)
+	})
 }
 
 func (a *app) ytLoadExplore(idx int, reset bool) {
@@ -707,6 +771,9 @@ func (a *app) ytLoadSubs(reset bool) {
 	y := a.yt
 	if y == nil || y.svc == nil {
 		return
+	}
+	if reset {
+		y.subsGroupFillPages, y.subsGroupsAsked = 0, 0
 	}
 	svc, hide, channel, kind := y.svc, y.prefs.HideShorts, y.subsFilter.channel, y.subsFilter.shownKind()
 	keep := kind.keep

@@ -85,7 +85,7 @@ class DouyinLandscape1021Test {
         compose.runMain {
             // Danmaku draw every frame; without them the clock idles on its own.
             vm.updateSettings { it.copy(danmakuEnabled = false) }
-            vm.updateDouyinAutoLandscape(autoLandscape)
+            vm.updateFeedAutoLandscape(autoLandscape)
             if (grid) vm.toggleDouyinRecommendGrid()
             compose.activity.requestedOrientation = original
         }
@@ -161,7 +161,7 @@ class DouyinLandscape1021Test {
         assertEquals(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE, requested())
 
         // Off, a wide video keeps the feed as it is.
-        compose.runMain { vm.updateDouyinAutoLandscape(false) }
+        compose.runMain { vm.updateFeedAutoLandscape(false) }
         assertEquals(original, requested())
         swipeTo(vm, "d3", 1920, 1080)
         assertEquals(original, requested())
@@ -195,14 +195,14 @@ class DouyinLandscape1021Test {
 
     @Test fun theSwitchInSettingsOutlivesTheViewModel() {
         val vm = core.readyVm(Mode.DOUYIN).also { vms += it }
-        assertFalse("off by default, as the feed stayed upright before", vm.douyinAutoLandscape)
+        assertFalse("off by default, as the feed stayed upright before", vm.feedAutoLandscape)
         compose.setContent { CompositionLocalProvider(LocalIsTv provides false) { PhoneAccountsProxyPage(vm, {}, {}) } }
         compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("横屏视频自动横屏播放"))
         compose.onNodeWithText("横屏视频自动横屏播放").performClick()
-        core.await { vm.douyinAutoLandscape }
-        assertTrue(core.readyVm(Mode.DOUYIN).also { vms += it }.douyinAutoLandscape)
+        core.await { vm.feedAutoLandscape }
+        assertTrue(core.readyVm(Mode.DOUYIN).also { vms += it }.feedAutoLandscape)
         compose.onNodeWithText("横屏视频自动横屏播放").performClick()
-        core.await { !vm.douyinAutoLandscape }
-        assertFalse(core.readyVm(Mode.DOUYIN).also { vms += it }.douyinAutoLandscape)
+        core.await { !vm.feedAutoLandscape }
+        assertFalse(core.readyVm(Mode.DOUYIN).also { vms += it }.feedAutoLandscape)
     }
 }

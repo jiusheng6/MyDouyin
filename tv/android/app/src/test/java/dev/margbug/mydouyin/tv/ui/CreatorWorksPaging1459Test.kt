@@ -23,6 +23,8 @@ import dev.margbug.mydouyin.tv.core.MediaCard
 import dev.margbug.mydouyin.tv.core.Mode
 import dev.margbug.mydouyin.tv.core.PlayRequest
 import dev.margbug.mydouyin.tv.core.PlaySession
+import dev.margbug.mydouyin.tv.core.WebAuthCookie
+import dev.margbug.mydouyin.tv.core.WebSession
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlinx.serialization.encodeToString
@@ -125,6 +127,7 @@ class CreatorWorksPaging1459Test {
     /** The author's page from the newest work, or with [playing] from the video on screen (#1399). */
     private fun openAuthor(playing: Boolean = false, empty: Boolean = false): AppViewModel {
         val vm = core.readyVm(Mode.DOUYIN).also { this.vm = it }
+        vm.listWebLogins()
         compose.setContent { CompositionLocalProvider(LocalIsTv provides false) { AppRoot(vm) } }
         core.await { vm.playback.session?.id == "p40" }
         compose.runMain { if (playing) vm.openCurrentPlayerCreator() else vm.openCreator(work(0)) }
@@ -206,7 +209,7 @@ class CreatorWorksPaging1459Test {
 
         itemsError = null
         compose.runMain { vm.startLogin(Mode.DOUYIN, preferWeb = true) }
-        compose.runMain { vm.finishWebLogin("sessionid=s") }
+        compose.runMain { vm.finishWebLogin { WebSession("s", listOf(WebAuthCookie("sessionid", "s"))) } }
         core.await { ids().size >= 18 }
     }
 

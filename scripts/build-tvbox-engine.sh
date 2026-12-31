@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build or install the standalone local TVBox T3 companion engine (GPL-3.0 upstream)
-# from qfw66/xiugou-tv into an external directory or portable .zip archive.
+# from margbug01/xiugou-tv into an external directory or portable .zip archive.
 #
 # MyDouyin itself stays Apache-2.0 pure Go and never embeds upstream GPL sources;
 # this script builds the out-of-process HTTP companion JAR on demand.
@@ -12,7 +12,8 @@
 # linking the jmods of a matching Temurin JDK, downloaded on demand.
 set -euo pipefail
 
-REPO="${TVBOX_ENGINE_REPO:-https://github.com/qfw66/xiugou-tv.git}"
+# Our fork: upstream lacks the fixes some spiders need to load (#87).
+REPO="${TVBOX_ENGINE_REPO:-https://github.com/margbug01/xiugou-tv.git}"
 REF="${TVBOX_ENGINE_REF:-main}"
 INSTALL=0
 BUNDLE_JRE=0
@@ -164,6 +165,7 @@ cp -R "$SRC/android-bridge/resources/"* "$BUILD/"
 cat > "$WORK/MANIFEST.MF" << 'MF'
 Manifest-Version: 1.0
 Main-Class: com.fongmi.companion.Main
+Class-Path: lib-unidbg/jna-5.14.0.jar lib-unidbg/jna-platform-5.14.0.jar
 Premain-Class: com.fongmi.companion.agent.HttpLogAgent
 Agent-Class: com.fongmi.companion.agent.HttpLogAgent
 Can-Retransform-Classes: true

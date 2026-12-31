@@ -14,6 +14,7 @@ import (
 	"douyin/internal/companion"
 	"douyin/internal/davsync"
 	"douyin/internal/plugin"
+	"douyin/internal/securestore"
 	"douyin/internal/tvbox"
 )
 
@@ -82,7 +83,7 @@ func (s *Server) dataPath(rel string) string {
 }
 
 func (s *Server) mergeDataFile(rel string, in []byte, merge func(kept, in []byte) ([]byte, error)) error {
-	kept, _ := os.ReadFile(s.dataPath(rel))
+	kept, _ := securestore.ReadFile(s.dataPath(rel))
 	out, err := merge(kept, in)
 	if err != nil {
 		return errBadInput(rel + " 格式无效：" + err.Error())
@@ -178,12 +179,12 @@ func (s *Server) importLogins(files map[string][]byte) (applied, skipped []strin
 		}
 	}
 	in = davsync.MergeAccountLists(in, func(rel string) []byte {
-		b, _ := os.ReadFile(s.dataPath(rel))
+		b, _ := securestore.ReadFile(s.dataPath(rel))
 		return b
 	})
 	for _, f := range in {
 		dest := s.dataPath(f.Path)
-		old, readErr := os.ReadFile(dest)
+		old, readErr := securestore.ReadFile(dest)
 		if err := writeAtomic0600(dest, f.Data); err != nil {
 			return applied, skipped, err
 		}

@@ -131,6 +131,8 @@ var enTextBili = map[string]string{
 	"弹幕输入框":         "Danmaku input",
 	"发送弹幕":          "Send danmaku",
 	"标签 %s":         "Tag %s",
+	"展开分 P":         "Show parts",
+	"收起分 P":         "Hide parts",
 	"展开侧栏":          "Expand sidebar",
 	"正在解析 B 站播放流…":  "Parsing Bilibili stream…",
 	"上一集":           "Previous episode",
@@ -524,4 +526,7 @@ var enTextBili = map[string]string{
 	"自动连播（B 站）": "Autoplay (Bilibili)",
 	"已开启 B 站连播": "Bilibili autoplay on",
 	"已关闭 B 站连播": "Bilibili autoplay off",
+
+	// 播放流全部超时 (#1831)
+	"播放流打开超时，换过线路和清晰度仍没有画面，请重试": "The stream timed out: no picture from any route or quality tried. Please retry",
 }

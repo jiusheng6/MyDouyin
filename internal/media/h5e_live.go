@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -15,11 +16,17 @@ import (
 // H5E-encrypted at the H.264 NAL layer ("cdrm"). Their video packets are valid
 // H.264 whose slice data is TEA/G-obfuscated, so a normal player decodes a
 // flat grey picture while the audio plays. A platform layer running the
-// official module (the desktop app uses a hidden WebView) installs the
+// official module (a hidden WebView, the desktop's or the phone's) installs the
 // decryptor here. Nothing else in media needs to know where it runs.
 var (
 	h5eHookMu sync.RWMutex
 	h5eHook   func([][]byte) ([][]byte, error)
+
+	// CMG hook decrypts 央视频 (yangshipin) live H.264 slices, whose _web.m3u8
+	// TS segments use the CMG player module rather than CNTVModule. The slice
+	// output only needs Annex-B start-code escaping (no CNTV XOR unmask).
+	cmgHookMu sync.RWMutex
+	cmgHook   func([][]byte) ([][]byte, error)
 )
 
 // SetH5EDecryptNals installs the H5E slice-NAL decryptor. Each NAL is a raw
@@ -57,6 +64,38 @@ func H5EAvailable() bool {
 	return h5eHook != nil
 }
 
+// SetCMGDecryptNals installs the CMG slice-NAL decryptor for 央视频 live
+// segments. Passing nil clears the hook.
+func SetCMGDecryptNals(fn func([][]byte) ([][]byte, error)) {
+	cmgHookMu.Lock()
+	cmgHook = fn
+	cmgHookMu.Unlock()
+}
+
+// CMGAvailable reports whether this app can decrypt 央视频 live video.
+func CMGAvailable() bool {
+	cmgHookMu.RLock()
+	defer cmgHookMu.RUnlock()
+	return cmgHook != nil
+}
+
+func cmgDecryptNALs(nals [][]byte) ([][]byte, error) {
+	cmgHookMu.RLock()
+	fn := cmgHook
+	cmgHookMu.RUnlock()
+	if fn == nil {
+		return nil, errors.New("media: CMG decryptor unavailable")
+	}
+	out, err := fn(nals)
+	if err != nil {
+		return nil, err
+	}
+	if len(out) != len(nals) {
+		return nil, errors.New("media: CMG decryptor returned the wrong NAL count")
+	}
+	return out, nil
+}
+
 // cctvH5ESource reports whether a registered stream URL names CCTV's H5E
 // encrypted video family. Those are the VDN "cdrm" paths; the public clear
 // replacements the plugin also offers never match.
@@ -65,9 +104,36 @@ func cctvH5ESource(raw string) bool {
 	return strings.Contains(s, "cdrm") || strings.Contains(s, "cctvwbcd")
 }
 
+// yspCMGSource reports whether a registered stream URL is a CMG-encrypted
+// 央视频 live HLS playlist on CCTV's yangshipin CDN. Only "_web.m3u8" media
+// playlists carry CMG-encrypted TS slices; clear channels on *.ysp.cctv.cn
+// (such as 天津卫视 / 新疆卫视 ".m3u8" or 吉林卫视 / 中国教育1 "_fhd.m3u8"),
+// GDTv, and clear CNTV playlists never match.
+func yspCMGSource(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u == nil || (u.Scheme != "http" && u.Scheme != "https") {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	if host != "ysp.cctv.cn" && !strings.HasSuffix(host, ".ysp.cctv.cn") {
+		return false
+	}
+	return strings.HasSuffix(strings.ToLower(u.Path), "_web.m3u8")
+}
+
 // serveH5ESegment fetches a full live TS segment, decrypts its H5E slices and
 // serves the clear TS. It is used only for routes carrying CCTV H5E video.
 func (route *proxyRoute) serveH5ESegment(ctx context.Context, w http.ResponseWriter, r *http.Request, target string) {
+	route.serveEncryptedLiveSegment(ctx, w, r, target, decryptH5ELiveTS)
+}
+
+// serveCMGSegment fetches a full 央视频 live TS segment, decrypts its CMG slices
+// and serves the clear TS.
+func (route *proxyRoute) serveCMGSegment(ctx context.Context, w http.ResponseWriter, r *http.Request, target string) {
+	route.serveEncryptedLiveSegment(ctx, w, r, target, decryptCMGLiveTS)
+}
+
+func (route *proxyRoute) serveEncryptedLiveSegment(ctx context.Context, w http.ResponseWriter, r *http.Request, target string, decrypt func([]byte) ([]byte, bool)) {
 	upReq, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadGateway)
@@ -102,7 +168,7 @@ func (route *proxyRoute) serveH5ESegment(ctx context.Context, w http.ResponseWri
 		data = data[off:]
 	}
 	route.noteBytes(len(data))
-	dec, ok := decryptH5ELiveTS(data)
+	dec, ok := decrypt(data)
 	if ok {
 		data = dec
 	}
@@ -286,7 +352,23 @@ func h5eNormalizeSPS(nal []byte) []byte {
 // shorter payloads. It reports false when nothing could be decrypted, leaving
 // the caller to serve the original bytes.
 func decryptH5ELiveTS(data []byte) ([]byte, bool) {
-	if len(data) < 188 || !H5EAvailable() {
+	return decryptLiveTSKind(data, false)
+}
+
+// decryptCMGLiveTS decrypts 央视频 CMG-encrypted live TS segments. Unlike CNTV
+// liveVersion 2, CMG feeds every slice NAL regardless of size, decrypts them in
+// one pass with no middle-block XOR unmask, and clears SPS byte 2 in place
+// (matching the official hls.cmg remuxer).
+func decryptCMGLiveTS(data []byte) ([]byte, bool) {
+	return decryptLiveTSKind(data, true)
+}
+
+func decryptLiveTSKind(data []byte, cmg bool) ([]byte, bool) {
+	available := H5EAvailable()
+	if cmg {
+		available = CMGAvailable()
+	}
+	if len(data) < 188 || !available {
 		return data, false
 	}
 	out := append([]byte(nil), data...)
@@ -337,6 +419,28 @@ func decryptH5ELiveTS(data []byte) ([]byte, bool) {
 		offs = append(offs, off)
 	}
 	flush()
+	if cmg {
+		// CMG-encrypted streams mark SPS byte 2 reserved_zero_2bits (0x03).
+		// If an SPS is present with those bits already clear, this segment is
+		// standard unencrypted H.264 and must be passed through untouched.
+		sawSPS, encryptedSPS := false, false
+		for i := range plans {
+			for j := range plans[i].nals {
+				nal := plans[i].nals[j].nal
+				nt := nal[0] & 0x1f
+				if nt == 7 && len(nal) >= 3 {
+					sawSPS = true
+					if nal[2]&0x03 != 0 {
+						encryptedSPS = true
+					}
+				}
+				plans[i].nals[j].feed = nt == 1 || nt == 5
+			}
+		}
+		if sawSPS && !encryptedSPS {
+			return data, false
+		}
+	}
 	if len(plans) == 0 {
 		return data, false
 	}
@@ -353,17 +457,39 @@ func decryptH5ELiveTS(data []byte) ([]byte, bool) {
 		}
 	}
 	started := time.Now()
-	dec, err := h5eDecryptNALs(all)
+	var dec [][]byte
+	var err error
+	if cmg {
+		dec, err = cmgDecryptNALs(all)
+	} else {
+		dec, err = h5eDecryptNALs(all)
+	}
 	if err != nil {
-		VideoDiagf("h5e decrypt failed nals=%d: %v", len(all), err)
+		VideoDiagf("live slice decrypt failed (cmg=%v) nals=%d: %v", cmg, len(all), err)
 		return data, false
 	}
-	VideoDiagf("h5e decrypt nals=%d in %s", len(all), time.Since(started).Round(time.Millisecond))
+	VideoDiagf("live slice decrypt (cmg=%v) nals=%d in %s", cmg, len(all), time.Since(started).Round(time.Millisecond))
 	k := 0
 	changed := false
 	for i := range plans {
 		for j := range plans[i].nals {
 			n := &plans[i].nals[j]
+			if cmg {
+				switch n.nal[0] & 0x1f {
+				case 1, 5:
+					raw := dec[k]
+					k++
+					n.out = h5eEscapeStartCodes(raw)
+				case 7:
+					n.out = h5eNormalizeSPS(n.nal)
+				default:
+					n.out = n.nal
+				}
+				if (n.slice || n.nal[0]&0x1f == 7) && string(n.out) != string(n.nal) {
+					changed = true
+				}
+				continue
+			}
 			if !n.feed {
 				continue
 			}

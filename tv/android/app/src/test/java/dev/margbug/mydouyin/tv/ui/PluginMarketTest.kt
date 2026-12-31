@@ -76,6 +76,7 @@ class PluginMarketTest {
     private val requests = CopyOnWriteArrayList<String>()
     private lateinit var server: MockWebServer
     @Volatile private var failMarket = false
+    @Volatile private var saved = ""
 
     @Before
     fun setUp() {
@@ -92,6 +93,7 @@ class PluginMarketTest {
                 val segments = path.removePrefix("/api/v1/").split('/')
                 if (failMarket && path == "/api/v1/plugins/market") return MockResponse().addHeader("Connection", "close").setResponseCode(503)
                 val body = when {
+                    request.method == "PUT" && path == "/api/v1/settings" -> request.body.readUtf8().also { saved = it }
                     path == "/api/v1/modes" -> {
                         requests.add("modes")
                         "{}"
@@ -103,7 +105,7 @@ class PluginMarketTest {
                     }
                     path == "/api/v1/plugins/market" -> CoreJson.encodeToString(
                         PluginMarketResponse.serializer(),
-                        PluginMarketResponse(listOf("dongpian", "radio", "calendar", "mine").mapNotNull { plugins[it] }),
+                        PluginMarketResponse(listOf("dongpian", "radio", "calendar", "mine", "s1", "s2", "fake").mapNotNull { plugins[it] }),
                     )
                     request.method == "POST" && segments.size == 4 && segments[3] == "install" -> {
                         requests.add("install ${segments[2]}")
@@ -193,6 +195,25 @@ class PluginMarketTest {
         compose.onNode(hasSetTextAction()).performTextInput("电台")
         awaitCondition { compose.onAllNodesWithText("追剧日历").fetchSemanticsNodes().isEmpty() }
         compose.onNodeWithText("网络电台").assertExists()
+    }
+
+    /** #1828: a subscription added by its link installs all it carries at once, but never over an official plugin. */
+    @Test
+    fun aSubscriptionInstallsAllItCarriesButNotOverAnOfficialPlugin() {
+        val url = "https://me.example/index.json"
+        listOf("s1", "s2", "fake").forEach { plugins[it] = PluginMarketItem(it, "订阅插件$it", version = "1.0.0", source = url, replacesOfficial = it == "fake") }
+        val vm = createReadyVm()
+        compose.setContent { CompositionLocalProvider(LocalIsTv provides false) { PhonePluginMarketScreen(vm) {} } }
+        awaitCondition { compose.onAllNodesWithText("插件订阅").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("插件订阅").performClick()
+        compose.onAllNodes(hasSetTextAction()).onLast().performTextInput("{\"pluginMarketURLs\":[\"$url\"]}")
+        compose.onNodeWithText("添加订阅").performClick()
+        awaitCondition { compose.onAllNodesWithText("安装全部（2）").fetchSemanticsNodes().isNotEmpty() }
+        assertTrue(saved, "\"pluginMarketURLs\":[\"$url\"]" in saved)
+
+        compose.onNodeWithText("安装全部（2）").performClick()
+        awaitCondition { vm.toast?.message == "已安装 2 个插件" }
+        assertEquals(listOf("install s1", "install s2"), requests.filter { it.startsWith("install") })
     }
 
     @Test

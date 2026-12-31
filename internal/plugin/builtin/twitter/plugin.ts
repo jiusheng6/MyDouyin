@@ -6,7 +6,7 @@
 
 import {
   UA, X_REFERER,
-  NormalizedLinkCard, NormalizedTranslation, NormalizedTweet, NormalizedQuotedTweet, NormalizedUser, ReplyThread, TimelineResult, TweetDetailResult,
+  NormalizedLinkCard, NormalizedPhoto, NormalizedTranslation, NormalizedTweet, NormalizedQuotedTweet, NormalizedUser, ReplyThread, TimelineResult, TweetDetailResult,
   trimStr, isNumericID, kvGet, kvSet,
   getSession, importCookie as apiImportCookie, logoutSession,
   invalidateCaches, getCachedTweet, cacheDetailComments, getCachedDetailComments,
@@ -51,6 +51,7 @@ export interface QuotedPost {
   text?: string;
   poster_url?: string;
   poster_aspect?: number;
+  media?: GalleryImage[];
   playable?: boolean;
   translation?: PostTranslation;
   translatable?: boolean;
@@ -77,6 +78,7 @@ export interface CatalogCard {
   author_avatar_square?: boolean;
   reposted_by?: string;
   reply_to?: string;
+  reply_to_id?: string;
   pinned?: boolean;
   link_card?: LinkCard;
   time_text?: string;
@@ -435,6 +437,15 @@ function translationToContract(tr?: NormalizedTranslation): PostTranslation | un
   };
 }
 
+function photosToMedia(photos: NormalizedPhoto[]): GalleryImage[] | undefined {
+  if (!photos.length) return undefined;
+  return photos.slice(0, 4).map((p) => ({
+    url: p.thumbUrl || p.url,
+    width: p.width || undefined,
+    height: p.height || undefined,
+  }));
+}
+
 function quotedToContract(q?: NormalizedQuotedTweet): QuotedPost | undefined {
   if (!q || !q.id) return undefined;
   return {
@@ -450,6 +461,7 @@ function quotedToContract(q?: NormalizedQuotedTweet): QuotedPost | undefined {
     text: q.fullText || undefined,
     poster_url: q.posterUrl || undefined,
     poster_aspect: q.posterUrl ? q.posterAspect || 1.0 : undefined,
+    media: photosToMedia(q.photos),
     playable: q.playable || undefined,
     translation: translationToContract(q.translation),
     translatable: q.translatable || undefined,
@@ -470,13 +482,6 @@ function tweetToCard(t: NormalizedTweet): CatalogCard {
   } else if (t.photos.length > 1) {
     remarks = `${t.photos.length} 图`;
   }
-  const media: GalleryImage[] | undefined = t.photos.length
-    ? t.photos.slice(0, 4).map((p) => ({
-        url: p.thumbUrl || p.url,
-        width: p.width || undefined,
-        height: p.height || undefined,
-      }))
-    : undefined;
 
   const card: CatalogCard = {
     id: t.id,
@@ -499,10 +504,11 @@ function tweetToCard(t: NormalizedTweet): CatalogCard {
     author_avatar_square: t.author.avatarSquare || undefined,
     reposted_by: t.repostedBy || undefined,
     reply_to: replyTo(t),
+    reply_to_id: t.inReplyToId || undefined,
     pinned: t.pinned || undefined,
     link_card: linkCardToContract(t.linkCard),
     time_text: fmtTime(t.createdAtMs) || undefined,
-    media,
+    media: photosToMedia(t.photos),
     social: tweetToSocial(t),
     quoted: quotedToContract(t.quoted),
     translation: translationToContract(t.translation),
@@ -904,15 +910,17 @@ export async function detail(variantID: string): Promise<WorkDetail> {
   const id = trimStr(variantID);
   if (!id) throw new Error("twitter: 推文 ID 不能为空");
 
-  let tweet: NormalizedTweet | null = null;
-  let detRes: TweetDetailResult | null = null;
-  try {
-    detRes = await fetchTweetDetail(id);
-    if (detRes.focal) {
-      tweet = detRes.focal;
-      cacheDetailComments(id, detRes);
-    }
-  } catch { /* fallback below */ }
+  let tweet: NormalizedTweet | null;
+  tweet = getCachedDetailComments(id)?.focal || null;
+  if (!tweet) {
+    try {
+      const detRes = await fetchTweetDetail(id);
+      if (detRes.focal) {
+        tweet = detRes.focal;
+        cacheDetailComments(id, detRes);
+      }
+    } catch { /* fallback below */ }
+  }
 
   if (!tweet) {
     tweet = await fetchTweetByRestId(id).catch(() => null);

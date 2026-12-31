@@ -12,13 +12,14 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"path/filepath"
 	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
+
+	"douyin/internal/securestore"
 )
 
 // Pairing is what the TV keeps of a pairing.
@@ -76,7 +77,7 @@ func NewClient(path, deviceID, deviceName string) *Client {
 		streams: make(map[context.Context]context.CancelFunc),
 		wake:    make(chan struct{}, 1),
 	}
-	if b, err := os.ReadFile(path); err == nil {
+	if b, err := securestore.ReadFile(path); err == nil {
 		c.load(b)
 	}
 	return c
@@ -399,14 +400,7 @@ func (c *Client) saveLocked() error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(c.path), 0o700); err != nil {
-		return err
-	}
-	tmp := c.path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, c.path)
+	return securestore.WriteFile(c.path, b)
 }
 
 var (
@@ -536,8 +530,16 @@ func (c *Client) Run(ctx context.Context, onEvent func(Event), onStatus func(onl
 			onStatus(false)
 		}
 		if errors.Is(err, ErrNotPaired) {
-			backoff = 5 * time.Second
-		} else if err == nil {
+			// Only a pairing change can help, and each one wakes Run.
+			select {
+			case <-ctx.Done():
+				return
+			case <-c.wake:
+				backoff = time.Second
+				continue
+			}
+		}
+		if err == nil {
 			backoff = time.Second
 		}
 		select {

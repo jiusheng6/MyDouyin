@@ -1,6 +1,7 @@
 package plugin
 
 import (
+	"cmp"
 	"context"
 	"embed"
 	"encoding/json"
@@ -200,6 +201,7 @@ func readManifestFromFS(fsys fs.FS, builtin bool, sourceDir string) (Manifest, e
 	}
 	m.Builtin = builtin
 	m.SourceDir = sourceDir
+	m.src = fsys
 	if iconPath := strings.TrimSpace(m.Icon); iconPath != "" {
 		if clean, err := cleanPluginRelPath(iconPath); err == nil {
 			m.IconBytes, _ = fs.ReadFile(fsys, clean)
@@ -602,6 +604,7 @@ func (r *Registry) defaultRuntimeConfig(m Manifest) RuntimeConfig {
 		ProfileDir: r.opts.ProfileDir,
 		ProxyURL:   proxyURL,
 		Direct:     defaultDirectForManifest(m, proxyURL),
+		Platform:   buildPlatform(),
 	}
 }
 
@@ -696,6 +699,7 @@ func (r *Registry) NewInstance(id string, cfg RuntimeConfig) (Instance, error) {
 	if cfg.BaseURL == "" {
 		cfg.BaseURL = e.manifest.Network.BaseURL
 	}
+	cfg.Platform = cmp.Or(cfg.Platform, buildPlatform())
 	hist := r.newHistory(e.manifest, cfg.ProfileDir)
 	return e.factory(e.manifest, cfg, hist)
 }
@@ -1056,12 +1060,24 @@ func (r *Registry) Close() error {
 }
 
 func LoadDir(dir string, cfg RuntimeConfig) (Instance, error) {
-	dirFS := os.DirFS(dir)
-	m, err := readManifestFromFS(dirFS, false, dir)
+	return loadFS(os.DirFS(dir), dir, cfg)
+}
+
+// LoadBundle runs a package without installing it.
+func LoadBundle(b Bundle, cfg RuntimeConfig) (Instance, error) {
+	memFS, err := newBundleMemFS(b)
 	if err != nil {
 		return nil, err
 	}
-	cp, err := compilePluginFS(m, dirFS)
+	return loadFS(memFS, "", cfg)
+}
+
+func loadFS(fsys fs.FS, dir string, cfg RuntimeConfig) (Instance, error) {
+	m, err := readManifestFromFS(fsys, false, dir)
+	if err != nil {
+		return nil, err
+	}
+	cp, err := compilePluginFS(m, fsys)
 	if err != nil {
 		return nil, err
 	}
@@ -1082,6 +1098,24 @@ func LoadDir(dir string, cfg RuntimeConfig) (Instance, error) {
 	return newScriptInstance(m, cfg, h, cp)
 }
 
+// checkCards checks what every client needs of a card a plugin returns.
+func checkCards(cards []CatalogCard) error {
+	for i, c := range cards {
+		if strings.TrimSpace(c.ID) == "" {
+			return fmt.Errorf("第 %d 张卡片（%s）没有 id", i+1, c.Title)
+		}
+		if p := strings.TrimSpace(c.PosterURL); p != "" && !strings.HasPrefix(p, "http://") && !strings.HasPrefix(p, "https://") {
+			if len(p) > 40 {
+				p = p[:40] + "…"
+			}
+			return fmt.Errorf("卡片 %s 的封面地址 %q 必须以 http:// 或 https:// 开头", c.ID, p)
+		}
+	}
+	return nil
+}
+
+// Verify examines a plugin for its author and its user: the package as written,
+// then, with probeNetwork, what its first pages return.
 func Verify(ctx context.Context, inst Instance, probeNetwork bool) VerifyReport {
 	rep := VerifyReport{PluginID: inst.ID(), OK: true}
 	addStep := func(name string, fn func() (string, error)) {
@@ -1095,12 +1129,52 @@ func Verify(ctx context.Context, inst Instance, probeNetwork bool) VerifyReport 
 		rep.Steps = append(rep.Steps, st)
 	}
 	m := inst.Manifest()
+	script, _ := inst.(*scriptInstance) // nil for a plugin written in Go
 	addStep("manifest", func() (string, error) {
 		if strings.TrimSpace(m.ID) == "" || strings.TrimSpace(m.Label) == "" {
 			return "", errors.New("missing manifest id or label")
 		}
+		if err := validatePluginID(m.ID); err != nil {
+			return "", err
+		}
 		return m.ID + " (" + m.Label + ")", nil
 	})
+	if m.src != nil {
+		addStep("fields", func() (string, error) {
+			raw, err := fs.ReadFile(m.src, "manifest.json")
+			if err != nil {
+				return "", err
+			}
+			return "", checkManifestFields(raw)
+		})
+	}
+	addStep("policy", func() (string, error) {
+		warnings, err := m.checkPolicy()
+		rep.Warnings = append(rep.Warnings, warnings...)
+		return "", err
+	})
+	addStep("hooks", func() (string, error) {
+		if script == nil {
+			return "Go 实现，不核对脚本导出", nil
+		}
+		warnings, err := script.compiled.checkHooks(m)
+		rep.Warnings = append(rep.Warnings, warnings...)
+		return fmt.Sprintf("%d hooks", len(script.compiled.exported)), err
+	})
+	if icon := strings.TrimSpace(m.IconPNG); icon != "" && m.src != nil {
+		addStep("icon", func() (string, error) {
+			clean, err := cleanPluginRelPath(icon)
+			if err != nil {
+				return "", err
+			}
+			raw, err := fs.ReadFile(m.src, clean)
+			if err != nil {
+				return "", fmt.Errorf("找不到 iconPng 指向的 %s：%w", icon, err)
+			}
+			return icon, CheckIconPNGTransparentCorners(raw)
+		})
+	}
+	rep.Warnings = append(rep.Warnings, m.platformWarnings()...)
 	addStep("channels", func() (string, error) {
 		chs, err := inst.Channels(ctx)
 		if err != nil {
@@ -1117,7 +1191,24 @@ func Verify(ctx context.Context, inst Instance, probeNetwork bool) VerifyReport 
 				}
 				return "", err
 			}
-			return fmt.Sprintf("%d sections", len(hf.Sections)), nil
+			detail := fmt.Sprintf("%d sections", len(hf.Sections))
+			if hf.HasMore && strings.TrimSpace(hf.NextCursor) == "" {
+				const noCursor = "homeFeed 的 has_more 为 true，但 next_cursor 是空的，翻不到下一页"
+				if slices.ContainsFunc(hf.Sections, func(s FeedSection) bool { return len(s.Cards) > 0 }) {
+					return detail, errors.New(noCursor)
+				}
+				// A site that answered with nothing gave no cursor either.
+				rep.Warnings = append(rep.Warnings, noCursor)
+			}
+			if script == nil { // comic's covers are comic-img:// tickets
+				return detail, nil
+			}
+			for _, sec := range hf.Sections {
+				if err := checkCards(sec.Cards); err != nil {
+					return detail, fmt.Errorf("分区「%s」：%w", cmp.Or(sec.Title, sec.ID), err)
+				}
+			}
+			return detail, nil
 		})
 		addStep("browseCatalog", func() (string, error) {
 			bp, err := inst.BrowseCatalog(ctx, BrowseQuery{Page: 1, Limit: 6})
@@ -1127,7 +1218,11 @@ func Verify(ctx context.Context, inst Instance, probeNetwork bool) VerifyReport 
 				}
 				return "", err
 			}
-			return fmt.Sprintf("%d cards", len(bp.Cards)), nil
+			detail := fmt.Sprintf("%d cards", len(bp.Cards))
+			if script == nil {
+				return detail, nil
+			}
+			return detail, checkCards(bp.Cards)
 		})
 	}
 	return rep

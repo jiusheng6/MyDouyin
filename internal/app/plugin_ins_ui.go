@@ -26,10 +26,14 @@ var (
 	insRingTo   = ui.Hex("#D62976")
 )
 
-func isInsPlugin(p *pluginApp) bool {
-	return p != nil && p.id == "ins"
+// socialStyle reports whether the plugin's pages are a photo network's, not
+// those of a site of notes.
+func (p *pluginApp) socialStyle() bool {
+	return p != nil && p.manifest.SocialStyle()
 }
 
+// insCoverCacheKey is what a cover is kept by: on Instagram's CDN the address
+// without its signature, which changes each time it is listed.
 func insCoverCacheKey(raw string) string {
 	if !strings.Contains(raw, "cdninstagram.com/") && !strings.Contains(raw, "fbcdn.net/") {
 		return raw
@@ -92,7 +96,7 @@ func pluginCardRingColors(p *pluginApp, card plugin.CatalogCard) (ui.Color, ui.C
 		}
 		return ui.Transparent, ui.Transparent, false
 	}
-	if isInsPlugin(p) {
+	if p.socialStyle() {
 		return insRingFrom, insRingTo, true
 	}
 	return ui.Transparent, ui.Transparent, false
@@ -327,7 +331,7 @@ func pluginCardMetaSubline(p *pluginApp, card plugin.CatalogCard) string {
 			return strings.Join(parts, " · ")
 		}
 	}
-	if isInsPlugin(p) {
+	if p.socialStyle() {
 		return insCardMetaSubline(card)
 	}
 	var parts []string
@@ -438,7 +442,7 @@ func (a *app) pluginRenderCardBadges(c *ui.Context, p *pluginApp, card plugin.Ca
 		}
 		return
 	}
-	if isInsPlugin(p) {
+	if p.socialStyle() {
 		if insCardIsMulti(card) {
 			ui.Row(c).Absolute().Top(8).Right(8).Height(22).PaddingX(8).Gap(4).Radius(11).
 				AlignItems(ui.Center).Background(ui.RGBA(0, 0, 0, 0.58)).PassThrough().Children(func() {
@@ -880,7 +884,8 @@ func (a *app) pluginInsMeView(c *ui.Context, p *pluginApp, ch plugin.ChannelSpec
 			meName := pluginFirstNonEmpty(p.authInfo.Nickname, p.authInfo.UserID)
 			p.wf.insMeProf = &pluginUserPage{
 				who: plugin.NoteUser{
-					ID:   pluginFirstNonEmpty(p.authInfo.Nickname, p.authInfo.UserID, "me"),
+					// By the ID: a name can be someone else's username (#1764).
+					ID:   pluginFirstNonEmpty(p.authInfo.UserID, p.authInfo.Nickname, "me"),
 					Name: meName,
 				},
 			}
@@ -952,7 +957,7 @@ func (a *app) pluginInsProfileHead(c *ui.Context, p *pluginApp, key string, up *
 	if up != nil {
 		prof = up.prof
 		name = up.who.Name
-		handle = up.who.ID
+		handle = onOff(own, up.who.Name, up.who.ID)
 	}
 	if prof != nil {
 		name = pluginFirstNonEmpty(prof.Name, name)
@@ -1191,8 +1196,7 @@ func (a *app) pluginInsNotePanel(c *ui.Context, p *pluginApp, key string, card p
 		Token: pluginFirstNonEmpty(authorToken, card.AuthorToken, handle),
 	}
 
-	ui.Box(c.Key(key + "-rule")).Width(1).Background(pal.hairline)
-	ui.Column(c.Key(key)).Width(w).Shrink(0).MinHeight(0).Background(pal.raised).Children(func() {
+	pluginNotePanelBox(c, key, w).Children(func() {
 		ui.Row(c.Key(key+"-author")).Padding(14, 16).Gap(10).AlignItems(ui.Center).Children(func() {
 			a.pluginPersonButton(c, p, key+"-who", who, func(hovered bool) {
 				a.pluginInsStoryAvatar(c, p, avatar, handle, 34, true)

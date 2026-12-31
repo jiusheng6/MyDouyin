@@ -12,28 +12,83 @@ import (
 	"time"
 )
 
+const (
+	// medusaVariantMaxSteps bounds one time window's search for a supported
+	// x-medusa field-13 variant. Only variants 5 and 12 are implemented (2/16
+	// per hash), so a window normally hits within a few steps.
+	medusaVariantMaxSteps = 1024
+	// medusaTimeBumpStepMillis is how far _rticket (and with it ts) shifts
+	// when an entire window of medusaVariantMaxSteps finds no variant.
+	medusaTimeBumpStepMillis = 2048
+	// medusaMaxTimeWindows bounds shifted time windows per signature so an
+	// extreme or broken variant selector fails instead of signing zero state.
+	medusaMaxTimeWindows = 32
+)
+
 // SignGET builds the query string and portable signature headers for one GET.
 // pairs are encoded in the given order. ts and _rticket are appended.
 // A nil entropy draws fresh random fields. Header values are not logged here.
+// The path passed internally is not part of the signature hash input; it is
+// kept only for call compatibility. Headers are nil only on extreme failure
+// to select a supported x-medusa field-13 variant; see SignGETE for the error.
 func SignGET(pairs [][2]string, nowMillis int64, deviceID, versionName string, entropy *Entropy) (string, map[string]string) {
-	return signRequest("/reading/bookapi/search/tab/v", pairs, nowMillis, deviceID, versionName, nil, entropy)
+	query, headers, _, _ := signRequestStrict("/reading/bookapi/search/tab/v", pairs, nowMillis, deviceID, versionName, nil, entropy, requestEnv)
+	return query, headers
+}
+
+// SignGETE is SignGET with an explicit error when no supported x-medusa
+// field-13 variant can be found. On success it is byte-for-byte identical to
+// SignGET for the same inputs and entropy.
+func SignGETE(pairs [][2]string, nowMillis int64, deviceID, versionName string, entropy *Entropy) (string, map[string]string, error) {
+	query, headers, _, err := signRequestStrict("/reading/bookapi/search/tab/v", pairs, nowMillis, deviceID, versionName, nil, entropy, requestEnv)
+	return query, headers, err
 }
 
 // SignPOST signs one JSON body. The returned headers include the body stub.
 // The caller must send the same body bytes that were signed.
+// path is not part of the signature hash input (only encoded query, body and
+// khronos are); it is accepted for interface clarity. On extreme failure to
+// find a supported x-medusa variant, headers is nil; see SignPOSTE.
 func SignPOST(path string, pairs [][2]string, nowMillis int64, deviceID, versionName string, body []byte, entropy *Entropy) (string, map[string]string) {
-	return signRequest(path, pairs, nowMillis, deviceID, versionName, body, entropy)
-}
-
-func signRequest(path string, pairs [][2]string, nowMillis int64, deviceID, versionName string, body []byte, entropy *Entropy) (string, map[string]string) {
-	query, headers, _ := signRequestWithEnv(path, pairs, nowMillis, deviceID, versionName, body, entropy, func(query, devID string) (MedusaEnv, []byte) {
-		env := requestMedusaEnv(query, devID)
-		return env, env.flags()
-	})
+	query, headers, _, _ := signRequestStrict(path, pairs, nowMillis, deviceID, versionName, body, entropy, requestEnv)
 	return query, headers
 }
 
+// SignPOSTE is SignPOST with an explicit error when no supported x-medusa
+// field-13 variant can be found.
+func SignPOSTE(path string, pairs [][2]string, nowMillis int64, deviceID, versionName string, body []byte, entropy *Entropy) (string, map[string]string, error) {
+	query, headers, _, err := signRequestStrict(path, pairs, nowMillis, deviceID, versionName, body, entropy, requestEnv)
+	return query, headers, err
+}
+
+func requestEnv(query, deviceID string) (MedusaEnv, []byte) {
+	env := requestMedusaEnv(query, deviceID)
+	return env, env.flags()
+}
+
+// signRequestWithEnv keeps the legacy three-value shape for callers that do
+// not handle errors. It never assembles x-medusa from a zero medusaV5Input:
+// on extreme variant-selector failure it returns ("", nil, 0).
 func signRequestWithEnv(path string, pairs [][2]string, nowMillis int64, deviceID, versionName string, body []byte, entropy *Entropy, envFn func(query, deviceID string) (MedusaEnv, []byte)) (string, map[string]string, uint32) {
+	query, headers, khronos, err := signRequestStrict(path, pairs, nowMillis, deviceID, versionName, body, entropy, envFn)
+	if err != nil {
+		return "", nil, 0
+	}
+	return query, headers, khronos
+}
+
+type medusaV5InputFinder func(query string, body []byte, ts uint32) (medusaV5Input, bool)
+
+func signRequestStrict(path string, pairs [][2]string, nowMillis int64, deviceID, versionName string, body []byte, entropy *Entropy, envFn func(query, deviceID string) (MedusaEnv, []byte)) (string, map[string]string, uint32, error) {
+	return signRequestWithFinder(path, pairs, nowMillis, deviceID, versionName, body, entropy, envFn, newMedusaV5Input)
+}
+
+// signRequestWithFinder builds the request with an injectable field-13 input
+// finder so tests can exercise exhausted windows deterministically. The
+// path argument is not hashed; query encoding and header derivation match
+// the historical implementation byte for byte once a variant is selected.
+func signRequestWithFinder(path string, pairs [][2]string, nowMillis int64, deviceID, versionName string, body []byte, entropy *Entropy, envFn func(query, deviceID string) (MedusaEnv, []byte), find medusaV5InputFinder) (string, map[string]string, uint32, error) {
+	_ = path // query pairs and body are the only request bytes hashed
 	ent := Entropy{}
 	if entropy != nil {
 		ent = *entropy
@@ -46,22 +101,30 @@ func signRequestWithEnv(path string, pairs [][2]string, nowMillis int64, deviceI
 	var ticket uint64
 	var khronos uint32
 	var medusaIn medusaV5Input
+	var ok bool
 	// x-medusa field 13 has 16 variants picked by a hash of the request; this
 	// package implements some of them, so step _rticket by a millisecond
-	// until the request picks one. A request finds one within a few tries.
-	for offset := uint64(0); offset < 256; offset++ {
-		ticket = base + offset
-		khronos = uint32(ticket / 1000)
-		withTicket := append([][2]string{}, pairs...)
-		withTicket = append(withTicket,
-			[2]string{"ts", strconv.FormatUint(uint64(khronos), 10)},
-			[2]string{"_rticket", strconv.FormatUint(ticket, 10)},
-		)
-		query = encodeQuery(withTicket)
-		var ok bool
-		if medusaIn, ok = newMedusaV5Input(query, body, khronos); ok {
-			break
+	// until the request picks one. If a whole window of medusaVariantMaxSteps
+	// misses, shift the base time (updating both ts and _rticket together) and
+	// retry rather than ever sealing a zero medusaV5Input.
+	for window := 0; window < medusaMaxTimeWindows && !ok; window++ {
+		windowBase := base + uint64(window*medusaTimeBumpStepMillis)
+		for offset := uint64(0); offset < medusaVariantMaxSteps; offset++ {
+			ticket = windowBase + offset
+			khronos = uint32(ticket / 1000)
+			withTicket := append([][2]string{}, pairs...)
+			withTicket = append(withTicket,
+				[2]string{"ts", strconv.FormatUint(uint64(khronos), 10)},
+				[2]string{"_rticket", strconv.FormatUint(ticket, 10)},
+			)
+			query = encodeQuery(withTicket)
+			if medusaIn, ok = find(query, body, khronos); ok {
+				break
+			}
 		}
+	}
+	if !ok {
+		return "", nil, 0, fmt.Errorf("hgsign: no supported x-medusa field-13 variant after %d attempts across %d time windows", medusaMaxTimeWindows*medusaVariantMaxSteps, medusaMaxTimeWindows)
 	}
 	if ent.NowSecs == 0 {
 		ent.NowSecs = int64(khronos)
@@ -88,7 +151,7 @@ func signRequestWithEnv(path string, pairs [][2]string, nowMillis int64, deviceI
 		sum := md5Raw(body)
 		headers["x-ss-stub"] = strings.ToUpper(hex.EncodeToString(sum[:]))
 	}
-	return query, headers, khronos
+	return query, headers, khronos, nil
 }
 
 func encodeQuery(pairs [][2]string) string {

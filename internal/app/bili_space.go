@@ -9,6 +9,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"douyin/internal/bili"
+	"douyin/internal/hub"
 )
 
 const (
@@ -867,30 +868,18 @@ func (a *app) biliMineHistoryBody(c *ui.Context, b *biliApp, h *biliHistoryState
 // its cover's foot and in words under the title, with when.
 func (a *app) biliHistoryCard(c *ui.Context, b *biliApp, i int, it bili.HistoryItem, spec biliGridSpec) {
 	v := it.Video
-	progText := "尚未播放"
+	progText, watched := "尚未播放", float32(0)
 	switch {
 	case it.Progress < 0:
-		progText = "已看完"
+		progText, watched = "已看完", 1
 	case it.Progress > 0:
-		progText = "看到 " + biliClock(it.Progress)
+		progText, watched = "看到 "+biliClock(it.Progress), watchedFrac(hub.Item{Progress: it.Progress, Duration: v.Duration}, 0)
 	}
 	if when := ago(it.ViewAt, time.Now()); when != "" {
 		progText += " · " + when
 	}
 	if a.biliWideCardView(c, b, biliWideCard{
-		key: fmt.Sprintf("bhist:%d:%s", i, v.BVID), video: v, spec: spec,
-		mark: func() {
-			if v.Duration <= 0 || it.Progress == 0 {
-				return
-			}
-			frac := float32(1)
-			if it.Progress > 0 {
-				frac = min(1, float32(it.Progress)/float32(v.Duration))
-			}
-			ui.Box(c).Absolute().Left(0).Right(0).Bottom(0).Height(4).Background(ui.RGBA(255, 255, 255, 0.25)).Children(func() {
-				ui.Box(c).Absolute().Left(0).Top(0).Bottom(0).Width(248 * frac).Background(pal.accent)
-			})
-		},
+		key: fmt.Sprintf("bhist:%d:%s", i, v.BVID), video: v, spec: spec, watched: watched,
 		foot: func() {
 			if it.Business == "pgc" {
 				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {

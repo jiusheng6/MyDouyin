@@ -80,13 +80,19 @@ class PhoneAuthSheetsTest {
     fun loginMethodsFollowWhatThePlatformSupports() {
         assertEquals(
             listOf(LoginMethod.QR, LoginMethod.WEB, LoginMethod.COOKIE, LoginMethod.COMPANION),
-            loginMethodsFor(Mode.DOUYIN, ModeInfo(Mode.DOUYIN), AuthModeStatus(canQr = true, canImport = true)),
+            loginMethodsFor(Mode.DOUYIN, ModeInfo(Mode.DOUYIN, webLogins = listOf(douyinWebLogin)), AuthModeStatus(canQr = true, canImport = true)),
         )
-        // TikTok has no QR login: web and cookie paste only.
+        // MyLive has no QR login: web and cookie paste only.
         assertEquals(
             listOf(LoginMethod.WEB, LoginMethod.COOKIE, LoginMethod.COMPANION),
-            loginMethodsFor(Mode.TIKTOK, ModeInfo(Mode.TIKTOK), AuthModeStatus(canImport = true)),
+            loginMethodsFor(Mode.LIVE, ModeInfo(Mode.LIVE, webLogins = listOf(huyaWebLogin, douyuWebLogin)), AuthModeStatus(canImport = true)),
         )
+        // 人人视频's login is a token: no cookie to paste.
+        assertEquals(
+            listOf(LoginMethod.QR, LoginMethod.WEB, LoginMethod.COMPANION),
+            loginMethodsFor(Mode.RENREN, ModeInfo(Mode.RENREN, webLogins = listOf(renrenWebLogin)), AuthModeStatus(canQr = true, canImport = true)),
+        )
+        assertEquals(listOf(LoginMethod.QR, LoginMethod.COMPANION), loginMethodsFor(Mode.BILI, ModeInfo(Mode.BILI), AuthModeStatus()))
     }
 
     // #994: the core lists a plugin's manifest capabilities in /modes; its login lives behind them.

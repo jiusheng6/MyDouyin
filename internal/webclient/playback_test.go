@@ -16,7 +16,7 @@ const playerDOM = `
 const flat = c => c.flatMap(x => x == null || x === false ? [] : [typeof x === 'object' ? x : { text: String(x) }])
 class Elem {
   constructor(tag) {
-    Object.assign(this, { tag, attrs: {}, listeners: {}, children: [], hidden: false, textContent: '', style: {}, className: '' })
+    Object.assign(this, { tag, attrs: {}, listeners: {}, children: [], hidden: false, textContent: '', style: {}, dataset: {}, className: '' })
     const classes = new Set()
     this.classList = { toggle: (c, on) => { on ? classes.add(c) : classes.delete(c) }, add: c => classes.add(c), remove: c => classes.delete(c), contains: c => classes.has(c) }
   }

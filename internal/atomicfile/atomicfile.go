@@ -18,6 +18,16 @@ import (
 // before the rename: otherwise a power cut can keep the rename and lose the
 // data, leaving path full of NUL bytes (#1138).
 func Write(path string, data []byte, perm os.FileMode) error {
+	return write(path, data, perm, true)
+}
+
+// WriteNoSync is Write without waiting for the disk, for a file rewritten so
+// often that the wait is felt. A power cut may cost its content.
+func WriteNoSync(path string, data []byte, perm os.FileMode) error {
+	return write(path, data, perm, false)
+}
+
+func write(path string, data []byte, perm os.FileMode, sync bool) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
@@ -27,7 +37,7 @@ func Write(path string, data []byte, perm os.FileMode) error {
 	}
 	tmp := f.Name()
 	_, err = f.Write(data)
-	if err == nil {
+	if err == nil && sync {
 		err = f.Sync()
 	}
 	if cerr := f.Close(); err == nil {

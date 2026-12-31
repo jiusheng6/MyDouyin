@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -68,6 +69,18 @@ type Client struct {
 	// routeHealth remembers recently working/failing local playback routes
 	// so healthy fast routes are tried first on subsequent episodes.
 	routeHealth playbackRouteHealth
+
+	// officialBaseURL and officialHTTP override the origin/client used by
+	// hgsign-signed official GET endpoints; tests point them at httptest.
+	officialBaseURL string
+	officialHTTP    *http.Client
+	// celebrityIDs caches known celebrity aliases (numeric celebrity_id, UGC
+	// uid, or a caller-supplied id) to a celebrity endpoint id (an encrypted
+	// celebrity_id when known, else numeric celebrity_id).
+	celebrityIDs map[string]string
+	// celebrityNames remembers display names by user/celebrity id so a UGC
+	// account id can be resolved to an actor's celebrity_id on demand.
+	celebrityNames map[string]string
 }
 
 // clientRuntime is what Reconfigure rebuilds from a Config.
@@ -413,6 +426,9 @@ func (t *rawHTTPTransport) Do(ctx context.Context, req *sdk.Request) (*sdk.Respo
 	if err != nil {
 		return nil, err
 	}
+	if req, err = askForCreators(req); err != nil {
+		return nil, err
+	}
 	method := req.Method
 	if method == "" {
 		method = http.MethodGet
@@ -503,21 +519,36 @@ func (c *Client) searchRaw(ctx context.Context, query, cursor string, filter Sea
 	if filter != SearchAll {
 		opts.Filters = []string{string(filter)}
 	}
+	return c.searchSDK(ctx, query, opts, 11)
+}
+
+// searchSDK runs the SDK search and applies MyDouyin's card enrichment
+// (出品方, content types, 合集 cards). tabType is the numeric tab_type asked
+// for: non-11 tabs also drop account/post entries the SDK surfaces as items.
+func (c *Client) searchSDK(ctx context.Context, query string, opts sdk.SearchOptions, tabType int) (Page[Series], []byte, error) {
 	ctx, rc := withRawCapture(ctx, searchTabPath)
 	page, err := c.sdkClient().Search(ctx, query, opts)
 	if err != nil {
 		return Page[Series]{}, nil, err
 	}
 	out := mapSummaryPage(page)
-	producers := searchCopyrights(rc.bytes())
+	raw := rc.bytes()
+	producers := searchCopyrights(raw)
+	contentTypes := searchContentTypes(raw)
 	for i := range out.Items {
 		out.Items[i].Producer = producers[out.Items[i].ID]
+		if out.Items[i].ContentType == 0 {
+			out.Items[i].ContentType = contentTypes[out.Items[i].ID]
+		}
 	}
-	out.Items = withSearchAlbums(out.Items, searchAlbums(rc.bytes()))
+	if tabType != 11 {
+		out.Items = filterSearchSeriesItems(out.Items, raw)
+	}
+	out.Items = withSearchAlbums(out.Items, searchAlbums(raw))
 	for _, s := range out.Items {
 		c.noteContentType(s.ID, s.ContentType)
 	}
-	return out, rc.bytes(), nil
+	return out, raw, nil
 }
 
 func (c *Client) Suggest(ctx context.Context, prefix string) ([]string, error) {
@@ -620,15 +651,21 @@ func (c *Client) NewReleases(ctx context.Context, date, cursor string) (NewRelea
 
 func (c *Client) GetSeries(ctx context.Context, seriesID string) (Series, error) {
 	sc := c.sdkClient()
+	ctx, rc := withRawCapture(ctx, seriesDetailPath)
 	series, err := sc.GetSeries(ctx, seriesID)
 	if err != nil {
 		return Series{}, err
 	}
 	settleAlbum(ctx, sc, series)
 	s := mapSeriesDetail(series)
+	parseDetailCreators(rc.bytes()).name(&s)
 	c.noteContentType(s.ID, s.ContentType)
 	return s, nil
 }
+
+// seriesBatchSize is how many series the SDK asks about in one request, whose
+// answer names their 出品方.
+const seriesBatchSize = 10
 
 // GetSeriesBatch loads several series at once, those found in the order of
 // seriesIDs. Invalid non-numeric IDs are skipped so one unexpected entry never
@@ -651,17 +688,22 @@ func (c *Client) GetSeriesBatch(ctx context.Context, seriesIDs []string) ([]Seri
 		return nil, nil
 	}
 	sc := c.sdkClient()
-	details, err := sc.GetSeriesBatch(ctx, valid)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]Series, 0, len(details))
-	for _, d := range details {
-		if d.Series != nil {
-			settleAlbum(ctx, sc, d.Series)
-			s := mapSeriesDetail(d.Series)
-			c.noteContentType(s.ID, s.ContentType)
-			out = append(out, s)
+	out := make([]Series, 0, len(valid))
+	for ids := range slices.Chunk(valid, seriesBatchSize) {
+		ctx, rc := withRawCapture(ctx, seriesBatchPath)
+		details, err := sc.GetSeriesBatch(ctx, ids)
+		if err != nil {
+			return nil, err
+		}
+		creators := parseBatchCreators(rc.bytes())
+		for _, d := range details {
+			if d.Series != nil {
+				settleAlbum(ctx, sc, d.Series)
+				s := mapSeriesDetail(d.Series)
+				creators[s.ID].name(&s)
+				c.noteContentType(s.ID, s.ContentType)
+				out = append(out, s)
+			}
 		}
 	}
 	return out, nil
@@ -809,6 +851,19 @@ func (c *Client) Seasons(ctx context.Context, seriesID string) ([]Season, error)
 }
 
 func (c *Client) SeriesRecommend(ctx context.Context, seriesID string) ([]Series, error) {
+	// Prefer the official related-book endpoint, whose book_id entries resolve
+	// to series cards; plan's anonymous select_panel_recommend is generic. The
+	// UI already prunes seasons/same-story adaptations (hgDetailExcludeIDs and
+	// ResolveRelated's seenAdapt); here we exclude the active series itself.
+	if items, err := c.RecommendSeries(ctx, seriesID, 1); err == nil {
+		items = excludeCurrentSeries(items, seriesID)
+		if len(items) > 0 {
+			for _, s := range items {
+				c.noteContentType(s.ID, s.ContentType)
+			}
+			return items, nil
+		}
+	}
 	rec, err := c.sdkClient().SeriesRecommend(ctx, seriesID)
 	if err != nil {
 		return nil, err
@@ -816,10 +871,15 @@ func (c *Client) SeriesRecommend(ctx context.Context, seriesID string) ([]Series
 	if rec == nil {
 		return nil, nil
 	}
-	return mapSeriesSummaries(rec.Items), nil
+	out := mapSeriesSummaries(rec.Items)
+	for _, s := range out {
+		c.noteContentType(s.ID, s.ContentType)
+	}
+	return out, nil
 }
 
 func (c *Client) Person(ctx context.Context, userID string) (Person, error) {
+	ctx, rc := withRawCapture(ctx, profilePath)
 	p, err := c.sdkClient().Person(ctx, userID)
 	if err != nil {
 		return Person{}, err
@@ -834,6 +894,7 @@ func (c *Client) Person(ctx context.Context, userID string) (Person, error) {
 	}
 	return Person{
 		UserID:    firstNonEmpty(p.UserID, userID),
+		HongguoID: profileHongguoID(rc.bytes()),
 		Name:      p.Name,
 		AvatarURL: p.AvatarURL,
 		Intro:     intro,

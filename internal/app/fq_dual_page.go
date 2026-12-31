@@ -90,6 +90,7 @@ type fqBookLayoutKey struct {
 	fontSize      int
 	linePct       int
 	noIndent      bool
+	traditional   bool
 	bubblesOn     bool
 	locked        bool
 	fontUnmapped  bool
@@ -719,6 +720,7 @@ func (a *app) fqReaderSyncDualLayout(c *ui.Context, f *fqApp, rd *fqReaderState,
 			fontSize:      a.fqFontSizeValue(),
 			linePct:       a.fqLineHeightPctValue(),
 			noIndent:      rd.noIndent,
+			traditional:   rd.traditional,
 			bubblesOn:     bubblesAllowed,
 			locked:        r.chapter.Locked,
 			fontUnmapped:  r.chapter.FontUnmapped,
@@ -987,7 +989,7 @@ func (a *app) fqReaderDualLeaf(c *ui.Context, f *fqApp, rd *fqReaderState, rp fq
 		}
 		hdrRow.Children(func() {
 			if strings.TrimSpace(headerText) != "" {
-				rawText(c, headerText).FontSize(11).TextColor(rp.faint).SingleLine().Shrink(1).MinWidth(0)
+				rawText(c, rd.text(headerText)).FontSize(11).TextColor(rp.faint).SingleLine().Shrink(1).MinWidth(0)
 			}
 		})
 
@@ -1174,7 +1176,7 @@ func (a *app) fqReaderDualHeader(c *ui.Context, rd *fqReaderState, rp fqReaderPa
 			ui.Text(c, tl(eyebrow)).FontSize(11.5).FontWeight(boldWeight(600)).TextColor(rp.accent).SingleLine()
 		}
 		if strings.TrimSpace(ch.Title) != "" {
-			t := rawText(c, ch.Title).FontSize(fontSize + 7).FontWeight(boldWeight(700)).TextColor(rp.strong).LineHeight(1.32)
+			t := rawText(c, rd.text(ch.Title)).FontSize(fontSize + 7).FontWeight(boldWeight(700)).TextColor(rp.strong).LineHeight(1.32)
 			if family := a.fqBodyFont(rd); family != "" {
 				t.Font(family)
 			}
@@ -1183,14 +1185,14 @@ func (a *app) fqReaderDualHeader(c *ui.Context, rd *fqReaderState, rp fqReaderPa
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
 				hasPrev := false
 				if ch.BookName != "" {
-					rawText(c, ch.BookName).FontSize(12).TextColor(rp.muted).SingleLine()
+					rawText(c, rd.text(ch.BookName)).FontSize(12).TextColor(rp.muted).SingleLine()
 					hasPrev = true
 				}
 				if ch.Author != "" {
 					if hasPrev {
 						ui.Text(c, "·").FontSize(11).TextColor(rp.faint).SingleLine()
 					}
-					rawText(c, ch.Author).FontSize(12).TextColor(rp.muted).SingleLine()
+					rawText(c, rd.text(ch.Author)).FontSize(12).TextColor(rp.muted).SingleLine()
 					hasPrev = true
 				}
 				if rd.chapterWordLabel != "" {

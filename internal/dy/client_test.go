@@ -540,6 +540,26 @@ func TestCommentPics(t *testing.T) {
 	}
 }
 
+// A reply names the reply it answers in reply_to_reply_id, which lets clients
+// nest it under its parent instead of guessing from the nickname.
+func TestCommentReplyToReplyID(t *testing.T) {
+	t.Parallel()
+	var x comment
+	err := json.Unmarshal([]byte(`{"cid":"3","text":"再回复","reply_to_username":"乙","reply_to_reply_id":"7724574034092278587"}`), &x)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cm := x.comment(); cm.ReplyToReplyID != "7724574034092278587" || cm.ReplyTo != "乙" {
+		t.Fatalf("comment: %+v", cm)
+	}
+	for _, raw := range []string{`{"cid":"4","text":"顶层"}`, `{"cid":"5","reply_id":"1","reply_to_reply_id":"0"}`} {
+		var root comment
+		if err := json.Unmarshal([]byte(raw), &root); err != nil || root.comment().ReplyToReplyID != "" {
+			t.Fatalf("%s: %v %+v", raw, err, root.comment())
+		}
+	}
+}
+
 func TestLiveEmojis(t *testing.T) {
 	t.Parallel()
 	if os.Getenv("LIVE") == "" {

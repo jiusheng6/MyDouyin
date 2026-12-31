@@ -167,29 +167,6 @@ func buildLiveWSEndpoint(baseWS, realRoomID, userUniqueID, sig string, nowMs int
 	return base + "?" + qs
 }
 
-// LiveJoin puts the signed-in account in room as Douyin's own room page does:
-// it enters with the login, then keeps a push connection under the same login,
-// whose heartbeats hold the account among the viewers until ctx ends or stop is
-// called (#1622). LivePoll reads the same messages without being in the room.
-func (c *Client) LiveJoin(ctx context.Context, room Live, sign func(ctx context.Context, realRoomID, userUniqueID, stub string) (string, error), onMessages func([]LiveMessage)) (stop func(), err error) {
-	cookie := c.cookies().cookie
-	b, err := c.liveWebGetAs(ctx, cookie, liveEnterPath,
-		liveEnterQuery(room.WebRID)+"&enter_source=&is_need_double_stream=true&enter_type=1&version_code=251700&msToken="+url.QueryEscape(randString(107, token)), room.WebRID)
-	var entered status
-	if err := decodeReply(liveEnterPath, b, err, &entered); err != nil {
-		return nil, err
-	}
-	// The page's user_unique_id is the ID Douyin keeps for the login's ttwid.
-	var viewer struct {
-		status
-		ID string `json:"id"`
-	}
-	if err := c.callJSONContext(ctx, http.MethodGet, "/aweme/v1/web/query/user/", "", "", &viewer); err != nil {
-		return nil, err
-	}
-	return c.LiveConnectWS(ctx, LiveWSConfig{RoomID: room.RoomID, UserUniqueID: viewer.ID, Cookie: cookie, Sign: sign}, onMessages)
-}
-
 // LiveConnectWS connects to Douyin's live danmaku WebSocket push service in
 // pure Go, sending 10s "hb" heartbeats, gunzipping PushFrame payloads (4 MiB
 // cap), replying with mandatory "ack" frames on Response.need_ack != 0,

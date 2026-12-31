@@ -303,7 +303,7 @@ type Video struct {
 	// "付费合集"; "" for a free video or a list that does not say.
 	PayBadge string
 	// Invalid marks an expired or deleted video (e.g. a favorite folder entry
-	// whose attr != 0 or title is "已失效视频").
+	// whose title is "已失效视频").
 	Invalid bool
 }
 

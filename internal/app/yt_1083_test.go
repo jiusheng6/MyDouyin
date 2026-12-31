@@ -147,9 +147,9 @@ func ytSubsFeedStub() *stubYTService {
 		subsFn: func(_ context.Context, cont string) (yt.FeedPage, error) {
 			return yt.FeedPage{
 				Items: []yt.Video{
-					{ID: "shortshort1", Title: "A clip", IsShort: true},
-					{ID: "livelive001", Title: "On air now", IsLive: true},
-					{ID: "longlong001", Title: "Full documentary"},
+					{ID: "shortshort1", Title: "A clip", IsShort: true, ChannelID: ytNewsID, Author: "BBC News"},
+					{ID: "livelive001", Title: "On air now", IsLive: true, ChannelID: ytNewsID, Author: "BBC News"},
+					{ID: "longlong001", Title: "Full documentary", ChannelID: ytNewsID, Author: "BBC News"},
 				},
 				Channels: []yt.SubChannel{{ID: ytNewsID, Name: "BBC News"}},
 			}, nil
@@ -201,31 +201,47 @@ func TestYTSubKindFilterWithHideShorts(t *testing.T) {
 	pick("隐藏 Shorts", "A clip", "On air now", "Full documentary")
 }
 
-// For one channel the kinds are its tabs, each loaded as YouTube splits it,
-// 播客 among them where it has some; a kind it lacks falls back to 全部.
-func TestYTSubKindOneChannelUsesItsTabs(t *testing.T) {
+// Grouped 订阅 puts each creator in their own row (no 全部频道 pill); clicking
+// a creator opens their channel page, whose kind tabs include 播客.
+func TestYTSubsGroupedByCreatorOpensChannelTabs(t *testing.T) {
 	t.Parallel()
 	svc := newYTChannelTabsStub()
-	svc.subsFn = ytSubsFeedStub().subsFn
+	svc.subsFn = func(context.Context, string) (yt.FeedPage, error) {
+		return yt.FeedPage{Items: []yt.Video{
+			{ID: "shortshort1", Title: "A clip", IsShort: true, ChannelID: ytNewsID, Author: "BBC News"},
+			{ID: "livelive001", Title: "On air now", IsLive: true, ChannelID: ytNewsID, Author: "BBC News"},
+			{ID: "longlong001", Title: "Full documentary", ChannelID: ytNewsID, Author: "BBC News"},
+			{ID: "otherlong001", Title: "Other channel upload", ChannelID: "UCother12345", Author: "Other Creator"},
+		}}, nil
+	}
 	svc.tabs[ytNewsID] = []yt.ChannelTab{yt.ChannelHome, yt.ChannelVideos, yt.ChannelShorts, yt.ChannelPodcasts}
 	a := newYT758App(t, svc)
 	tt := newTester(a)
 	a.switchMode(modeYouTube)
 	a.ytSelectRoot(ytRootSubs)
-	waitYTPost(t, a, tt, func() bool { return tt.HasText("Full documentary") && tt.HasText("BBC News") })
+	waitYTPost(t, a, tt, func() bool {
+		return tt.HasText("Full documentary") && tt.HasText("BBC News") && tt.HasText("Other Creator") && tt.HasText("Other channel upload")
+	})
 
-	if err := tt.Click("直播"); err != nil {
-		t.Fatal(err)
+	groups := ytGroupSubsByCreator(a.yt.subs.items, a.yt.subsFilter.channels)
+	if len(groups) != 2 {
+		t.Fatalf("creator groups = %d, want 2: %+v", len(groups), groups)
 	}
-	waitYTPost(t, a, tt, func() bool { return !a.yt.subs.loading && tt.HasText("On air now") })
+	if len(groups[0].videos) != 3 || groups[0].name != "BBC News" || len(groups[1].videos) != 1 {
+		t.Fatalf("grouped items wrong: %+v", groups)
+	}
+	if _, ok := tt.Find("全部频道"); ok {
+		t.Fatal("old 全部频道 filter pill still shown")
+	}
+
+	// Clicking the person's row header opens their channel page with its tabs.
 	if err := tt.Click("BBC News"); err != nil {
 		t.Fatal(err)
 	}
-	// The channel has no 直播: 订阅 goes back to 全部, its uploads.
-	waitYTPost(t, a, tt, func() bool { return tt.HasText("Full report") })
-	if slices.ContainsFunc(a.yt.subsFilter.shownKinds(), func(k ytSubsKind) bool { return k.label == "直播" }) || a.yt.subsFilter.shownKind().label != "全部" {
-		t.Fatalf("a kind the channel lacks still offered or picked: %q", tt.Texts())
-	}
+	waitYTPost(t, a, tt, func() bool {
+		top := a.yt.top()
+		return top != nil && top.kind == ytPageChannel && top.channel != nil && top.channel.info.ID == ytNewsID && tt.HasText("播客")
+	})
 
 	if err := tt.Click("播客"); err != nil {
 		t.Fatalf("%v: %q", err, tt.Texts())
@@ -238,16 +254,4 @@ func TestYTSubKindOneChannelUsesItsTabs(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitYTPost(t, a, tt, func() bool { return tt.HasText("Clip one") })
-
-	if err := tt.Click("全部频道"); err != nil {
-		t.Fatal(err)
-	}
-	waitYTPost(t, a, tt, func() bool { return !a.yt.subs.loading && tt.HasText("A clip") })
-	if tt.HasText("Full documentary") {
-		t.Fatal("Shorts picked lost on going back to every channel")
-	}
-	want := []string{"streams|", "videos|", "podcasts|", "shorts|", "shorts|shorts-2"} // the grid pages on by itself
-	if got := svc.askedFor(); !slices.Equal(got, want) {
-		t.Fatalf("asked %q, want %q", got, want)
-	}
 }

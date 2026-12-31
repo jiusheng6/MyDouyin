@@ -133,7 +133,7 @@ fun MediaArtworkView(
                 onSuccess = { loaded = true },
                 onError = {
                     loaded = false
-                    jpegFallbackCoverUrl(activeUrl)?.let { activeUrl = it }
+                    jpegFallbackCoverUrl(activeUrl, it.result.throwable)?.let { activeUrl = it }
                 },
                 modifier = Modifier.fillMaxSize().graphicsLayer { alpha = imageAlpha },
             )

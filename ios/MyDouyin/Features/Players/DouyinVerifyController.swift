@@ -40,7 +40,7 @@ enum DouyinVerifyProbe: Sendable {
     }
 
     /// HTTP 200, no `x-vc-bdturing-parameters`, and a JSON object with `status_code == 0`
-    /// carrying neither `verify_data` nor a `verify` nil/filter type.
+    /// carrying neither `verify_data`, `verify_event` nor a `verify` nil/filter type.
     static func passed(status: Int, verifyHeader: String, body: String) -> Bool {
         let trimmedHeader = verifyHeader.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedBody = body.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -49,12 +49,12 @@ enum DouyinVerifyProbe: Sendable {
               let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
             return false
         }
-        guard let code = (root["status_code"] as? NSNumber),
-              CFGetTypeID(code) != CFBooleanGetTypeID(),
-              code.intValue == 0 else {
+        // TikTok's lists say statusCode, some with status_code beside it (#1748).
+        let codes = [root["status_code"], root["statusCode"]].compactMap { $0 as? NSNumber }
+        guard !codes.isEmpty, codes.allSatisfy({ CFGetTypeID($0) != CFBooleanGetTypeID() && $0.intValue == 0 }) else {
             return false
         }
-        if isPresent(root["verify_data"]) {
+        if isPresent(root["verify_data"]) || isPresent(root["verify_event"]) {
             return false
         }
         let nilChecks: [(String, String)] = [
@@ -120,7 +120,7 @@ final class DouyinVerifyViewController: UIViewController, WKNavigationDelegate, 
     private let challenge: CoreVerifyChallenge
     private let store: AppStore
     private let onPassed: @MainActor () -> Void
-    private let site: WebLoginSiteSpec?
+    private let site: CoreWebLogin?
 
     private var webView: WKWebView!
     private let hintLabel = UILabel()
@@ -140,12 +140,28 @@ final class DouyinVerifyViewController: UIViewController, WKNavigationDelegate, 
         self.challenge = challenge
         self.store = store
         self.onPassed = onPassed
-        self.site = WebLoginSiteSpec.forMode(mode)
+        self.site = ModeRegistry.shared.webLogins(for: mode).first
         super.init(nibName: nil, bundle: nil)
     }
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    /// Shows `challenge` over `presenter`, or the login that one without a captcha needs, then runs `onPassed` (#1704).
+    static func present(
+        _ challenge: CoreVerifyChallenge, mode: ModeID, store: AppStore,
+        from presenter: UIViewController, onPassed: @escaping @MainActor () -> Void
+    ) {
+        let page: UIViewController
+        if challenge.unsigned, let site = ModeRegistry.shared.webLogins(for: mode).first {
+            page = WebLoginViewController(mode: mode, site: site, store: store, onReplaced: onPassed)
+        } else {
+            page = DouyinVerifyViewController(mode: mode, challenge: challenge, store: store, onPassed: onPassed)
+        }
+        let nav = UINavigationController(rootViewController: page)
+        nav.modalPresentationStyle = .fullScreen
+        presenter.present(nav, animated: true)
     }
 
     override func viewDidLoad() {

@@ -37,18 +37,18 @@ func (a *app) shownInFeed() []string {
 			a.feedSeen = map[string][]string{}
 		}
 	}
-	return a.feedSeen[a.accounts.Current]
+	return a.feedSeen[a.acctSession()]
 }
 
 // keepShownInFeed adds ids to what 推荐 showed the account in use, keeping
 // the last feedSeenKeep, and writes all accounts' down; accounts no longer
 // kept are dropped.
 func (a *app) keepShownInFeed(ids []string) {
-	cur := a.accounts.Current
+	cur := a.acctSession()
 	shown := append(a.shownInFeed(), ids...)
 	a.feedSeen[cur] = shown[max(0, len(shown)-feedSeenKeep):]
 	for s := range a.feedSeen {
-		if s != cur && !a.accounts.Saved(s) {
+		if s != cur && !a.accts().Saved(s) {
 			delete(a.feedSeen, s)
 		}
 	}

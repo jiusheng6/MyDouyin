@@ -39,6 +39,7 @@ import dev.margbug.mydouyin.tv.ui.phone.deleteEmoteBackward
 import dev.margbug.mydouyin.tv.ui.phone.douyinCommentTime
 import dev.margbug.mydouyin.tv.ui.phone.insertEmote
 import dev.margbug.mydouyin.tv.ui.phone.orderComments
+import dev.margbug.mydouyin.tv.ui.phone.orderReplyRows
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.serialization.encodeToString
 import okhttp3.mockwebserver.Dispatcher
@@ -280,6 +281,20 @@ class PhoneCommentsTest {
         assertEquals("11-05", douyinCommentTime("2026-11-05 03:46", now))
         assertEquals("2025-11-05", douyinCommentTime("2025-11-05 03:46", now))
         assertEquals("3小时前", douyinCommentTime("3小时前", now))
+    }
+
+    @Test fun orderReplyRowsNestsByReplyToReplyId() {
+        fun rep(id: String, parent: String = "") = CommentReply(id = id, author = id, text = id, replyToReplyId = parent)
+        val ordered = orderReplyRows(listOf(
+            rep("a"), rep("b", "a"), rep("c", "b"), rep("d", "a"), rep("e", "missing"), rep("f", "b"),
+        ))
+        assertEquals(listOf("a", "b", "c", "f", "d", "e"), ordered.map { it.reply.id })
+        assertEquals(listOf(0, 1, 2, 2, 1, 0), ordered.map { it.depth })
+        assertTrue(orderReplyRows(emptyList()).isEmpty())
+
+        val cyclic = orderReplyRows(listOf(rep("x", "y"), rep("y", "x"), rep("z", "z")))
+        assertEquals(3, cyclic.size)
+        assertEquals(0, cyclic.first { it.reply.id == "z" }.depth)
     }
 
     private fun waitFor(condition: () -> Boolean) {

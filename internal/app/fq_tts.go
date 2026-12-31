@@ -982,8 +982,9 @@ func (a *app) fqTTSHandleState(f *fqApp, st tts.State) {
 	if a.fq != f {
 		return
 	}
-	if rd := &f.reader; st.Active && (st.SourceID != rd.sourceID || st.BookID != rd.bookID || st.ItemID != rd.itemID) {
-		return // sent before the reader turned to another chapter, which stopped it
+	// Sent of the chapter the reader has turned from, the stop that turning it brought included (#1760).
+	if rd := &f.reader; (st.Active || st.ItemID != "") && (st.SourceID != rd.sourceID || st.BookID != rd.bookID || st.ItemID != rd.itemID) {
+		return
 	}
 	f.tts.state = st
 	if f.tts.cache != nil {

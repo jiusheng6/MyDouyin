@@ -85,7 +85,7 @@ func TestDouyinPostComment(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := dy.PublishCommentReq{VideoID: "v1", Text: "好看", ReplyID: "c1", ReplyToReplyID: "r2"}
-	if got.ID != "c-new" || got.Text != "好看" || len(api.published) != 1 || api.published[0].VideoID != want.VideoID ||
+	if got.ID != "c-new" || got.Text != "好看" || got.ReplyToReplyID != "r2" || len(api.published) != 1 || api.published[0].VideoID != want.VideoID ||
 		api.published[0].ReplyID != want.ReplyID || api.published[0].ReplyToReplyID != want.ReplyToReplyID {
 		t.Fatalf("got %+v, published %+v", got, api.published)
 	}

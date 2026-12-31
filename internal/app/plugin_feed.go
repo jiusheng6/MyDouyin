@@ -2760,7 +2760,46 @@ func (a *app) pluginFeedFollowButton(c *ui.Context, p *pluginApp, key string, ca
 	}
 }
 
-func (a *app) pluginFeedChapterContent(c *ui.Context, p *pluginApp, key string, ch *plugin.ChapterContent, contentW float32) {
+// pluginChapterImage is picture idx of the chapter's urls, ratio high for its
+// width (0 when unknown), which a click opens in the viewer.
+func (a *app) pluginChapterImage(c *ui.Context, p *pluginApp, key string, urls []string, idx int, ratio float64, contentW float32) {
+	s := p.uiScale()
+	imgURL := urls[idx]
+	imgW := min(max(float32(80), contentW), tlPx(580, s))
+	imgH := imgW * 0.56
+	var bmp *ui.Bitmap
+	if p.img != nil {
+		bmp = p.img.getSized(imgURL, 960)
+	}
+	if ratio > 0 {
+		imgH = min(tlPx(500, s), max(tlPx(100, s), imgW*float32(ratio)))
+	} else if bmp != nil { // no larger than it is: a formula is a few characters wide
+		w, h := bmp.Size()
+		imgW = min(imgW, tlPx(float32(w), s))
+		imgH = min(tlPx(500, s), imgW*float32(h)/float32(w))
+	}
+	imgBtn := ui.ButtonBase(c.Key(key)).Width(imgW).Height(imgH).
+		Radius(8).Clip().Background(pal.well).Cursor(ui.CursorPointer).FocusRing(false).Label(rawStr(feedImageButtonLabel(idx, len(urls))))
+	hovered := imgBtn.Hovered()
+	imgBtn.Border(1, onOff(hovered, pal.accent.Alpha(0.55), pal.hairline))
+	imgBtn.Children(func() {
+		if bmp != nil {
+			ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Contain).Transition(coverFadeFor(bmp)).PassThrough()
+		}
+		pictureFailed(c, p.img, imgURL, pal.muted)
+		if hovered {
+			ui.Box(c).Absolute().Right(8).Bottom(8).Size(26, 26).Radius(13).Center().
+				Background(ui.RGBA(0, 0, 0, 0.52)).PassThrough().Children(func() {
+				ui.Icon(c, iconZoomIn).Size(14, 14).TextColor(white)
+			})
+		}
+	})
+	if imgBtn.Clicked() && !retryPicture(p.img, imgURL) {
+		a.openPluginPicViewer(p, urls, idx)
+	}
+}
+
+func (a *app) pluginFeedParagraphs(c *ui.Context, p *pluginApp, key string, ch *plugin.ChapterContent, contentW float32) {
 	s := p.uiScale()
 	blockImgs := map[int]plugin.ChapterImage{}
 	for _, im := range ch.Images {
@@ -2786,46 +2825,11 @@ func (a *app) pluginFeedChapterContent(c *ui.Context, p *pluginApp, key string, 
 			break
 		}
 	}
-	maxImgW := max(float32(80), contentW)
 	// One selection over all paragraphs so dragging selects across paragraphs.
 	ui.Column(c.Key(key + ":body")).FillWidth().Gap(tlPx(10, s)).Selectable().Children(func() {
 		for i, para := range ch.Paragraphs {
 			if im, ok := blockImgs[i]; ok {
-				picIdx := imgOrderByPara[i]
-				imgURL := strings.TrimSpace(im.URL)
-				imgW := min(maxImgW, tlPx(580, s))
-				imgH := imgW * 0.56
-				var bmp *ui.Bitmap
-				if p.img != nil {
-					bmp = p.img.getSized(imgURL, 960)
-				}
-				if im.Ratio > 0 {
-					imgH = min(tlPx(500, s), max(tlPx(100, s), imgW*float32(im.Ratio)))
-				} else if bmp != nil { // no larger than it is: a formula is a few characters wide
-					w, h := bmp.Size()
-					imgW = min(imgW, tlPx(float32(w), s))
-					imgH = min(tlPx(500, s), imgW*float32(h)/float32(w))
-				}
-				lbl := feedImageButtonLabel(picIdx, len(imgURLs))
-				imgBtn := ui.ButtonBase(c.Key(fmt.Sprintf("%s:img:%d", key, i))).Width(imgW).Height(imgH).
-					Radius(8).Clip().Background(pal.well).Cursor(ui.CursorPointer).FocusRing(false).Label(rawStr(lbl))
-				hovered := imgBtn.Hovered()
-				imgBtn.Border(1, onOff(hovered, pal.accent.Alpha(0.55), pal.hairline))
-				imgBtn.Children(func() {
-					if bmp != nil {
-						ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Contain).Transition(coverFadeFor(bmp)).PassThrough()
-					}
-					pictureFailed(c, p.img, imgURL, pal.muted)
-					if hovered {
-						ui.Box(c).Absolute().Right(8).Bottom(8).Size(26, 26).Radius(13).Center().
-							Background(ui.RGBA(0, 0, 0, 0.52)).PassThrough().Children(func() {
-							ui.Icon(c, iconZoomIn).Size(14, 14).TextColor(white)
-						})
-					}
-				})
-				if imgBtn.Clicked() && !retryPicture(p.img, imgURL) {
-					a.openPluginPicViewer(p, imgURLs, picIdx)
-				}
+				a.pluginChapterImage(c, p, fmt.Sprintf("%s:img:%d", key, i), imgURLs, imgOrderByPara[i], im.Ratio, contentW)
 				continue
 			}
 			txt := strings.TrimSpace(strings.ReplaceAll(para, "\uFFFC", ""))
@@ -2839,6 +2843,14 @@ func (a *app) pluginFeedChapterContent(c *ui.Context, p *pluginApp, key string, 
 			a.pluginRichText(c, p, fmt.Sprintf("%s:p:%d", key, i), txt, tlFont(15, s), true).LineHeight(1.78).TextColor(pal.text)
 		}
 	})
+}
+
+func (a *app) pluginFeedChapterContent(c *ui.Context, p *pluginApp, key string, ch *plugin.ChapterContent, contentW float32) {
+	if ch.Format == "markdown" && ch.Markdown != "" {
+		a.pluginMarkdown(c, p, key, ch.Markdown, contentW)
+	} else {
+		a.pluginFeedParagraphs(c, p, key, ch, contentW)
+	}
 	if strings.TrimSpace(ch.Notice) != "" {
 		ui.Row(c.Key(key+":notice")).FillWidth().Padding(10, 12).Gap(10).Radius(8).AlignItems(ui.Center).
 			Background(pal.accent.Alpha(0.08)).Border(1, pal.accent.Alpha(0.22)).Children(func() {

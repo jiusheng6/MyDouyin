@@ -380,6 +380,40 @@ class AppUpdateRobolectricTest {
         )
     }
 
+    /** #1200: MIUI TV on Android 6 cancels an app's own install, confirmed or not; the system's installer screen may still do it. */
+    @Test
+    @Config(sdk = [23])
+    fun anInstallMiuiCancelsOpensTheSystemsInstallerOnceAndIsNotCalledIncompatible() {
+        val refused = "INSTALL_FAILED_USER_RESTRICTED: Failed INSTALL_CANCELED_BY_USER"
+        val launched = mutableListOf<Intent>()
+        var opens = true
+        val (ctx, apk) = installerBox { if (opens) launched += it else throw android.content.ActivityNotFoundException() }
+        val (events, job) = collectInstallEvents()
+        fun answer(sessionId: Int) = ApkInstallReceiver().onReceive(
+            ctx,
+            Intent(ApkInstall.ACTION_INSTALL_RESULT)
+                .putExtra(PackageInstaller.EXTRA_SESSION_ID, sessionId)
+                .putExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE_INCOMPATIBLE)
+                .putExtra(PackageInstaller.EXTRA_STATUS_MESSAGE, refused)
+                .putExtra(ApkInstall.EXTRA_APK_PATH, apk.absolutePath),
+        )
+        try {
+            ApkInstall.markSessionConfirmed(1210)
+            answer(1210)
+            assertEquals(listOf(Intent.ACTION_VIEW), launched.map { it.action })
+            assertEquals(listOf<ApkInstallEvent>(ApkInstallEvent.PendingUserAction), events.toList())
+
+            opens = false
+            answer(1211)
+            assertEquals(
+                ApkInstallEvent.Failed("系统拦截了应用内安装（常见于小米 MIUI），请在系统的安全设置或应用管理里允许本应用安装应用，或手动安装（STATUS=7 · $refused）"),
+                events.last(),
+            )
+        } finally {
+            job.cancel()
+        }
+    }
+
     /**
      * #1065: the download finished after the user left the app; Android 10+ (HyperOS on a Xiaomi
      * 22041216C) drops an activity start from an app off screen, so the confirmation never showed.

@@ -92,8 +92,6 @@ final class MainShellController: UIViewController {
     // Regular layout views
     private let regularContainerView = UIView()
     private let sidebarView = UIView()
-    private let sidebarBlurView = UIVisualEffectView(effect: UIBlurEffect(style: .systemChromeMaterial))
-    private let sidebarTintOverlay = UIView()
     private let sidebarHairline = UIView()
     private let sidebarScrollView = UIScrollView()
     private let sidebarStack = UIStackView()
@@ -248,7 +246,7 @@ final class MainShellController: UIViewController {
             activeNavigationController.popToRootViewController(animated: true)
             if tab == .discover {
                 if wasAtRoot && triggerReselectAction {
-                    handleReselectDiscoverAtRoot()
+                    discoverBrowseController?.refreshActiveFeedAndScrollToTop()
                 } else {
                     discoverBrowseController?.syncWithStoreIfNeeded()
                 }
@@ -450,9 +448,7 @@ final class MainShellController: UIViewController {
         }
 
         sidebarView.overrideUserInterfaceStyle = immersive ? .dark : .unspecified
-        sidebarTintOverlay.backgroundColor = immersive
-            ? UIColor(white: 0.05, alpha: 0.86)
-            : Theme.surface.withAlphaComponent(0.84)
+        sidebarView.backgroundColor = immersive ? UIColor(white: 0.06, alpha: 1) : Theme.surface
         view.backgroundColor = immersive ? .black : Theme.canvas
         regularContainerView.backgroundColor = immersive ? .black : Theme.canvas
         regularContentHost.backgroundColor = immersive ? .black : Theme.canvas
@@ -581,17 +577,10 @@ final class MainShellController: UIViewController {
         regularContainerView.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(regularContainerView)
 
-        sidebarView.backgroundColor = .clear
+        sidebarView.backgroundColor = Theme.surface
         sidebarView.translatesAutoresizingMaskIntoConstraints = false
         regularContainerView.addSubview(sidebarView)
         regularContainerView.addGestureRecognizer(sidebarEdgePan)
-
-        sidebarBlurView.translatesAutoresizingMaskIntoConstraints = false
-        sidebarView.addSubview(sidebarBlurView)
-
-        sidebarTintOverlay.backgroundColor = Theme.surface.withAlphaComponent(0.84)
-        sidebarTintOverlay.translatesAutoresizingMaskIntoConstraints = false
-        sidebarView.addSubview(sidebarTintOverlay)
 
         sidebarHairline.backgroundColor = Theme.hairline
         sidebarHairline.translatesAutoresizingMaskIntoConstraints = false
@@ -731,16 +720,6 @@ final class MainShellController: UIViewController {
             sidebarLeadingConstraint,
             sidebarView.bottomAnchor.constraint(equalTo: regularContainerView.bottomAnchor),
             sidebarView.widthAnchor.constraint(equalToConstant: Self.sidebarWidth),
-
-            sidebarBlurView.topAnchor.constraint(equalTo: sidebarView.topAnchor),
-            sidebarBlurView.leadingAnchor.constraint(equalTo: sidebarView.leadingAnchor),
-            sidebarBlurView.trailingAnchor.constraint(equalTo: sidebarView.trailingAnchor),
-            sidebarBlurView.bottomAnchor.constraint(equalTo: sidebarView.bottomAnchor),
-
-            sidebarTintOverlay.topAnchor.constraint(equalTo: sidebarView.topAnchor),
-            sidebarTintOverlay.leadingAnchor.constraint(equalTo: sidebarView.leadingAnchor),
-            sidebarTintOverlay.trailingAnchor.constraint(equalTo: sidebarView.trailingAnchor),
-            sidebarTintOverlay.bottomAnchor.constraint(equalTo: sidebarView.bottomAnchor),
 
             sidebarHairline.topAnchor.constraint(equalTo: sidebarView.topAnchor),
             sidebarHairline.trailingAnchor.constraint(equalTo: sidebarView.trailingAnchor),
@@ -948,6 +927,9 @@ final class MainShellController: UIViewController {
         unifiedBottomDock.translatesAutoresizingMaskIntoConstraints = false
         unifiedBottomDock.onSelectTab = { [weak self] tab in
             self?.selectTab(tab)
+        }
+        unifiedBottomDock.onHoldDiscover = { [weak self] in
+            self?.presentModeDeckFromHold()
         }
         unifiedBottomDock.onTapAudio = { [weak self] in
             guard let self else { return }
@@ -1230,29 +1212,21 @@ final class MainShellController: UIViewController {
         setSidebarCollapsed(false, animated: true)
     }
 
-    /// One-handed source switcher on compact iPhone: re-tapping the leftmost "发现" tab at root
-    /// opens the Mode Deck sheet without reaching the top-left corner (#1269). Regular iPad layout
-    /// already shows the mode groups in the sidebar and keeps scroll-to-top/refresh.
-    private func handleReselectDiscoverAtRoot() {
-        if isRegularLayout == false {
-            guard presentedViewController == nil else { return }
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            router.presentModeDeck(from: self)
-            return
-        }
-        discoverBrowseController?.scrollToTopOrRefreshActiveFeed()
-    }
-
-    /// One-handed platform switcher: long-press on the leftmost "发现" tab opens the Mode Deck sheet.
+    /// One-handed platform switcher: long-press on the leftmost "发现" tab opens the Mode Deck sheet. A tap
+    /// there while Discover shows reloads it from the top (#1755).
     @objc private func handleTabBarLongPress(_ gesture: UILongPressGestureRecognizer) {
         guard gesture.state == .began else { return }
-        guard presentedViewController == nil else { return }
         let tabBar = compactTabBarController.tabBar
         guard !tabBar.isHidden, tabBar.alpha > 0.1 else { return }
         let width = max(tabBar.bounds.width, 1)
         let location = gesture.location(in: tabBar)
         let tabCount = CGFloat(AppTab.allCases.count)
         guard location.x >= 0, location.x <= width / tabCount else { return }
+        presentModeDeckFromHold()
+    }
+
+    private func presentModeDeckFromHold() {
+        guard presentedViewController == nil else { return }
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         router.presentModeDeck(from: self)
     }
@@ -1294,7 +1268,7 @@ extension MainShellController: UITabBarControllerDelegate, UINavigationControlle
             unifiedBottomDock.updateSelection(tab: tab, accent: Theme.accent(for: store.activeMode))
             applyImmersiveChromeStyle()
             if reselectedDiscoverAtRoot {
-                handleReselectDiscoverAtRoot()
+                discoverBrowseController?.refreshActiveFeedAndScrollToTop()
             }
         }
     }

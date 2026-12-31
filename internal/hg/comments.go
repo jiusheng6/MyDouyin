@@ -306,7 +306,7 @@ func (c *Client) postCommentAPI(ctx context.Context, relPath string, payload map
 	req.Header.Set("Sdk-Version", "2")
 	req.Header.Set("Comment-Source", strconv.Itoa(source))
 	req.Header.Set("Server-Channel", strconv.Itoa(channel))
-	for k, v := range fqCommentSignHeaders(encodedQuery, nowMs, nonce[:]) {
+	for k, v := range fqCommentSignHeaders(encodedQuery, bodyBytes, nowMs, nonce[:]) {
 		req.Header.Set(k, v)
 	}
 
@@ -796,25 +796,41 @@ func parseReplyListResponse(raw []byte, seriesID, groupID, cursor string) (Comme
 
 // --- Pure-Go fqnovel read-only comment signer (X-Gorgon / X-Khronos / X-Argus / X-Ladon + SM3) ---
 
-func fqCommentSignHeaders(query string, nowMs int64, nonce []byte) map[string]string {
+// fqCommentSignHeaders signs a comment POST bound to its JSON body. Outer query,
+// Argus/Ladon inner aid and version_name, X-SS-STUB, Gorgon body slot and Argus
+// field 13 must all describe the same request: live 2026-12-29 checks showed that
+// setting X-SS-STUB without Gorgon/Argus body hashes (or swapping the metasec SDK
+// string to v04.10.03 with this v04.07.01 cipher) is rejected with code 110001.
+func fqCommentSignHeaders(query string, body []byte, nowMs int64, nonce []byte) map[string]string {
 	ts := nowMs / 1000
+	bodyMD5 := md5.Sum(body)
+	aid, versionName := "8662", "7.3.5.32"
+	if values, err := url.ParseQuery(query); err == nil {
+		if v := values.Get("aid"); v != "" {
+			aid = v
+		}
+		if v := values.Get("version_name"); v != "" {
+			versionName = v
+		}
+	}
 	return map[string]string{
-		"X-Gorgon":        fqSignGorgon(query, ts, nonce),
+		"X-Gorgon":        fqSignGorgon(query, bodyMD5, ts, nonce),
 		"X-Khronos":       strconv.FormatInt(ts, 10),
 		"X-SS-Req-Ticket": strconv.FormatInt(nowMs, 10),
-		"X-SS-STUB":       "",
-		"X-Argus":         fqSignArgus(query, ts, nonce),
-		"X-Ladon":         fqSignLadon(ts, nonce[2:6]),
+		"X-SS-STUB":       strings.ToUpper(hex.EncodeToString(bodyMD5[:])),
+		"X-Argus":         fqSignArgus(query, bodyMD5, ts, nonce, aid, versionName),
+		"X-Ladon":         fqSignLadon(ts, nonce[2:6], aid),
 	}
 }
 
-func fqSignGorgon(query string, ts int64, nonce []byte) string {
+func fqSignGorgon(query string, bodyMD5 [16]byte, ts int64, nonce []byte) string {
 	first := byte(((int(nonce[0])%7 + 1) << 5) & 0xff)
 	second := byte(0xe0 | (nonce[1] & 0x0f))
 
 	var input [20]byte
 	qmd5 := md5.Sum([]byte(query))
 	copy(input[0:4], qmd5[0:4])
+	copy(input[4:8], bodyMD5[0:4])
 	copy(input[12:16], fqGorgonConst)
 	binary.BigEndian.PutUint32(input[16:20], uint32(ts))
 
@@ -851,7 +867,7 @@ func fqSignGorgon(query string, ts int64, nonce []byte) string {
 	return hex.EncodeToString(out[:])
 }
 
-func fqSignLadon(ts int64, salt []byte) string {
+func fqSignLadon(ts int64, salt []byte, aid string) string {
 	buf := make([]byte, 0, len(salt)+4)
 	buf = append(buf, salt...)
 	buf = append(buf, "8662"...)
@@ -878,7 +894,7 @@ func fqSignLadon(ts int64, salt []byte) string {
 		qHead++
 	}
 
-	plain := pkcs7Pad([]byte(fmt.Sprintf("%d-1611921764-3019", ts)), 16)
+	plain := pkcs7Pad([]byte(fmt.Sprintf("%d-1611921764-%s", ts, aid)), 16)
 	out := make([]byte, 0, len(salt)+len(plain))
 	out = append(out, salt...)
 	for at := 0; at < len(plain); at += 16 {
@@ -896,7 +912,7 @@ func fqSignLadon(ts int64, salt []byte) string {
 	return base64.StdEncoding.EncodeToString(out)
 }
 
-func fqSignArgus(query string, ts int64, nonce []byte) string {
+func fqSignArgus(query string, bodyMD5 [16]byte, ts int64, nonce []byte, aid, versionName string) string {
 	randomVal := uint64(binary.LittleEndian.Uint32(nonce[6:10]))
 	var nested protoBuf
 	nested.varint(1, uint64(2+(int(nonce[10])%49)*2))
@@ -904,22 +920,21 @@ func fqSignArgus(query string, ts int64, nonce []byte) string {
 	nested.varint(3, 1388734)
 	nested.varint(4, 1388734)
 
-	zero16 := make([]byte, 16)
-	sm3Zero := sm3Sum(zero16)
+	sm3Body := sm3Sum(bodyMD5[:])
 	sm3Query := sm3Sum([]byte(query))
 
 	var msg protoBuf
 	msg.varint(1, 0x40401252)
 	msg.varint(2, 2)
 	msg.varint(3, randomVal)
-	msg.bytes(4, []byte("3019"))
+	msg.bytes(4, []byte(aid))
 	msg.bytes(6, []byte("1611921764"))
-	msg.bytes(7, []byte("6.8.1.32"))
+	msg.bytes(7, []byte(versionName))
 	msg.bytes(8, []byte("v04.07.01-ml-android"))
 	msg.varint(9, 135135744)
 	msg.bytes(10, make([]byte, 8))
 	msg.varint(12, uint64(ts)*2)
-	msg.bytes(13, sm3Zero[:6])
+	msg.bytes(13, sm3Body[:6])
 	msg.bytes(14, sm3Query[:6])
 	msg.bytes(15, nested.buf)
 	msg.bytes(20, []byte("none"))

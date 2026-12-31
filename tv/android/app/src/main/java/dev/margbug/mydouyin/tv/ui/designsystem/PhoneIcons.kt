@@ -730,6 +730,17 @@ object PhoneIcons {
         }
     }
 
+    /** 实况, as the desktop's iconLivePhoto. */
+    val LivePhoto: ImageVector by lazy {
+        strokeIcon("LivePhoto") {
+            for (r in floatArrayOf(1.6f, 5.5f, 9.25f)) {
+                moveTo(12f + r, 12f)
+                arcTo(r, r, 0f, false, true, 12f - r, 12f)
+                arcTo(r, r, 0f, false, true, 12f + r, 12f)
+            }
+        }
+    }
+
     val Download: ImageVector by lazy {
         strokeIcon("Download") {
             moveTo(21f, 15f)

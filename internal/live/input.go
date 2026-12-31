@@ -49,7 +49,7 @@ var (
 	embeddedRe   = regexp.MustCompile(`(?i)(?:[a-z0-9-]+\.)?(?:huya\.com|douyu\.com|douyucdn\.cn|live\.bilibili\.com|bilibili\.com|b23\.tv|live\.douyin\.com|v\.douyin\.com|douyin\.com|iesdouyin\.com|webcast\.amemv\.com|kick\.com|sooplive\.co\.kr|sooplive\.com|afreecatv\.com)[^\s"'<>，。；！]*`)
 	shareTitleRe = regexp.MustCompile(`【([^【】]{1,28})】`)
 	shareCleanRe = regexp.MustCompile(`(?i)的(?:斗鱼|虎牙|抖音|B站|PandaLive)?直播间?$`)
-	prefixCmdRe  = regexp.MustCompile(`(?i)^(huya|hy|虎牙|douyu|dy|斗鱼|bilibili|bl|b站|bili|douyin|dyin|抖音|twitch|ttv|tw|pandalive|kick|soop|afreeca|숲)(?:直播间?|房间号?|房号)?(?:[\s:：/#]+([a-zA-Z0-9_.-]+)|([0-9][a-zA-Z0-9_.-]*))$`)
+	prefixCmdRe  = regexp.MustCompile(`(?i)^(huya|hy|虎牙|douyu|dy|斗鱼|bilibili|bl|b站|bili|douyin|dyin|抖音|twitch|ttv|tw|pandatv|pandalive|kick|soop|afreeca|숲)(?:直播间?|房间号?|房号)?(?:[\s:：/#]+([a-zA-Z0-9_.-]+)|([0-9][a-zA-Z0-9_.-]*))$`)
 	bareRoomIDRe = regexp.MustCompile(`^[0-9]{1,20}$`)
 
 	pandaLiveIDRe       = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
@@ -309,7 +309,7 @@ func mapPrefixPlatform(rawPrefix string) Platform {
 		return PlatformDouyin
 	case "twitch", "ttv", "tw":
 		return PlatformTwitch
-	case "pandalive":
+	case "pandatv", "pandalive": // one website under two names
 		return PlatformPandaLive
 	case "kick":
 		return PlatformKick
@@ -1134,7 +1134,7 @@ func IsDirectLinkOrCommand(raw string) bool {
 	low := strings.ToLower(trimmed)
 	for _, pfx := range []string{
 		"hy:", "huya:", "dy:", "douyu:", "bili:", "bilibili:", "douyin:", "twitch:", "ttv:", "tw:", "kick:", "soop:", "afreeca:",
-		"pandalive:", "pandalive：",
+		"pandatv:", "pandalive:", "pandalive：",
 		"虎牙:", "虎牙：", "斗鱼:", "斗鱼：", "b站:", "b站：", "抖音:", "抖音：", "숲:", "숲：",
 	} {
 		if strings.HasPrefix(low, pfx) {

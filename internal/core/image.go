@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -18,6 +19,7 @@ import (
 	"douyin/internal/fq"
 	"douyin/internal/netproxy"
 	"douyin/internal/plugin"
+	"douyin/internal/tvbox"
 	"github.com/gen2brain/h265/heic"
 	"golang.org/x/image/draw"
 )
@@ -249,6 +251,9 @@ func (c *Core) image(w http.ResponseWriter, r *http.Request) {
 		writeError(w, errBadRequest("封面凭据无效"))
 		return
 	}
+	if m == ModeTVBox && strings.HasPrefix(raw, "//") {
+		raw = "https:" + raw
+	}
 	u, err := url.Parse(raw)
 	if m == ModeFanqie && fq.IsLocalCover(raw) {
 		a, err := c.mode(m)
@@ -294,6 +299,9 @@ func (c *Core) image(w http.ResponseWriter, r *http.Request) {
 		if a, err := c.mode(m); err == nil {
 			data, ct, ok, err := a.Image(ctx, raw)
 			if err != nil {
+				if status := tvbox.HTTPStatus(err); status != 0 {
+					w.Header().Set("X-Upstream-Status", strconv.Itoa(status))
+				}
 				writeError(w, asError(err))
 				return
 			}
@@ -359,6 +367,7 @@ func (c *Core) image(w http.ResponseWriter, r *http.Request) {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
+		w.Header().Set("X-Upstream-Status", strconv.Itoa(resp.StatusCode))
 		writeError(w, &Error{Status: http.StatusBadGateway, Code: "upstream", Message: "图片加载失败：" + resp.Status, Action: ActionRetry})
 		return
 	}
@@ -382,6 +391,12 @@ func servePoster(w http.ResponseWriter, r *http.Request, transform *plugin.Poste
 			return
 		}
 		data, ct = plain, hgImageType(plain)
+	}
+	// A CDN can serve a block page with 200 and even an image Content-Type.
+	// Reject it before clients cache the body under the poster URL.
+	if len(data) == 0 || strings.HasPrefix(http.DetectContentType(data), "text/html") {
+		writeError(w, ErrUpstream(errors.New("invalid image response")))
+		return
 	}
 	data, ct = maybeTranscodeHEIC(r, ct, data)
 	writeImage(w, ct, data)

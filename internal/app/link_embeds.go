@@ -302,10 +302,15 @@ func embedOfDetail(m plugin.Manifest, item, raw string, d plugin.WorkDetail) (*p
 		AuthorAvatar:       card.AvatarURL,
 		AuthorVerified:     card.AuthorVerified,
 		AuthorAvatarSquare: card.AuthorAvatarSquare,
-		TimeText:           strings.TrimPrefix(card.TimeText+" · "+label, " · "),
+		AuthorID:           card.AuthorID,
+		AuthorToken:        card.AuthorToken,
+		TimeText:           card.TimeText,
 		Text:               text,
 		Playable:           card.Playable,
 		PosterAspect:       card.PosterAspect,
+		Media:              card.Media,
+		Translation:        card.Translation,
+		Translatable:       card.Translatable,
 	}
 	if s := d.Social; s != nil {
 		post.AuthorName = s.AuthorName
@@ -317,7 +322,7 @@ func embedOfDetail(m plugin.Manifest, item, raw string, d plugin.WorkDetail) (*p
 	if strings.HasPrefix(card.Area, "r/") {
 		post.AuthorName = card.Area
 	}
-	if m.ID != "twitter" && timelineHasDistinctTitle(title, text) {
+	if m.EffectiveTimeline().ShowsDistinctTitle() && timelineHasDistinctTitle(title, text) {
 		post.Text = title + "\n" + text
 	} else if text == "" {
 		post.Text = title
@@ -339,16 +344,26 @@ func embedOfDetail(m plugin.Manifest, item, raw string, d plugin.WorkDetail) (*p
 }
 
 // timelineEmbedLinks are the links in text that may show more, at most n, but
-// for those to the post self they stand in.
-func (a *app) timelineEmbedLinks(text, self string, n int) []string {
+// for those to the posts shown already: the one they stand in, one it quotes.
+// Only sites that opt into EmbedLinks preview web pages too; microblogs have
+// their own cards for those.
+func (a *app) timelineEmbedLinks(p *pluginApp, text string, n int, shown ...string) []string {
 	var out []string
+	pages := p.timelineSpec().EmbedLinks
 	for _, m := range webURLSpans(text) {
 		link := text[m[0]:m[1]]
 		if slices.Contains(out, link) {
 			continue
 		}
-		if _, item := a.linkEmbedPlugin(link); item != "" && strings.HasSuffix(self, item) {
+		_, item := a.linkEmbedPlugin(link)
+		if item == "" && !pages {
 			continue
+		}
+		if item != "" {
+			if slices.ContainsFunc(shown, func(id string) bool { return strings.HasSuffix(id, item) }) {
+				continue
+			}
+			shown = append(shown, item)
 		}
 		if out = append(out, link); len(out) == n {
 			break
@@ -363,8 +378,35 @@ func (a *app) timelineTextIsEmbed(text string, links []string) bool {
 	return len(links) == 1 && strings.TrimSpace(text) == links[0] && a.linkEmbed(links[0]).ready()
 }
 
-// pluginTimelineEmbeds shows what links lead to. A post that has pictures of
-// its own shows no others': most often they are the same ones.
+// tweetEmbedLinks are the links in a microblog post to other posts, nil on a
+// forum whose EmbedLinks already handles all links.
+func (a *app) tweetEmbedLinks(p *pluginApp, card plugin.CatalogCard, text string, n int) []string {
+	if p.timelineSpec().EmbedLinks {
+		return nil
+	}
+	quoted := ""
+	if card.Quoted != nil {
+		quoted = card.Quoted.ID
+	}
+	return a.timelineEmbedLinks(p, text, n, card.ID, quoted)
+}
+
+// tweetTextAboveEmbeds is a microblog post's text without the links it ends in
+// whose posts show under it, as X leaves out the link to a post it quotes.
+func (a *app) tweetTextAboveEmbeds(p *pluginApp, text string, links []string) string {
+	if p.timelineSpec().EmbedLinks {
+		return text
+	}
+	for _, link := range slices.Backward(links) {
+		if above, ok := strings.CutSuffix(strings.TrimSpace(text), link); ok && a.linkEmbed(link).ready() {
+			text = strings.TrimSpace(above)
+		}
+	}
+	return text
+}
+
+// pluginTimelineEmbeds shows what links lead to. A Reddit post that has
+// pictures of its own shows no others': most often they are the same ones.
 func (a *app) pluginTimelineEmbeds(c *ui.Context, p *pluginApp, key string, links []string, hasMedia bool, mediaW float32, compact bool) {
 	for i, link := range links {
 		e := a.linkEmbed(link)
@@ -372,9 +414,17 @@ func (a *app) pluginTimelineEmbeds(c *ui.Context, p *pluginApp, key string, link
 		switch {
 		case e.post != nil:
 			post := *e.post
-			if hasMedia {
+			if hasMedia && p.timelineSpec().EmbedLinks {
 				post.PosterURL = ""
 			}
+			if id, _ := a.linkEmbedPlugin(link); id == p.manifest.ID {
+				a.pluginTimelineQuotedCard(c, p, k, &post, "", mediaW, compact)
+				continue
+			} else if m, ok := a.pluginReg.Manifest(id); ok {
+				post.TimeText = strings.TrimPrefix(post.TimeText+" · "+pluginDisplayLabel(m), " · ")
+			}
+			// Another site's writer and words mean nothing to this one's plugin.
+			post.AuthorID, post.AuthorToken, post.Translation, post.Translatable = "", "", nil, false
 			a.pluginTimelineQuotedCard(c, p, k, &post, link, mediaW, compact)
 		case e.page != nil:
 			a.pluginTimelineLinkCard(c, p, k, e.page, mediaW, compact || e.page.Title != "")

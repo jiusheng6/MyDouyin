@@ -4,6 +4,7 @@ import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import dev.margbug.mydouyin.tv.core.Aspect
 import dev.margbug.mydouyin.tv.core.CoreJson
 import dev.margbug.mydouyin.tv.core.Episode
@@ -13,9 +14,9 @@ import dev.margbug.mydouyin.tv.core.Mode
 import dev.margbug.mydouyin.tv.core.PlayRequest
 import dev.margbug.mydouyin.tv.core.PlaySession
 import dev.margbug.mydouyin.tv.remote.KeyInput
-import dev.margbug.mydouyin.tv.remote.KeyPhase
 import dev.margbug.mydouyin.tv.remote.RemoteKey
 import dev.margbug.mydouyin.tv.remote.RemoteState
+import dev.margbug.mydouyin.tv.remote.TvUpDownKeyBehavior
 import dev.margbug.mydouyin.tv.remote.ShortPhase
 import kotlinx.serialization.encodeToString
 import org.junit.After
@@ -86,7 +87,7 @@ class HongguoBinge935Test {
     private fun playing(vm: AppViewModel) = vm.playback.session?.let { it.id to it.currentEpisodeIndex }
 
     @Config(sdk = [35], qualifiers = "w960dp-h540dp-land-television-xhdpi")
-    @Test fun tvBingeStepsDramasAndRightOpensTheEpisodes() {
+    @Test fun tvBingeStepsDramasAndThePanelOpensTheEpisodes() {
         val vm = open(isTv = true)
         assertEquals("recommend", vm.channelId)
         compose.onNodeWithText("刷剧").assertExists()
@@ -101,9 +102,16 @@ class HongguoBinge935Test {
         core.await { playing(vm) == ("h0" to 0) }
 
         compose.runMain {
-            vm.onKey(KeyInput(RemoteKey.RIGHT))
-            vm.onKey(KeyInput(RemoteKey.RIGHT, KeyPhase.UP))
+            // 上下键行为 holds in a feed too (#1836): ↓ opens the panel, whose 下一个 steps dramas.
+            vm.chooseTvUpDownKeyBehavior(TvUpDownKeyBehavior.TOGGLE_CONTROL_BAR)
+            vm.onKey(KeyInput(RemoteKey.DOWN))
         }
+        core.await { (vm.remote as? RemoteState.ShortFeed)?.phase == ShortPhase.ACTION_DOCK }
+        assertEquals("h0" to 0, playing(vm))
+        compose.onNodeWithText("下一个").performClick()
+        core.await { playing(vm) == ("h1" to 0) }
+        compose.runMain { vm.onKey(KeyInput(RemoteKey.MENU)) }
+        compose.onNodeWithText("选集").performClick()
         core.await { (vm.remote as? RemoteState.ShortFeed)?.phase == ShortPhase.SIDE_DRAWER }
         assertEquals(ShortDrawerTab.EPISODES, vm.shortDrawerTab)
     }

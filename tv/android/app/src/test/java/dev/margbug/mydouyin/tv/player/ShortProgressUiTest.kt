@@ -752,7 +752,7 @@ class ShortProgressUiTest {
         composeRule.onNodeWithContentDescription("播放进度").assertExists()
 
         // Clean screen from the share / more sheet hides it; 退出清屏 brings it back.
-        composeRule.onNodeWithContentDescription("分享和更多").performClick()
+        composeRule.onNodeWithContentDescription("播放设置").performClick()
         composeRule.onNodeWithText("清屏").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithContentDescription("播放进度").assertDoesNotExist()
@@ -803,11 +803,27 @@ class ShortProgressUiTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithText("01:00 / 05:00").assertExists()
 
-        // FEED_PLAYING RIGHT tap still opens SIDE_DRAWER cleanly; BACK returns to FEED_PLAYING.
-        composeRule.runOnIdle {
-            vm.onKey(KeyInput(RemoteKey.RIGHT, KeyPhase.DOWN))
-            vm.onKey(KeyInput(RemoteKey.RIGHT, KeyPhase.UP))
+        // ← and → seek by the step 设置 names, without opening anything (#1796).
+        fun tap(key: RemoteKey) {
+            composeRule.runOnIdle {
+                vm.onKey(KeyInput(key, KeyPhase.DOWN))
+                vm.onKey(KeyInput(key, KeyPhase.UP))
+            }
+            composeRule.waitForIdle()
         }
+        tap(RemoteKey.RIGHT)
+        assertEquals(70_000L, fakePlayer.seeks.last())
+        composeRule.runOnIdle { vm.chooseTvSeekStep(30) }
+        tap(RemoteKey.LEFT)
+        assertEquals(40_000L, fakePlayer.seeks.last())
+        assertEquals(30, createReadyVm().tvSeekStepSec)
+        composeRule.runOnIdle { vm.chooseTvSeekStep(10) }
+        assertEquals(ShortPhase.FEED_PLAYING, (vm.remote as? RemoteState.ShortFeed)?.phase)
+
+        // The comments → used to open are the panel's first button, focused as it opens.
+        tap(RemoteKey.MENU)
+        assertEquals(ShortPhase.ACTION_DOCK, (vm.remote as? RemoteState.ShortFeed)?.phase)
+        composeRule.onNode(hasText("评论") and hasClickAction()).assertIsFocused().performClick()
         composeRule.waitForIdle()
         assertEquals(ShortPhase.SIDE_DRAWER, (vm.remote as? RemoteState.ShortFeed)?.phase)
 
@@ -815,34 +831,7 @@ class ShortProgressUiTest {
         composeRule.waitForIdle()
         assertEquals(ShortPhase.FEED_PLAYING, (vm.remote as? RemoteState.ShortFeed)?.phase)
 
-        // LEFT opens ActionDock with focusable seek controls; seeking keeps dock open for repeated jumps.
-        composeRule.runOnIdle { vm.onKey(KeyInput(RemoteKey.LEFT, KeyPhase.DOWN)) }
-        composeRule.waitForIdle()
-        assertEquals(ShortPhase.ACTION_DOCK, (vm.remote as? RemoteState.ShortFeed)?.phase)
-        composeRule.onNodeWithText("进度 01:00 / 05:00").assertExists()
-        composeRule.onNode(hasText("快进 10s") and hasClickAction()).performClick()
-        composeRule.waitForIdle()
-
-        assertEquals(ShortPhase.ACTION_DOCK, (vm.remote as? RemoteState.ShortFeed)?.phase)
-        assertEquals(70_000L, fakePlayer.seeks.last())
-        composeRule.onNodeWithText("01:10 / 05:00").assertExists()
-        composeRule.onNodeWithText("进度 01:10 / 05:00").assertExists()
-
-        composeRule.onNode(hasText("快退 10s") and hasClickAction()).performClick()
-        composeRule.waitForIdle()
-
-        assertEquals(60_000L, fakePlayer.seeks.last())
-        composeRule.onNodeWithText("01:00 / 05:00").assertExists()
-
-        // RIGHT release still closes ActionDock back to FEED_PLAYING.
-        composeRule.runOnIdle {
-            vm.onKey(KeyInput(RemoteKey.RIGHT, KeyPhase.DOWN))
-            vm.onKey(KeyInput(RemoteKey.RIGHT, KeyPhase.UP))
-        }
-        composeRule.waitForIdle()
-        assertEquals(ShortPhase.FEED_PLAYING, (vm.remote as? RemoteState.ShortFeed)?.phase)
-
-        // 2. Hongguo short drama on TV shows progress and supports dock seeking.
+        // 2. Hongguo short drama on TV shows progress beside its episode buttons.
         composeRule.runOnIdle {
             fakePlayer.positionMs = 150_000L
             fakePlayer.durationMs = 600_000L
@@ -852,13 +841,17 @@ class ShortProgressUiTest {
         composeRule.waitForIdle()
 
         composeRule.onNodeWithText("02:30 / 10:00").assertExists()
-        composeRule.onNode(hasText("快进 10s") and hasClickAction()).performClick()
-        composeRule.waitForIdle()
-        assertEquals(160_000L, fakePlayer.seeks.last())
-        composeRule.onNodeWithText("02:40 / 10:00").assertExists()
+        for (text in listOf("选集", "上一集", "下一集")) composeRule.onNode(hasText(text) and hasClickAction()).assertExists()
+        // Its speed is a press away, the panel staying open for the next one (#1852).
+        for (text in listOf("倍速 1.0×", "倍速 1.25×")) composeRule.onNode(hasText(text) and hasClickAction()).performClick()
+        composeRule.onNode(hasText("倍速 1.5×") and hasClickAction()).assertExists()
+        assertEquals(1.5f, vm.playback.speed)
+        assertEquals(ShortPhase.ACTION_DOCK, (vm.remote as? RemoteState.ShortFeed)?.phase)
 
-        // 3. Live session hides stage progress bar and dock seek controls.
+        // 3. Live session hides the progress bar and does not seek.
+        val seeks = fakePlayer.seeks.size
         composeRule.runOnIdle {
+            vm.onKey(KeyInput(RemoteKey.BACK, KeyPhase.DOWN))
             fakePlayer.positionMs = 0L
             fakePlayer.durationMs = 300_000L
             vm.playback.applyOpenedState(live, PlayRequest(Mode.DOUYIN, live.id), startAtSec = 0)
@@ -866,8 +859,8 @@ class ShortProgressUiTest {
         composeRule.waitForIdle()
 
         composeRule.onNodeWithContentDescription("播放进度").assertDoesNotExist()
-        composeRule.onNode(hasText("快进 10s") and hasClickAction()).assertDoesNotExist()
-        composeRule.onNode(hasText("快退 10s") and hasClickAction()).assertDoesNotExist()
+        tap(RemoteKey.LEFT)
+        assertEquals(seeks, fakePlayer.seeks.size)
     }
 
     /** #1673: 设置 › 外观 › 隐藏短视频作者与标题 leaves the info panel its key hints. */
@@ -948,7 +941,7 @@ class ShortProgressUiTest {
 
     /** #886: the right-edge info panel and its scrim hid the drama's captions on every pause and episode change. */
     @Test
-    fun tvHongguoShowsTheInfoPanelOnlyForLeftOrMenu() {
+    fun tvHongguoShowsTheInfoLineOnlyForMenu() {
         val vm = createReadyVm()
         val fakePlayer = FakePlayerState(positionMs = 150_000L, durationMs = 600_000L)
         val hg = hongguoSession(id = "hg-886", durationSec = 600, resumeSec = 150)
@@ -963,7 +956,7 @@ class ShortProgressUiTest {
         }
         fun assertPanel(shown: Boolean) {
             composeRule.waitForIdle()
-            for (text in listOf("上下集", "2 倍速")) {
+            for (text in listOf("第 ", "收起")) {
                 val node = composeRule.onNodeWithText(text, substring = true)
                 if (shown) node.assertExists() else node.assertDoesNotExist()
             }
@@ -986,16 +979,8 @@ class ShortProgressUiTest {
         assertPanel(shown = false)
 
         key(RemoteKey.LEFT)
-        assertEquals(ShortPhase.ACTION_DOCK, (vm.remote as? RemoteState.ShortFeed)?.phase)
-        assertPanel(shown = true)
-        key(RemoteKey.BACK)
         assertPanel(shown = false)
         key(RemoteKey.MENU)
         assertPanel(shown = true)
-
-        // → still opens the episode drawer.
-        key(RemoteKey.MENU)
-        key(RemoteKey.RIGHT)
-        assertEquals(ShortPhase.SIDE_DRAWER, (vm.remote as? RemoteState.ShortFeed)?.phase)
     }
 }

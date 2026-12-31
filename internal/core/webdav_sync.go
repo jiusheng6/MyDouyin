@@ -15,6 +15,7 @@ import (
 
 	"douyin/internal/comic"
 	"douyin/internal/davsync"
+	"douyin/internal/securestore"
 )
 
 // webdavSyncFresh is how old the last sync may be before the folder is looked
@@ -118,7 +119,7 @@ func (s *webdavSync) editDoc(_ context.Context, rel string, edit func([]byte) []
 	name := path.Base(rel)
 	onDisk := func() error {
 		file := filepath.Join(filepath.Dir(c.env.profileDir), filepath.FromSlash(rel))
-		b, err := os.ReadFile(file)
+		b, err := securestore.ReadFile(file)
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}

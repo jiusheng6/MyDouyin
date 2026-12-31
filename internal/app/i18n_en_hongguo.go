@@ -421,6 +421,10 @@ var enTextHongguo = map[string]string{
 	"导入追剧":      "Import Dramas",
 	"已导出红果追剧备份": "Exported Hongguo drama backup",
 	"已导入红果追剧：新增 %d 部，更新进度 %d 部": "Imported Hongguo dramas: %d added, %d with progress moved forward",
+	// #1869
+	"红果软件解码":   "Hongguo software decoding",
+	"红果软件解码开关": "Hongguo software decoding toggle",
+	"画面卡住、花屏或绿屏而声音正常时可开启：改用 CPU 解码，更费电，起播会慢一点。从下一集起生效": "Turn on if the picture freezes, breaks up or goes green while the sound plays on: the CPU decodes instead, which uses more power and starts episodes a little later. Takes effect from the next episode",
 	// #1561
 	"单解码引擎":     "Single decoding engine",
 	"红果单解码引擎开关": "Hongguo single decoding engine toggle",

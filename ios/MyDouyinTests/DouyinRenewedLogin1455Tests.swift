@@ -144,6 +144,23 @@ final class DouyinRenewedLogin1455Tests: XCTestCase {
         XCTAssertEqual(held, all("saved"))
     }
 
+    /// #1762: 本机重新登录 closed without signing in left the login the core had saved, dead since the page renewed it.
+    func testASignInGivenUpLeavesTheRenewedLogin() async throws {
+        let (_, bridge) = try await launch()
+        _ = try await bridge.seed(login("saved"), for: page)
+        try await pageSets("renewed")
+        await bridge.forgetDouyinWebLogin()
+        _ = try await bridge.seed(login("saved"), for: page)
+        var held = try await readBack(bridge)
+        XCTAssertEqual(held, all("renewed"))
+
+        await bridge.forgetDouyinWebLogin()
+        try await pageSets("another")
+        _ = try await bridge.seed(login("another"), for: page)
+        held = try await readBack(bridge)
+        XCTAssertEqual(held, all("another"), "one made instead stays")
+    }
+
     func testALoginUnderWayIsNotARenewedOne() async throws {
         MockURLProtocol.route("/api/v1/auth/douyin/qr/start", 200, Data(#"{"sessionId":"q","qrUrl":"https://example.com/q","expiresInSec":60,"pollIntervalSec":30}"#.utf8))
         let (store, bridge) = try await launch()

@@ -106,28 +106,7 @@ func (a *app) bookmarkPickerDialog(c *ui.Context, win *biliPlayer) {
 			ui.Scroll(c.Key("bookmark-picker-list")).MaxHeight(230).Gap(6).Children(func() {
 				for _, f := range folders {
 					sel := p.selected[f.ID]
-					row := ui.ButtonBase(c.Key("bmf:"+f.ID)).Row().FillWidth().Padding(9, 10).Gap(10).Radius(8).
-						AlignItems(ui.Center).Justify(ui.Start).FocusRing(false).Label(rawStr(f.Name)).AccessSelected(sel)
-					switch {
-					case sel:
-						row.Background(pal.accent.Alpha(0.12)).Border(1, pal.accent.Alpha(0.4))
-					case row.Hovered():
-						row.Background(pal.hover).Border(1, pal.hairline)
-					default:
-						row.Background(pal.pillBg).Border(1, pal.hairline)
-					}
-					row.Children(func() {
-						ui.Box(c).Size(16, 16).Radius(4).Center().
-							Background(onOff(sel, pal.accent, ui.Transparent)).
-							Border(1, onOff(sel, pal.accent, pal.faint)).Children(func() {
-							if sel {
-								ui.Icon(c, iconCheck).Size(11, 11).TextColor(white)
-							}
-						})
-						rawText(c, f.Name).FontSize(13).FontWeight(boldWeight(onOff(sel, 600, 400))).TextColor(pal.text).SingleLine().Grow(1).Shrink(1).MinWidth(0)
-						rawText(c, strconv.Itoa(len(f.Items))).FontSize(11.5).TextColor(pal.faint).SingleLine()
-					})
-					if row.Clicked() {
+					if folderRow(c, "bmf:"+f.ID, f.Name, strconv.Itoa(len(f.Items)), sel).Clicked() {
 						p.selected[f.ID] = !sel
 					}
 				}
@@ -156,9 +135,43 @@ func (a *app) bookmarkPickerDialog(c *ui.Context, win *biliPlayer) {
 }
 
 func bookmarkFolderInput(c *ui.Context, key string, name *string) ui.Element {
+	return folderNameInput(c, key, name, "收藏夹名称", bookmarkFolderNameMax)
+}
+
+// folderNameInput names a new 收藏夹 or playlist; hint says which.
+func folderNameInput(c *ui.Context, key string, name *string, hint string, most int) ui.Element {
 	return ui.TextInputBase(c.Key(key), name).Grow(1).MinWidth(0).Height(32).PaddingX(10).Radius(8).
-		Background(pal.searchTint).Border(1, pal.searchBorder).FontSize(13).MaxLength(bookmarkFolderNameMax).
-		Placeholder(tl("收藏夹名称")).Label(tl("收藏夹名称"))
+		Background(pal.searchTint).Border(1, pal.searchBorder).FontSize(13).MaxLength(most).
+		Placeholder(tl(hint)).Label(tl(hint))
+}
+
+// folderRow is a folder to tick in a 收藏 dialog, B 站's, YouTube's and
+// 本地收藏's alike: its name, and note, as how many it holds, at the end.
+func folderRow(c *ui.Context, key, name, note string, sel bool) ui.Element {
+	row := ui.ButtonBase(c.Key(key)).Row().FillWidth().Padding(9, 10).Gap(10).Radius(8).
+		AlignItems(ui.Center).Justify(ui.Start).FocusRing(false).Label(rawStr(name)).AccessSelected(sel)
+	switch {
+	case sel:
+		row.Background(pal.accent.Alpha(0.12)).Border(1, pal.accent.Alpha(0.4))
+	case row.Hovered():
+		row.Background(pal.hover).Border(1, pal.hairline)
+	default:
+		row.Background(pal.pillBg).Border(1, pal.hairline)
+	}
+	row.Children(func() {
+		ui.Box(c).Size(16, 16).Radius(4).Center().
+			Background(onOff(sel, pal.accent, ui.Transparent)).
+			Border(1, onOff(sel, pal.accent, pal.faint)).Children(func() {
+			if sel {
+				ui.Icon(c, iconCheck).Size(11, 11).TextColor(white)
+			}
+		})
+		rawText(c, name).FontSize(13).FontWeight(boldWeight(onOff(sel, 600, 400))).TextColor(pal.text).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+		if note != "" {
+			rawText(c, note).FontSize(11.5).TextColor(pal.faint).SingleLine()
+		}
+	})
+	return row
 }
 
 // bookmarkFolderButton opens the picker for it, beside a star that saves it

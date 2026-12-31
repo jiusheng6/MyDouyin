@@ -848,13 +848,16 @@ func (a *app) sideModeSwitcher(c *ui.Context) {
 			Background(pal.popover).Border(1, pal.popoverBd).Shadow(0, 14, 34, -6, pal.cardShadow).Role(ui.RoleMenu).FocusGroup(ui.Vertical).
 			Transition(ui.ElementTransition{Animation: &ui.Snappy, Enter: &ui.Motion{Scale: 0.97, Y: -4}, Exit: &ui.Motion{Scale: 0.98}})
 		panel.Children(func() {
-			for _, g := range sideGroups {
-				if len(g.modes) == 1 {
-					a.sideModeItem(c, g.modes[0])
-				} else {
-					a.sideModeGroupRow(c, g)
+			_, h := c.Size()
+			ui.Scroll(c.Key("split-side-modes")).MaxHeight(max(h-130, 120)).Gap(4).Children(func() {
+				for _, g := range sideGroups {
+					if len(g.modes) == 1 {
+						a.sideModeItem(c, g.modes[0])
+					} else {
+						a.sideModeGroupRow(c, g)
+					}
 				}
-			}
+			})
 		})
 	})
 	if !open && a.split.menu == sideMenuMode {
@@ -923,7 +926,7 @@ const sideModeGroupColumns = 3
 // [人人 | MyTV]) as compact side-by-side segmented pill items,
 // sideModeGroupColumns a row.
 func (a *app) sideModeGroupRow(c *ui.Context, g modeGroup) {
-	ui.Column(c.Key("split-side-group:"+g.id.String())).Padding(3).Gap(4).Radius(9).
+	ui.Column(c.Key("split-side-group:"+g.key)).Padding(3).Gap(4).Radius(9).
 		Background(pal.pillBg).Border(1, pal.hairline).Children(func() {
 		for start := 0; start < len(g.modes); start += sideModeGroupColumns {
 			ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
@@ -1121,8 +1124,7 @@ func (a *app) sidePickerTile(c *ui.Context, section string, it hub.Item, st spli
 				})
 			}
 			if it.Progress > 0 && it.Duration > 0 {
-				frac := min(1, float32(it.Progress)/float32(it.Duration))
-				ui.Box(c).Absolute().Left(0).Bottom(0).Height(3).Width(w * frac).Background(a.hubSourceColor(it.Source))
+				a.watchBar(c, watchedFrac(it, 0), a.hubSourceColor(it.Source))
 			}
 		})
 		ui.Text(c, tl(title)).FontSize(st.titleSize).FontWeight(boldWeight(600)).TextColor(onOff(hot, pal.strong, pal.text)).TextAlign(ui.Start).MaxLines(2)
@@ -1152,8 +1154,7 @@ func (a *app) sidePickerCard(c *ui.Context, section string, it hub.Item) {
 				ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(onOff(a.hubPortrait(it.Source), ui.Contain, ui.Cover)).Transition(coverFadeFor(bmp))
 			}
 			if it.Progress > 0 && it.Duration > 0 {
-				frac := min(1, float32(it.Progress)/float32(it.Duration))
-				ui.Box(c).Absolute().Left(0).Bottom(0).Height(3).Width(thumbW * frac).Background(a.hubSourceColor(it.Source))
+				a.watchBar(c, watchedFrac(it, 0), a.hubSourceColor(it.Source))
 			}
 		})
 		ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(4).Children(func() {

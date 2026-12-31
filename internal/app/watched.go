@@ -129,7 +129,7 @@ func (a *app) resumeWatched(account string) {
 }
 
 func (a *app) flushWatchedIfWarm() {
-	if a.telling != nil || len(a.watched) == 0 || !a.signedIn || !a.hostApp().web.warmIdle() {
+	if a.telling != nil || len(a.watched) == 0 || !a.signedIn || !a.clientWeb().warmIdle() {
 		return
 	}
 	a.sendWatchedNow()
@@ -191,17 +191,18 @@ func (a *app) sendWatchedNow() {
 	}
 	vs := a.watched
 	a.watched, a.telling = nil, vs
+	c, send := a.c, a.sendWatched
 	go func() {
 		sent := 0
 		var err error
 		for _, v := range vs {
-			if err = a.sendWatched(v.ID, v.AuthorUID, v.AwemeType); err != nil {
+			if err = send(v.ID, v.AuthorUID, v.AwemeType); err != nil {
 				break
 			}
 			sent++
 		}
-		if sent > 0 && a.c != nil {
-			a.c.SyncCookies()
+		if sent > 0 && c != nil {
+			c.SyncCookies()
 		}
 		if err != nil { // dropped, not retried: a broken login would only fail again
 			log.Printf("douyin: told %d of %d videos watched: %v", sent, len(vs), err)

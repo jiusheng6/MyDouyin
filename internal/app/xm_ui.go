@@ -798,6 +798,7 @@ func (a *app) xmLoadHomeFeed(force bool) {
 			}
 			x.feedLoaded = true
 			x.feed = feed
+			x.tabID = feed.TabID
 		})
 	}()
 }

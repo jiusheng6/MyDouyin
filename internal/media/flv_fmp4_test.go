@@ -246,6 +246,9 @@ func watchLiveSource(t *testing.T, source string, opts StreamOptions, done func(
 			}
 		}
 	}
+	if n, at := localProxy.routeOf(pu).progress(); n == 0 || at.IsZero() {
+		t.Error("the route counted no upstream bytes") // upstream_bytes=0 in every stall's log (#1807)
+	}
 	return w
 }
 
@@ -476,6 +479,47 @@ func TestLiveFLVRefreshesRefusedAddress(t *testing.T) {
 	w.wantSeamless(t)
 	if n := refreshed.Load(); n != 1 {
 		t.Errorf("refreshed %d times, want 1", n)
+	}
+}
+
+// Regression for #1807: 虎牙 closes every connection after its GOP cache, and
+// some rooms' GOPs are over 10 s. Taken for a clock that started over, the
+// cache went out again as new, and pushed what the player was to play next
+// out of the window.
+func TestLiveFLVLongGOPReplay(t *testing.T) {
+	t.Parallel()
+	d, err := openFLVReader(bytes.NewReader(readFLVFixture(t, "avc_aac.flv")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for v, a := d.tracks(); v == nil || a == nil; v, a = d.tracks() {
+		if _, err := d.next(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p := &flvPlan{live: true, frag: true, grew: make(chan struct{})} // not started: every fragment stays
+	c := newFragCutter(p)
+	const gop, frame = 12000, 40
+	for end := int64(2000); end <= 2*gop; end += 1000 {
+		from := (end - 1001) / gop * gop // the cache of an edge a second behind
+		for at := from; at < end; at += frame {
+			for _, video := range []bool{true, false} {
+				if _, err := c.add(flvFrame{video: video, key: video && at%gop == 0, dts: at, pts: at, data: []byte{1}}, d); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		c.broke()
+	}
+	if pl := p.playlist(false); strings.Contains(pl, "#EXT-X-DISCONTINUITY\n") {
+		t.Fatalf("a replayed GOP broke the stream:\n%s", pl)
+	}
+	var total int64
+	for _, s := range p.segs {
+		total += s.dur
+	}
+	if total != 2*gop {
+		t.Fatalf("%d ms went out of a stream of %d", total, 2*gop)
 	}
 }
 

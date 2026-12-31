@@ -5,7 +5,7 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// YouTube uses the same device OAuth account in MyLive and YouTube mode.
+// YouTube uses the same web sign-in in MyLive and YouTube mode.
 func (a *app) liveYouTubeAccountPane(c *ui.Context, l *liveApp) {
 	y := a.ensureYT()
 	logged := a.livePlatformLoggedIn(l, livepkg.PlatformYouTube)

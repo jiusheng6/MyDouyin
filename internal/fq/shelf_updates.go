@@ -83,8 +83,10 @@ func (s *Service) CheckShelfUpdates(ctx context.Context) {
 			if ctx.Err() != nil {
 				return
 			}
-			s.noteShelfCheck(it.BookID)
 			_, _ = s.Directory(ctx, BuiltinSourceID, it.BookID, true)
+			if ctx.Err() == nil { // one the visit's time ran out on is due again on the next
+				s.noteShelfCheck(it.BookID)
+			}
 		})
 	}
 	wg.Wait()

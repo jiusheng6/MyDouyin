@@ -734,10 +734,11 @@ final class PhotoNoteViewController: UIViewController {
         }
         row.onOpenLink = { [weak self] url in self?.openLink(url) }
 
-        for reply in item.replies {
+        for ordered in orderReplyRows(item.replies) {
+            let reply = ordered.reply
             var replyContent = CommentContent(reply)
             replyContent.segments = withEmotes(reply.text, reply.segments)
-            let replyRow = CommentRowView(content: replyContent, accent: accent, accentInk: ink, avatarSize: 22, canReply: true, compact: true, textScale: textScale)
+            let replyRow = CommentRowView(content: replyContent, accent: accent, accentInk: ink, avatarSize: 22, canReply: true, compact: true, textScale: textScale, indent: CGFloat(min(ordered.depth, 4)) * 12)
             let replyTarget = ReplyTarget(parentId: item.id, replyId: reply.id, name: reply.author)
             replyRow.onReply = { [weak self] in self?.beginCompose(replyTarget) }
             replyRow.onTap = { [weak self] in self?.beginCompose(replyTarget) }
@@ -1011,7 +1012,7 @@ final class PhotoNoteViewController: UIViewController {
             if reply.replyTo.isEmpty, target.replyId != nil { reply.replyTo = target.name }
             if reply.timeText.isEmpty { reply = CommentReplyItem(
                 id: reply.id, author: reply.author, text: reply.text, timeText: "刚刚", avatarURL: reply.avatarURL,
-                avatarMood: reply.avatarMood, replyTo: reply.replyTo, location: reply.location, imageURLs: reply.imageURLs,
+                avatarMood: reply.avatarMood, replyTo: reply.replyTo, replyToReplyId: reply.replyToReplyId, location: reply.location, imageURLs: reply.imageURLs,
                 segments: reply.segments
             ) }
             comments.items[index].replies.append(reply)

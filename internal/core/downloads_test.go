@@ -1,7 +1,10 @@
 package core
 
 import (
+	"bytes"
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
 	"errors"
 	"fmt"
 	"net/http"
@@ -382,8 +385,8 @@ func TestDownloadPlaysOnFromWhereItWasLeft(t *testing.T) {
 	}
 
 	c.modes[ModeTVBox] = &lazyMode{mode: ModeTVBox}
-	rule := TVSkipRule{ID: id, IntroSec: 90, OutroSec: 60}
-	if code := call(t, c, "POST", "/api/v1/tvbox/skip", rule, nil); code != http.StatusOK {
+	rule := SkipRule{ID: id, IntroSec: 90, OutroSec: 60}
+	if code := call(t, c, "POST", "/api/v1/modes/tvbox/skip", rule, nil); code != http.StatusOK {
 		t.Fatalf("skip HTTP %d", code)
 	}
 	for _, job := range []string{first, second} {
@@ -415,5 +418,139 @@ func TestTVBoxOfflineReportKeepsTheLine(t *testing.T) {
 	}
 	if h, _ := m.store.LookupHistory("cms", "42"); h.RouteFlag != "蓝光" || h.EpisodeIdx != 1 || h.EpisodeName != "第2集" {
 		t.Fatalf("history = %+v", h)
+	}
+}
+
+// flakyCDN serves files whole but the first time breaks off path after cut
+// bytes, and records every request as "path range".
+func flakyCDN(t *testing.T, files map[string]string, breaks string, cut int) (*httptest.Server, func() []string) {
+	t.Helper()
+	var mu sync.Mutex
+	var seen []string
+	broke := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, ok := files[r.URL.Path]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		mu.Lock()
+		seen = append(seen, strings.TrimSpace(r.URL.Path+" "+r.Header.Get("Range")))
+		breaking := r.URL.Path == breaks && !broke
+		broke = broke || breaking
+		mu.Unlock()
+		if breaking {
+			w.Header().Set("Content-Length", fmt.Sprint(len(body)))
+			fmt.Fprint(w, body[:cut])
+			w.(http.Flusher).Flush()
+			panic(http.ErrAbortHandler)
+		}
+		http.ServeContent(w, r, path.Base(r.URL.Path), time.Time{}, strings.NewReader(body))
+	}))
+	t.Cleanup(srv.Close)
+	return srv, func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		out := seen
+		seen = nil
+		return out
+	}
+}
+
+// startDirectCore starts a core whose MyTV plays streamURL straight from the
+// site: the loopback proxy would mend a broken transfer by itself.
+func startDirectCore(t *testing.T, dataDir string, streamURL func() string) (*Core, func()) {
+	t.Helper()
+	c, err := Start(dataDir, t.TempDir(), Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stop := sync.OnceFunc(c.Stop)
+	t.Cleanup(stop)
+	c.modes[ModeTVBox] = &lazyMode{a: &stubLiveAdapter{
+		playFn: func(context.Context, *PlayScope, PlayRequest) (PlaySession, error) {
+			return PlaySession{StreamURL: streamURL()}, nil
+		},
+	}}
+	return c, stop
+}
+
+func addFilm(t *testing.T, c *Core) DownloadItem {
+	t.Helper()
+	var it DownloadItem
+	if code := call(t, c, "POST", "/api/v1/downloads", DownloadRequest{Source: ModeTVBox, ID: "cms::1", Title: "片名"}, &it); code != http.StatusOK {
+		t.Fatalf("add HTTP %d", code)
+	}
+	return waitOffline(t, c, it.JobID)
+}
+
+// TestDownloadGoesOnFromWhereItBroke: a file cut off is asked for from its
+// last byte, after a restart too, and one that changed meanwhile from the
+// start (#1781).
+func TestDownloadGoesOnFromWhereItBroke(t *testing.T) {
+	files := map[string]string{"/a.mp4": "0123456789", "/b.mp4": "another film"}
+	for _, tc := range []struct{ retry, want string }{
+		{"/a.mp4", "/a.mp4 bytes=4-"},
+		{"/b.mp4", "/b.mp4 bytes=4-,/b.mp4"},
+	} {
+		cdn, seen := flakyCDN(t, files, "/a.mp4", 4)
+		data, film := t.TempDir(), "/a.mp4"
+		url := func() string { return cdn.URL + film }
+		c, stop := startDirectCore(t, data, url)
+		job := addFilm(t, c)
+		if job.Status != DownloadFailed || job.BytesDone != 4 {
+			t.Fatalf("cut off = %+v", job)
+		}
+		stop()
+		seen()
+		film = tc.retry
+		c, _ = startDirectCore(t, data, url)
+		it := addFilm(t, c) // adding it again is a retry
+		if it.JobID != job.JobID || it.Status != DownloadCompleted || httpGet(t, it.FileURL) != files[tc.retry] {
+			t.Fatalf("retried = %+v", it)
+		}
+		if got := strings.Join(seen(), ","); got != tc.want {
+			t.Fatalf("asked for %q, want %q", got, tc.want)
+		}
+	}
+}
+
+// TestDownloadKeepsWholeSegments: a retry fetches only the segments that are
+// not whole yet, and the film then exports as one decrypted TS (#1781).
+func TestDownloadKeepsWholeSegments(t *testing.T) {
+	key := "0123456789abcdef"
+	seal := func(seq int, plain string) string {
+		pad := aes.BlockSize - len(plain)%aes.BlockSize
+		data := append([]byte(plain), bytes.Repeat([]byte{byte(pad)}, pad)...)
+		iv := make([]byte, aes.BlockSize)
+		iv[aes.BlockSize-1] = byte(seq)
+		block, _ := aes.NewCipher([]byte(key))
+		cipher.NewCBCEncrypter(block, iv).CryptBlocks(data, data)
+		return string(data)
+	}
+	cdn, seen := flakyCDN(t, map[string]string{
+		"/index.m3u8": "#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:7\n#EXT-X-KEY:METHOD=AES-128,URI=\"k.key\"\n#EXTINF:4,\n1.ts\n#EXTINF:4,\n2.ts\n#EXTINF:4,\n3.ts\n#EXT-X-ENDLIST\n",
+		"/k.key":      key,
+		"/1.ts":       seal(7, "first."),
+		"/2.ts":       seal(8, "second, a little longer."),
+		"/3.ts":       seal(9, "third."),
+	}, "/2.ts", 5)
+	c, _ := startDirectCore(t, t.TempDir(), func() string { return cdn.URL + "/index.m3u8" })
+	job := addFilm(t, c)
+	if job.Status != DownloadFailed {
+		t.Fatalf("cut off = %+v", job)
+	}
+	seen()
+	var it DownloadItem
+	call(t, c, "POST", "/api/v1/downloads/"+job.JobID+"/retry", nil, &it)
+	if it = waitOffline(t, c, job.JobID); it.Status != DownloadCompleted {
+		t.Fatalf("retried = %+v", it)
+	}
+	if got := strings.Join(seen(), ","); got != "/index.m3u8,/2.ts,/3.ts" {
+		t.Fatalf("asked for %q", got)
+	}
+	export := c.env.apiBase + "/api/v1/downloads/" + job.JobID + "/export?token=" + url.QueryEscape(c.env.token)
+	if got := httpGet(t, export); got != "first.second, a little longer.third." {
+		t.Fatalf("exported %q", got)
 	}
 }

@@ -980,6 +980,8 @@ func (a *app) hgTrackView(c *ui.Context, h *hgApp) {
 		tab = 1
 	}
 	au := &h.auth
+	producers := h.producers.List()
+	a.hgCheckProducers(c.Now(), false)
 	ui.Row(c.Key("hg-track-tabs")).Height(42).Padding(0, 24+barGutter, 0, 24).Gap(24).AlignItems(ui.Center).Children(func() {
 		ui.Row(c.Key("hg-fav-tab")).Gap(5).AlignItems(ui.Center).Children(func() {
 			if a.hgUnderlineTab(c, "track-fav", label("我的追剧", favTotal), tab == 0) {
@@ -999,6 +1001,10 @@ func (a *app) hgTrackView(c *ui.Context, h *hgApp) {
 		if a.hgUnderlineTab(c, "track-res", resLabel, tab == 2) {
 			tab, h.trackTab, h.trackPicked = 2, 2, true
 			h.resWaterfallList = ui.ListState{}
+		}
+		if a.hgUnderlineTab(c, "track-producers", hgProducersLabel(producers), tab == hgTabProducers) {
+			tab, h.trackTab, h.trackPicked = hgTabProducers, hgTabProducers, true
+			h.producersList = ui.ListState{}
 		}
 		hgSignedIn := au.api != nil && au.signedIn
 		ui.Spacer(c)
@@ -1022,6 +1028,10 @@ func (a *app) hgTrackView(c *ui.Context, h *hgApp) {
 	})
 	if tab == 2 {
 		a.hgReservationsView(c, h, cache.resv, cache.resvGroups)
+		return
+	}
+	if tab == hgTabProducers {
+		a.hgProducersView(c, h, producers)
 		return
 	}
 
@@ -1145,6 +1155,7 @@ func (a *app) hgTrackView(c *ui.Context, h *hgApp) {
 			if onlyHere {
 				hgTag(c, "仅本机", pal.muted)
 			}
+			a.hgOnlineLabel(c, h, s.ID, 12)
 		}
 		actions := func() {
 			if st := hgTrackGroupStatus(g); ui.Button(c.Key("track-watch:"+s.ID), tl(st.label())).Clicked() {
@@ -1180,6 +1191,7 @@ func (a *app) hgTrackView(c *ui.Context, h *hgApp) {
 		beside := func() {
 			hgReleaseTag(c, h.groupRelease(g))
 			hgUpdateBadge(c, e)
+			h.producerLabel(c, s.ID, 12)
 		}
 		a.hgListCard(c, h, "track", s, s.Title, beside, func() { a.hgOpenDetail(s) }, meta, e.UpdatedAt, actions, func() hgCardMenu { return a.hgTrackCardMenu(tab, g) })
 	}).Grow(1).Padding(4, 0, 12, 0)
@@ -1361,6 +1373,7 @@ func (a *app) hgDetailView(c *ui.Context, h *hgApp, p *hgPage) {
 			})
 
 			ui.Column(c).Gap(10).Grow(1).Shrink(1).MinWidth(0).Children(func() {
+				a.hgDetailProducerLine(c, p)
 				ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
 					ui.Text(c, tl(hgFirstNonEmpty(s.Title, "载入中…"))).FontSize(22).FontWeight(boldWeight(700)).TextColor(pal.strong).MaxLines(2).Shrink(1).MinWidth(0)
 				})
@@ -1394,24 +1407,7 @@ func (a *app) hgDetailView(c *ui.Context, h *hgApp, p *hgPage) {
 				// Clickable author pill -> expandable 同作者其他剧集 (#1268)
 				a.hgDetailAuthorPill(c, h, p)
 
-				// Clickable actor pills -> hgPagePerson
-				if len(s.Actors) > 0 {
-					ui.Row(c.Key("hg-detail-actors")).Wrap().Gap(6).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, tl("主演")).FontSize(12).FontWeight(boldWeight(600)).TextColor(pal.faint)
-						for _, actor := range s.Actors {
-							ab := ui.ButtonBase(c.Key("actor:" + actor)).Height(26).PaddingX(10).Radius(13).Gap(4).
-								AlignItems(ui.Center).FocusRing(false).Label(tl("演员 " + actor))
-							ab.Background(onOff(ab.Hovered(), pal.pillHoverBg, pal.pillBg)).Border(1, pal.pillBorder)
-							ab.Children(func() {
-								ui.Icon(c, iconUser).Size(12, 12).TextColor(pal.muted)
-								ui.Text(c, tl(actor)).FontSize(12).TextColor(pal.text).SingleLine()
-							})
-							if ab.Clicked() {
-								a.hgOpenPerson("", actor, "")
-							}
-						}
-					})
-				}
+				a.hgDetailCast(c, p)
 
 				if s.Abstract != "" {
 					ui.Text(c, tl(s.Abstract)).FontSize(13).TextColor(pal.muted).MaxLines(4)
@@ -1623,9 +1619,6 @@ func (a *app) hgDetailView(c *ui.Context, h *hgApp, p *hgPage) {
 		// Related works: source novel -> adaptations & parallel same-genre comics (#423)
 		a.hgDetailRelatedSection(c, h, p)
 
-		// Series reviews section
-		a.hgDetailReviewsSection(c, h, p)
-
 		// Related recommendations (excluding cards already shown above)
 		if recs := hgDetailRemainingRecommends(p); len(recs) > 0 {
 			ui.Column(c.Key("hg-recs")).Gap(12).Children(func() {
@@ -1637,6 +1630,9 @@ func (a *app) hgDetailView(c *ui.Context, h *hgApp, p *hgPage) {
 				})
 			})
 		}
+
+		// Series reviews come last: they load without end as one scrolls (#1888)
+		a.hgDetailReviewsSection(c, h, p)
 	})
 }
 
@@ -1654,6 +1650,12 @@ func (a *app) hgPersonView(c *ui.Context, h *hgApp, p *hgPage) {
 					ui.Text(c, tl(hgFirstNonEmpty(p.person.Name, "演员主页"))).FontSize(20).FontWeight(boldWeight(700)).TextColor(pal.strong).SingleLine()
 					if p.person.WorksCount > 0 {
 						ui.Text(c, tl(fmt.Sprintf("%d 部作品", p.person.WorksCount))).FontSize(12.5).TextColor(pal.muted).SingleLine()
+					}
+					if p.isProducer {
+						if meta := hgProducerMeta(p.person); meta != "" {
+							rawText(c, meta).FontSize(12.5).TextColor(pal.muted).SingleLine()
+						}
+						a.hgProducerFollowButton(c, p.producer(), p.person.AvatarURL)
 					}
 				})
 				if p.person.Intro != "" {
@@ -1825,6 +1827,9 @@ func (a *app) hgSeriesCard(c *ui.Context, h *hgApp, s hg.Series) ui.Element {
 				})
 			}
 			a.hgCoverPreview(c, h, cover, s)
+			if e, ok := hgMergedProgress(h, s.ID); ok && !a.incognitoFor(hub.Hongguo) {
+				a.watchBar(c, hgWatchedFrac(e, s.EpisodeCount), pal.accent)
+			}
 		})
 		title := ui.Text(c, tl(s.Title)).FontSize(onOff(dense, float32(12.5), 13.5)).FontWeight(boldWeight(600)).TextColor(pal.text).MaxLines(onOff(dense, 1, 2))
 		if b.Hovered() {

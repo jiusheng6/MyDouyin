@@ -163,6 +163,7 @@ type proxyRoute struct {
 	client         *http.Client // fetches source upstream
 	filterAds      bool
 	h5e            bool // CCTV H5E-encrypted live video (see h5e_live.go)
+	cmg            bool // 央视频 CMG-encrypted live video (see h5e_live.go)
 	sessionID      string
 	live           bool
 	liveDelay      time.Duration
@@ -2101,6 +2102,7 @@ func (p *streamProxy) registerAt(ctx context.Context, host, source string, opts 
 		client:            client,
 		filterAds:         opts.FilterAds && vod,
 		h5e:               cctvH5ESource(source),
+		cmg:               yspCMGSource(source),
 		sessionID:         hex.EncodeToString(signKey[:]),
 		live:              !vod,
 		passthrough:       opts.passthrough,
@@ -2404,10 +2406,20 @@ func (p *streamProxy) registerAt(ctx context.Context, host, source string, opts 
 			route.flvAudio = &flvAudioTap{ctx: routeCtx}
 			resp.Body = route.flvAudio.watch(resp.Body)
 		} else if !route.passthrough && len(kept.data) == 0 {
+			// counted has what a live plan reads, on this connection and
+			// those it opens after, show as the route's progress.
+			counted := func() *http.Client {
+				resp.Body = &progressReadCloser{progressReader{r: resp.Body, onBytes: route.noteBytes}, resp.Body}
+				return wrapClientWithProgress(client, nil, route.noteBytes)
+			}
 			// An FLV, live or not, whatever its address says, which only
 			// its first bytes tell.
 			if sig, _ := br.Peek(9); isFLVHeader(sig) {
-				plan, ferr := newFLVPlan(probeCtx, routeCtx, client, source, hdrs, resp, vod, detach)
+				planClient := client
+				if !vod {
+					planClient = counted()
+				}
+				plan, ferr := newFLVPlan(probeCtx, routeCtx, planClient, source, hdrs, resp, vod, detach)
 				if ferr != nil {
 					routeCancel()
 					return "", nil, ferr
@@ -2425,7 +2437,7 @@ func (p *streamProxy) registerAt(ctx context.Context, host, source string, opts 
 				// FLV does (#30). Peek returns what there is of a shorter
 				// body, as a playlist's.
 				if sig, _ := br.Peek(3 * tsPacketSize); isTSStart(sig) {
-					plan, terr := newTSLivePlan(probeCtx, routeCtx, client, source, hdrs, resp, detach, opts.mfRawMP2)
+					plan, terr := newTSLivePlan(probeCtx, routeCtx, counted(), source, hdrs, resp, detach, opts.mfRawMP2)
 					if terr != nil {
 						routeCancel()
 						return "", nil, terr
@@ -2982,6 +2994,10 @@ func (p *streamProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		route.serveH5ESegment(reqCtx, w, r, target)
 		return
 	}
+	if route.cmg && leaf == "seg.ts" && r.Method == http.MethodGet {
+		route.serveCMGSegment(reqCtx, w, r, target)
+		return
+	}
 
 	if remuxPlan != nil {
 		// Fetch the upstream MPEG-TS segment (or declared #EXT-X-BYTERANGE slice) and remux into fMP4 (moof+mdat).
@@ -3159,7 +3175,9 @@ func (p *streamProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// Cloudflare in front of such a CDN at times gzips the segment
 		// even for a Range request that did not ask for it (2026-12-01).
 		gz := bytes.HasPrefix(head, []byte{0x1f, 0x8b, 0x08})
-		if off := tsStart(head); gz || off > 0 || (off == 0 && strings.HasPrefix(strings.ToLower(ct), "image/")) {
+		fixAUD := (runtime.GOOS == "darwin" || runtime.GOOS == "ios") && !route.passthrough
+		off := tsStart(head)
+		if gz || off > 0 || (off == 0 && strings.HasPrefix(strings.ToLower(ct), "image/")) {
 			// MPEG-TS behind a fake image header: the player would take it
 			// for a picture. Serve the bare TS, sized, for the player's own
 			// Range (Media Foundation asks for "bytes=0-").
@@ -3179,11 +3197,17 @@ func (p *streamProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				serveBytesWithRange(w, r, ct, data)
 				return
 			}
+			if fixAUD {
+				fixAVCDelimiters(data[off:])
+			}
 			route.sampleSegmentAudio(data[off:], "ts")
 			serveBytesWithRange(w, r, "video/mp2t", data[off:])
 			return
 		}
 		body = br
+		if fixAUD && off == 0 {
+			body = &avcTSReader{src: br}
+		}
 	}
 	if kind := segmentAudioKind(leaf); kind != "" && method == http.MethodGet && wholeResponse(resp) && !route.hasEncryption.Load() && route.claimSegmentAudio() {
 		body = &segmentTee{r: body, buf: make([]byte, 0, segmentAudioMax), kind: kind, done: route.segmentAudio}

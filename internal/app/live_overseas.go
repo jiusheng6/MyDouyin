@@ -66,7 +66,7 @@ func liveYouTubeError(err error) string {
 			switch err.Error() {
 			case "无法读取 YouTube 直播信息", "无法识别 YouTube 频道", "此视频不属于该 YouTube 频道", "这不是正在直播的 YouTube 视频",
 				"YouTube 要求网页登录验证，请在浏览器中观看", "YouTube 账号已授权，但此直播未通过播放验证，请在浏览器中观看",
-				"YouTube 播放验证请求失败，请重试或在浏览器中观看", "YouTube 限制了此视频的播放，请在浏览器中查看":
+				"YouTube 限制了此视频的播放，请在浏览器中查看":
 				return tl(err.Error())
 			}
 		}

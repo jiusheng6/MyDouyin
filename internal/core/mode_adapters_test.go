@@ -325,6 +325,9 @@ func (f *fakeRR) DramaPage(_ context.Context, id, _ string, _ bool) (rr.DramaDet
 		Episodes: []rr.Episode{{SID: "101", EpisodeNo: 1}, {SID: "102", EpisodeNo: 2}},
 	}, nil
 }
+func (f *fakeRR) DramaSecondary(context.Context, string) ([]rr.Season, bool, int, error) {
+	return nil, false, 0, nil
+}
 func (f *fakeRR) DramaRecommend(context.Context, string) ([]rr.Drama, error) { return nil, nil }
 
 // ResolvePlay hands out a dead CDN first and a live one on the Alibaba
@@ -371,6 +374,12 @@ func TestRenrenFeedDetailPlayDanmakuSearch(t *testing.T) {
 	}
 	if s.SkipIntroSec != 90 || s.CurrentEpisodeIndex != 1 || s.StreamType != "progressive" || len(s.Qualities) != 1 || s.Qualities[0].ID != "HD" || !s.Qualities[0].Active {
 		t.Fatalf("session = %+v", s)
+	}
+	if code := call(t, c, "POST", "/api/v1/modes/renren/skip", SkipRule{ID: "d1", IntroSec: 30, OutroSec: 60}, nil); code != http.StatusOK {
+		t.Fatalf("skip HTTP %d", code)
+	}
+	if r, _ := playAndFetch(t, c, PlayRequest{Source: ModeRenren, ID: "d1", EpisodeIndex: 1}); !r.CanSetSkip || r.SkipIntroSec != 30 || r.SkipOutroSec != 60 {
+		t.Fatalf("the user's own rule: %+v", r)
 	}
 
 	var dm danmakuPage

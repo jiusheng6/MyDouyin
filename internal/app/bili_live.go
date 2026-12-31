@@ -835,7 +835,7 @@ func (a *app) biliLiveCard(c *ui.Context, b *biliApp, r bili.LiveRoom) ui.Elemen
 		})
 		openLiveTab := func(bg bool) { a.browserOpenBiliLiveTab(r, bg) }
 		a.browserCardGesture(mainBtn, openLiveTab)
-		if mainBtn.Clicked() && !a.browserHandleCardClick(mainBtn, openLiveTab) {
+		if mainBtn.Clicked() && !a.browserHandleVideoClick(mainBtn, openLiveTab) {
 			a.biliOpenLive(r)
 		}
 

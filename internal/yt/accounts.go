@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"douyin/internal/securestore"
 )
 
 // AccountsFile keeps every login beside youtube-session.json, the one in use.
@@ -110,7 +112,7 @@ func (c *Client) accountsPath() string {
 func (c *Client) loadSavedAccounts() {
 	var f savedAccountsFile
 	if path := c.accountsPath(); path != "" {
-		if b, err := os.ReadFile(path); err == nil {
+		if b, err := securestore.ReadFile(path); err == nil {
 			_ = json.Unmarshal(b, &f)
 		}
 	}
@@ -160,14 +162,7 @@ func (c *Client) saveAccounts(f savedAccountsFile) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
+	return securestore.WriteFile(path, b)
 }
 
 // Accounts are the saved logins in the order they were added, the active one marked.

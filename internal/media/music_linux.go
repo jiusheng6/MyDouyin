@@ -68,6 +68,11 @@ func (m *Music) applyLocked() {
 		return
 	}
 	m.vp.SetMuted(m.muted)
+	if m.vol > 1 {
+		m.vp.SetVolume(1)
+		video.SetVolumeBoost(m.vp, m.vol)
+		return
+	}
 	m.vp.SetVolume(m.vol)
 }
 
@@ -103,7 +108,7 @@ func (m *Music) SetVolume(v float64) {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.vol = max(0, min(1, v))
+	m.vol = max(0, min(MaxVolumeBoost, v))
 	m.applyLocked()
 }
 

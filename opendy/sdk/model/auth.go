@@ -48,11 +48,15 @@ func (p *Profile) Clone() *Profile {
 
 // Session carries optional authenticated user credentials attached to App API calls.
 type Session struct {
-	Cookies   map[string]string `json:"cookies,omitempty"`
-	XTtToken  string            `json:"x_tt_token,omitempty"`
-	UID       string            `json:"uid,omitempty"`
-	SecUID    string            `json:"sec_uid,omitempty"`
-	UpdatedAt time.Time         `json:"updated_at,omitempty"`
+	Cookies    map[string]string `json:"cookies,omitempty"`
+	XTtToken   string            `json:"x_tt_token,omitempty"`
+	UID        string            `json:"uid,omitempty"`
+	SecUID     string            `json:"sec_uid,omitempty"`
+	DeviceID   string            `json:"device_id,omitempty"`
+	InstallID  string            `json:"install_id,omitempty"`
+	DeviceType string            `json:"device_type,omitempty"`
+	UserAgent  string            `json:"user_agent,omitempty"`
+	UpdatedAt  time.Time         `json:"updated_at,omitempty"`
 }
 
 // Empty reports whether the session holds neither cookies nor an X-Tt-Token.

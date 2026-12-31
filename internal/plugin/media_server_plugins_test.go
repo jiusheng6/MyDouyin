@@ -145,3 +145,21 @@ func TestMediaServerTranscodeLimits(t *testing.T) {
 		})
 	}
 }
+
+// A synopsis some metadata sources write in HTML is shown as text.
+func TestMediaServerOverviewIsText(t *testing.T) {
+	t.Parallel()
+	for _, tc := range mediaServerPlugins {
+		t.Run(tc.id, func(t *testing.T) {
+			t.Parallel()
+			inst, _ := tc.open(t)
+			det, err := inst.Detail(context.Background(), "mov_dune")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := "保罗·厄崔迪与弗雷曼人联手\n展开复仇之战。"; det.Card.Description != want {
+				t.Fatalf("description = %q, want %q", det.Card.Description, want)
+			}
+		})
+	}
+}

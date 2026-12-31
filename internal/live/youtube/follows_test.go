@@ -57,9 +57,9 @@ func TestAccountFollowsSubscriptionsAndStableChannelIdentity(t *testing.T) {
 			s := &subscriptionsService{testService: &testService{session: true}, pages: map[string]yt.FeedPage{
 				"": {Items: []yt.Video{
 					{ID: "past0000001", ChannelID: channel},
-					{ID: "live0000001", ChannelID: channel, Title: "First", Cover: "cover", IsLive: true},
+					{ID: "live0000001", ChannelID: channel, Author: "Music", AuthorAvatar: "avatar", Title: "First", Cover: "cover", IsLive: true},
 					{ID: "live0000002", ChannelID: channel, Title: "Same channel", IsLive: true},
-				}, Continuation: "next", HasMore: true, Channels: []yt.SubChannel{{ID: channel, Name: "Music", Avatar: "avatar"}}},
+				}, Continuation: "next", HasMore: true},
 				"next": {Items: []yt.Video{
 					{ID: "live0000001", ChannelID: channel, IsLive: true},
 					{ID: "live0000003", ChannelID: other, Author: "Other", IsLive: true},
@@ -127,9 +127,6 @@ func TestAccountFollowsFailuresAreNotEmptySuccess(t *testing.T) {
 		{"repeated cursor", func(context.Context, string) (yt.FeedPage, error) {
 			return yt.FeedPage{Continuation: "loop", HasMore: true}, nil
 		}, errFollowsData},
-		{"page limit", func(_ context.Context, cursor string) (yt.FeedPage, error) {
-			return yt.FeedPage{Continuation: cursor + "x", HasMore: true}, nil
-		}, errFollowsLimit},
 		{"cancel error", func(context.Context, string) (yt.FeedPage, error) { return yt.FeedPage{}, context.Canceled }, context.Canceled},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -191,6 +188,12 @@ func TestAccountFollowsRetainsLiveRoomsAtHistoryPageLimit(t *testing.T) {
 	got := New(s).AccountFollows(t.Context())
 	if got.Sync != live.FollowSynced || !got.Partial || got.Err != nil || len(got.Rooms) != 1 || len(s.cursors) != yt.LiveSubscriptionPages {
 		t.Fatalf("bounded feed = %+v calls=%v", got, s.cursors)
+	}
+	s.fetch = func(_ context.Context, cursor string) (yt.FeedPage, error) {
+		return yt.FeedPage{Continuation: cursor + "x", HasMore: true}, nil
+	}
+	if got := New(s).AccountFollows(t.Context()); got.Sync != live.FollowSynced || !got.Partial || len(got.Rooms) != 0 {
+		t.Fatalf("nobody on air = %+v", got)
 	}
 }
 

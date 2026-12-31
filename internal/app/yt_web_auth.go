@@ -221,6 +221,11 @@ func (a *app) ytApplySyncAccount(y *ytApp, signedIn bool, account yt.Account) {
 	y.webAuth.confirmLogout = false
 	y.subs.reset()
 	y.subsFilter = ytSubsFilter{}
+	if y.homeLive != nil {
+		y.homeLive.reset()
+	}
+	y.homeLiveTried = false
+	y.homeFillPages, y.homeLiveFillPages = 0, 0
 	y.playlists = ytPlaylistsState{gen: y.playlists.gen + 1}
 	y.mineTab = 0
 	for _, list := range y.mineLists {

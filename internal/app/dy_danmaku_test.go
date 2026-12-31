@@ -105,7 +105,7 @@ func TestDouyinDMOptimisticSend(t *testing.T) {
 		s.v = dy.Video{ID: "demo", Duration: time.Minute}
 		s.resume = time.Second
 		a := &app{mode: modeDouyin, pages: []*page{p}, posted: make(chan func(), 1), dmText: "测试"}
-		a.sendDanmaku = func(id string, at time.Duration, text string) error {
+		a.sendDanmaku = func(id, uid string, at time.Duration, text string) error {
 			if at != time.Second || text != "测试" || id != "demo" {
 				t.Errorf("unexpected timing or content")
 			}

@@ -11,14 +11,16 @@ import kotlinx.serialization.json.jsonPrimitive
 /**
  * Whether a probe of a [VerifyChallenge] came back with a real answer, as the desktop judges it
  * (internal/app/web.go verifyProbePassed): HTTP 200, no `x-vc-bdturing-parameters`, and a JSON body with
- * status_code 0 that carries no verify_data nor a `verify` nil type. Douyin's held-back answers are often
+ * status_code 0 that carries no verify_data, verify_event nor a `verify` nil type. Douyin's held-back answers are often
  * HTTP 200 with a body that still asks for verification (#421, #761).
  */
 fun verifyProbePassed(status: Int, verifyHeader: String, body: String): Boolean {
     if (status != 200 || verifyHeader.isNotBlank() || body.isBlank()) return false
     val root = runCatching { CoreJson.parseToJsonElement(body).jsonObject }.getOrNull() ?: return false
-    if (root["status_code"]?.jsonPrimitive?.intOrNull != 0) return false
-    if (root["verify_data"].present()) return false
+    // TikTok's lists say statusCode, some with status_code beside it (#1748).
+    val codes = listOfNotNull(root["status_code"], root["statusCode"])
+    if (codes.isEmpty() || codes.any { it.jsonPrimitive.intOrNull != 0 }) return false
+    if (root["verify_data"].present() || root["verify_event"].present()) return false
     return listOf("search_nil_info" to "search_nil_type", "nil_info" to "search_nil_type", "filter_detail" to "filter_type")
         .none { (obj, key) -> (root[obj] as? JsonObject)?.get(key)?.jsonPrimitive?.contentOrNull.orEmpty().contains("verify", ignoreCase = true) }
 }

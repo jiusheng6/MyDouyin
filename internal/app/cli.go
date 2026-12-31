@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -37,6 +38,7 @@ const (
 	cliKindPluginVerify
 	cliKindPluginInstall
 	cliKindPluginRemove
+	cliKindPluginInit
 )
 
 // cliControl identifies a background playback control command.
@@ -58,8 +60,10 @@ type CLICommand struct {
 	SearchOnly    bool // hg: -s / --search opens results without auto-playing
 	Episode       int  // hg: -e / --ep N (1-based); 0 uses history resume or episode 1
 	Control       cliControl
-	PluginTarget  string   // plugin verify [id-or-dir]
+	PluginTarget  string   // plugin verify [id-or-dir], plugin init <id>
 	PluginProbe   bool     // plugin verify --probe / --network
+	PluginPreset  string   // plugin init --template
+	PluginOutDir  string   // plugin init --dir
 	PluginDevDirs []string // repeatable --plugin-dev <dir> flags
 }
 
@@ -117,6 +121,10 @@ func VersionString() string {
 
 // CLIUsage returns the concise CLI help text printed by -h/--help/help.
 func CLIUsage() string {
+	var templates strings.Builder
+	for _, t := range plugin.ScaffoldTemplates() {
+		fmt.Fprintf(&templates, "\n                                       %-12s %s", t.Name, t.Title)
+	}
 	return strings.TrimSpace(`Puffin 命令行用法
 
 用法:
@@ -145,7 +153,11 @@ func CLIUsage() string {
   mydouyin plugin list               列出当前已安装的插件
   mydouyin plugin install <ID|URL|目录> 从插件市场、远程直链/GitHub 或本地路径一键拉取安装
   mydouyin plugin remove <插件ID>     卸载已安装的插件
-  mydouyin plugin verify [ID|目录]   校验插件清单、频道与生命周期（可选 --probe 探测首页）
+  mydouyin plugin verify [ID|目录|.zip|.mdp]
+                                     体检插件：清单字段、能力与脚本、图标、各端差异（可选 --probe 联网检查首页卡片）
+  mydouyin plugin init <插件ID>       生成可以直接运行的插件工程
+    --template <模板>                默认 `+plugin.DefaultScaffoldTemplate+`，可用的模板：`+templates.String()+`
+    --dir <目录>                     输出目录，默认 ./<插件ID>；目录里已有文件时不写入
   mydouyin --plugin-dev <目录>        挂载本地开发插件并监听文件改动热重载（可重复，或设 MYDOUYIN_PLUGIN_DEV）
 
 后台播放控制（不抢窗口焦点）:
@@ -171,6 +183,17 @@ func CLIUsage() string {
 macOS 终端快捷方式（任选其一）:
   ln -sf /Applications/MyDouyin.app/Contents/MacOS/MyDouyin /usr/local/bin/mydouyin
   alias mydouyin='/Applications/MyDouyin.app/Contents/MacOS/MyDouyin'`) + "\n"
+}
+
+// Plugins of the window and of the terminal commands alike learn the app's
+// version from here (host.env().hostVersion).
+func init() {
+	plugin.SetHostVersion(mygo.App.Version())
+
+	enText["未知 plugin 子命令: %s（支持 market、list、install、remove、verify、init）"] = "Unknown plugin subcommand: %s (expected market, list, install, remove, verify, or init)"
+	enText["%s 后面要写一个值"] = "%s needs a value"
+	enText["plugin init 只接受一个插件 ID: %s"] = "plugin init accepts only one plugin ID: %s"
+	enText["plugin init 需要指定插件 ID"] = "plugin init requires a plugin ID"
 }
 
 func defaultCLIRegistry() *plugin.Registry {
@@ -231,6 +254,8 @@ func RunCLIWithRegistry(args []string, reg *plugin.Registry, stdout, stderr io.W
 		return runCLIPluginInstall(reg, cmd.PluginTarget, stdout, stderr), true
 	case cliKindPluginRemove:
 		return runCLIPluginRemove(reg, cmd.PluginTarget, stdout, stderr), true
+	case cliKindPluginInit:
+		return runCLIPluginInit(cmd, stdout, stderr), true
 	default:
 		return 0, false
 	}
@@ -341,6 +366,18 @@ func runCLIPluginRemove(reg *plugin.Registry, target string, stdout, stderr io.W
 	return 0
 }
 
+func runCLIPluginInit(cmd CLICommand, stdout, stderr io.Writer) int {
+	dir := cmp.Or(cmd.PluginOutDir, cmd.PluginTarget)
+	if err := plugin.Scaffold(cmd.PluginTarget, cmd.PluginPreset, dir); err != nil {
+		fmt.Fprintf(stderr, "mydouyin plugin init: %v\n", err)
+		return 1
+	}
+	fmt.Fprintf(stdout, "CREATED %s\t%s\t%s\n", cmd.PluginTarget, cmd.PluginPreset, dir)
+	fmt.Fprintf(stdout, "检查插件：mydouyin plugin verify %q\n", dir)
+	fmt.Fprintf(stdout, "边改边看：mydouyin --plugin-dev %q\n", dir)
+	return 0
+}
+
 func runCLIPluginVerify(reg *plugin.Registry, target string, probe bool, stdout, stderr io.Writer) int {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
@@ -375,6 +412,18 @@ func runCLIPluginVerify(reg *plugin.Registry, target string, probe bool, stdout,
 		}
 		instances = append(instances, inst)
 		closers = append(closers, inst)
+	} else if ext := strings.ToLower(filepath.Ext(trimmed)); err == nil && (ext == ".zip" || ext == ".mdp") {
+		var inst plugin.Instance
+		bundle, lerr := plugin.BundleFromPath(trimmed)
+		if lerr == nil {
+			inst, lerr = plugin.LoadBundle(bundle, plugin.RuntimeConfig{})
+		}
+		if lerr != nil {
+			fmt.Fprintf(stderr, "mydouyin plugin verify: 加载插件包 %q 失败: %v\n", trimmed, lerr)
+			return 1
+		}
+		instances = append(instances, inst)
+		closers = append(closers, inst)
 	} else {
 		if reg == nil {
 			fmt.Fprintf(stderr, "mydouyin plugin verify: 未找到插件 %q\n", trimmed)
@@ -382,7 +431,7 @@ func runCLIPluginVerify(reg *plugin.Registry, target string, probe bool, stdout,
 		}
 		m, ok := reg.FindByAlias(trimmed)
 		if !ok {
-			fmt.Fprintf(stderr, "mydouyin plugin verify: 未找到插件或目录 %q\n", trimmed)
+			fmt.Fprintf(stderr, "mydouyin plugin verify: 未找到插件、目录或安装包 %q\n", trimmed)
 			return 1
 		}
 		inst, oerr := reg.Open(m.ID)
@@ -421,6 +470,9 @@ func runCLIPluginVerify(reg *plugin.Registry, target string, probe bool, stdout,
 				}
 			}
 			fmt.Fprintf(stdout, "  [%s] %s (%dms) %s\n", stepStatus, st.Name, st.DurationMs, detail)
+		}
+		for _, w := range rep.Warnings {
+			fmt.Fprintf(stdout, "  [WARN] %s\n", w)
 		}
 	}
 	return exitCode
@@ -628,9 +680,47 @@ func parseCLIPluginArgs(rest []string) (CLICommand, error) {
 			return CLICommand{Kind: cliKindHelp}, nil
 		}
 		return CLICommand{Kind: cliKindPluginRemove, PluginTarget: rest[1]}, nil
+	case "init":
+		return parseCLIPluginInitArgs(rest[1:])
 	default:
-		return CLICommand{}, fmt.Errorf("未知 plugin 子命令: %s（支持 market、list、install、remove、verify）", rest[0])
+		return CLICommand{}, fmt.Errorf("未知 plugin 子命令: %s（支持 market、list、install、remove、verify、init）", rest[0])
 	}
+}
+
+func parseCLIPluginInitArgs(rest []string) (CLICommand, error) {
+	cmd := CLICommand{Kind: cliKindPluginInit, PluginPreset: plugin.DefaultScaffoldTemplate}
+	for i := 0; i < len(rest); i++ {
+		name, value, inline := strings.Cut(rest[i], "=")
+		switch name {
+		case "-h", "--help":
+			return CLICommand{Kind: cliKindHelp}, nil
+		case "--template", "--dir":
+			if !inline && i+1 < len(rest) {
+				i++
+				value = rest[i]
+			}
+			if value = strings.TrimSpace(value); value == "" || !inline && strings.HasPrefix(value, "-") {
+				return CLICommand{}, fmt.Errorf("%s 后面要写一个值", name)
+			}
+			if name == "--dir" {
+				cmd.PluginOutDir = value
+			} else {
+				cmd.PluginPreset = value
+			}
+		default:
+			if strings.HasPrefix(name, "-") {
+				return CLICommand{}, fmt.Errorf("未知选项: %s", rest[i])
+			}
+			if cmd.PluginTarget != "" {
+				return CLICommand{}, fmt.Errorf("plugin init 只接受一个插件 ID: %s", rest[i])
+			}
+			cmd.PluginTarget = rest[i]
+		}
+	}
+	if cmd.PluginTarget == "" {
+		return CLICommand{}, errors.New("plugin init 需要指定插件 ID")
+	}
+	return cmd, nil
 }
 
 func filterSystemArgs(args []string) []string {

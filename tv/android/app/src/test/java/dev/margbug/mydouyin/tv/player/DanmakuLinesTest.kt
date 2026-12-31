@@ -37,6 +37,7 @@ import dev.margbug.mydouyin.tv.ui.AppViewModel
 import dev.margbug.mydouyin.tv.ui.CoreUi
 import dev.margbug.mydouyin.tv.ui.LocalIsTv
 import dev.margbug.mydouyin.tv.ui.SettingsPane
+import android.os.SystemClock
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.test.TestScope
 import okhttp3.mockwebserver.Dispatcher
@@ -91,6 +92,21 @@ class DanmakuLinesTest {
 
         settings = settings.copy(danmakuLines = 0)
         assertTrue("自动 fills the whole area", lanes() > 6)
+    }
+
+    @Test
+    fun aQuietLiveRoomStillShowsItsNextLine() {
+        val pb = PlaybackController(compose.activity, TestScope(), { null }, { TvSettings() }, {})
+        val session = PlaySession("s", Mode.LIVE, "v", streamUrl = "", isLive = true, danmaku = DanmakuInfo(supported = true, mode = DanmakuMode.LIVE))
+        pb.applyOpenedState(session, PlayRequest(session.source, session.id))
+        compose.mainClock.autoAdvance = false
+        compose.setContent { Box(Modifier.size(960.dp, 540.dp)) { DanmakuLayer(pb, TvSettings(), live = true) } }
+        compose.mainClock.advanceTimeBy(5_000)
+        val now = SystemClock.uptimeMillis()
+        pb.danmaku.pushLive(DanmakuItem(text = "来了"), now)
+        assertTrue(pb.danmaku.tick(now, paused = true).isEmpty())
+        compose.mainClock.advanceTimeBy(200)
+        assertEquals(listOf("来了"), pb.danmaku.tick(now, paused = true).map { it.text })
     }
 
     @Test

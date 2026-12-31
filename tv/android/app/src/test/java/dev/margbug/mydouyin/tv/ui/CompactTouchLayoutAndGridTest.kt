@@ -2,6 +2,7 @@ package dev.margbug.mydouyin.tv.ui
 
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.swipeDown
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.SemanticsMatcher
@@ -164,6 +165,7 @@ class CompactTouchLayoutAndGridTest {
             isAccessible = true
             invoke(vm, CoreUi.Ready)
         }
+        vm.listWebLogins()
         vm.selectMode(mode)
         compose.setContent { CompositionLocalProvider(LocalIsTv provides isTv) { AppRoot(vm) } }
         awaitResponse { vm.feeds["${mode.id}/${vm.channelId}"]?.load is Load.Ready }
@@ -220,14 +222,14 @@ class CompactTouchLayoutAndGridTest {
 
     @Test fun modeDeckBottomSheetDismissesOnBackdropAndSwitchesChannelsAndModes() {
         openBrowse()
-        compose.onNodeWithText("发现").performClick()
+        compose.onNodeWithText("发现").performTouchInput { longClick() }
         compose.onNodeWithText("切换平台").assertIsDisplayed()
         compose.onNodeWithContentDescription("关闭").performClick()
         compose.onNodeWithText("切换平台").assertDoesNotExist()
         compose.onNodeWithText("热门").performClick()
         awaitResponse { vm.feeds["bili/hot"]?.load is Load.Ready }
         compose.onNodeWithText("热门第1次").assertIsDisplayed()
-        compose.onNodeWithText("发现").performClick()
+        compose.onNodeWithText("发现").performTouchInput { longClick() }
         compose.onNodeWithText("切换平台").assertIsDisplayed()
         compose.onNodeWithText("红果").performClick()
         compose.onNodeWithText("切换平台").assertDoesNotExist()
@@ -339,8 +341,11 @@ class CompactTouchLayoutAndGridTest {
         compose.onNodeWithText("发现").performClick()
         assertEquals(Page.FEED, vm.page)
         compose.onNodeWithText("热门第2次").assertIsDisplayed()
+        // 发现 tapped where it already shows reloads the tab (#1755).
         compose.onNodeWithText("发现").performClick()
-        compose.onNodeWithText("切换平台").assertIsDisplayed()
+        awaitResponse { popularRequests.get() == 3 && !vm.browseRefreshing }
+        compose.onNodeWithText("热门第3次").assertIsDisplayed()
+        compose.onNodeWithText("切换平台").assertDoesNotExist()
     }
 
     @Test fun phoneSearchAlignsPosterWithLandscapeVideosAndBackDismissesDrawerFirst() {
@@ -364,7 +369,7 @@ class CompactTouchLayoutAndGridTest {
         assertEquals(2, layouts.single().layoutInput.maxLines)
         compose.onNodeWithText("发现").performClick()
         assertEquals(Page.FEED, vm.page)
-        compose.onNodeWithText("发现").performClick()
+        compose.onNodeWithText("发现").performTouchInput { longClick() }
         compose.onNodeWithText("切换平台").assertIsDisplayed()
         compose.runMain { compose.activity.onBackPressedDispatcher.onBackPressed() }
         compose.onNodeWithText("切换平台").assertDoesNotExist()
@@ -376,7 +381,7 @@ class CompactTouchLayoutAndGridTest {
         openBrowse()
         compose.onNodeWithText("发现").assertIsDisplayed()
         compose.onNodeWithContentDescription("MyBili · 切换模式").assertDoesNotExist()
-        compose.onNodeWithText("发现").performClick()
+        compose.onNodeWithText("发现").performTouchInput { longClick() }
         compose.onNodeWithText("切换平台").assertIsDisplayed()
         compose.onNodeWithText("切换模式").assertDoesNotExist()
         compose.runMain { compose.activity.onBackPressedDispatcher.onBackPressed() }

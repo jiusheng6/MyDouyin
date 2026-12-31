@@ -142,7 +142,11 @@ func (p *streamPlayer) Play() {
 	}
 	p.paused = false
 }
-func (p *streamPlayer) Pause()        { p.paused = true }
+func (p *streamPlayer) Pause() { p.paused = true }
+
+// Window is what of a broadcast can be sought in (media.Live.Window).
+func (p *streamPlayer) Window() (start, end time.Duration) { return p.live.Window() }
+
 func (p *streamPlayer) Playing() bool { return !p.paused && !p.closed && p.Err() == nil }
 func (p *streamPlayer) Err() error {
 	if p.err != nil {

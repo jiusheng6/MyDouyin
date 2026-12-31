@@ -20,11 +20,12 @@ type fakeTwitterHostPlugin struct {
 
 func newFakeTwitterHostManifest() plugin.Manifest {
 	return plugin.Manifest{
-		ID:      "twitter",
-		Name:    "X",
-		Label:   "X",
-		Version: "1.0.0",
-		Layout:  plugin.LayoutTimeline,
+		ID:       "twitter",
+		Name:     "X",
+		Label:    "X",
+		Version:  "1.0.0",
+		Layout:   plugin.LayoutTimeline,
+		Timeline: builtinManifest("twitter").Timeline,
 		Capabilities: []string{
 			plugin.CapCatalog,
 			plugin.CapSearch,
@@ -258,11 +259,11 @@ func TestPluginProfileMetaHandleAndNeutralCookieAuth(t *testing.T) {
 	}
 
 	// Verify XHS formatting stays intact and non-@ IDs on other plugins use neutral label.
-	xhsMeta := pluginUserProfileMeta("xhs", &plugin.UserProfile{RedID: "12345", Location: "上海"})
+	xhsMeta := pluginUserProfileMeta(builtinManifest("xhs"), &plugin.UserProfile{RedID: "12345", Location: "上海"})
 	if len(xhsMeta) != 2 || xhsMeta[0] != "小红书号：12345" || xhsMeta[1] != "IP属地：上海" {
 		t.Fatalf("xhs meta = %q, want Xiaohongshu labels preserved", xhsMeta)
 	}
-	otherMeta := pluginUserProfileMeta("other", &plugin.UserProfile{RedID: "u99", Location: "Tokyo"})
+	otherMeta := pluginUserProfileMeta(plugin.Manifest{ID: "other"}, &plugin.UserProfile{RedID: "u99", Location: "Tokyo"})
 	if len(otherMeta) != 2 || otherMeta[0] != "账号：u99" || otherMeta[1] != "Tokyo" {
 		t.Fatalf("other meta = %q, want neutral account/location labels", otherMeta)
 	}

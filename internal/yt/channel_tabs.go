@@ -66,7 +66,13 @@ func (c *Client) ChannelTab(ctx context.Context, channelID string, tab ChannelTa
 	if continuation != "" {
 		body = map[string]any{"continuation": continuation}
 	}
-	doc, err := c.postInnerTube(ctx, "browse", body)
+	var doc map[string]any
+	var err error
+	if c.hasWebCookie() {
+		doc, err = c.postWebAs(ctx, "browse", body, c.webCookie())
+	} else {
+		doc, err = c.postInnerTube(ctx, "browse", body)
+	}
 	if err != nil {
 		return ChannelInfo{}, err
 	}
@@ -76,6 +82,9 @@ func (c *Client) ChannelTab(ctx context.Context, channelID string, tab ChannelTa
 		return info, nil
 	}
 	parseChannelHeader(doc, &info)
+	if c.hasWebCookie() {
+		info.Subscribed = tvSubscribed(doc, channelID)
+	}
 	c.rememberAvatar(info.ID, info.Name, info.Avatar)
 	var selected ChannelTab
 	info.Tabs, selected = parseChannelTabs(doc)

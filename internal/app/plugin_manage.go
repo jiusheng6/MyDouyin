@@ -5,8 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -42,6 +44,9 @@ func (a *app) updatablePluginItems() []plugin.MarketItem {
 		id := strings.TrimSpace(it.ID)
 		if id == "" || strings.TrimSpace(it.Version) == "" {
 			continue
+		}
+		if !it.Official && (it.ReplacesOfficial || plugin.IsOfficialID(id)) {
+			continue // only the official market updates an official plugin
 		}
 		inst, ok := reg.Manifest(id)
 		if !ok || strings.TrimSpace(inst.Version) == "" {
@@ -240,6 +245,7 @@ func (a *app) settingsPluginsBody(s *settingsUI) {
 				it := it
 				inst, isInstalled := installedMap[it.ID]
 				a.renderMarketSearchRow(s, it, inst, isInstalled)
+				a.pluginConsentPanel(c, it.ID)
 			}
 		})
 		return
@@ -282,6 +288,7 @@ func (a *app) settingsPluginsBody(s *settingsUI) {
 	if a.pluginSourcesOpen {
 		a.pluginSourcesPanel(c)
 	}
+	a.pluginConsentPanel(c, "")
 
 	// 2. Updates waiting, only while there are some.
 	if updatable := a.updatablePluginItems(); len(updatable) > 0 {
@@ -335,6 +342,7 @@ func (a *app) settingsPluginsBody(s *settingsUI) {
 				}
 				inst, isInstalled := installedMap[it.ID]
 				a.renderMarketCard(c, it, inst, isInstalled)
+				a.pluginConsentPanel(c, it.ID)
 			}
 		})
 	}
@@ -438,19 +446,23 @@ func (a *app) renderMarketSearchRow(s *settingsUI, it plugin.MarketItem, inst pl
 	c := s.c
 	label := marketItemLabel(it)
 	desc := marketItemDesc(it)
+	if host := marketSourceHost(it); host != "" {
+		desc = host + " · " + desc
+	}
 	pulling := a.pluginInstalling != nil && a.pluginInstalling[it.ID]
+	asking := a.pluginConsentFor(it.ID) != nil
 	hasUpdate := isInstalled && it.Version != "" && inst.Version != "" && plugin.CompareVersions(it.Version, inst.Version) > 0
 	s.row(label, desc, func() {
 		ui.Row(c.Key("plg-srch-act-" + it.ID)).Gap(8).AlignItems(ui.Center).Children(func() {
 			if !isInstalled {
-				btnLbl := onOff(pulling, "安装中…", "一键安装")
-				if ui.Button(c.Key("plg-srch-inst-"+it.ID), tl(btnLbl)).Disabled(pulling).Clicked() {
+				btnLbl := pluginInstallLabel(pulling, asking, "一键安装")
+				if ui.Button(c.Key("plg-srch-inst-"+it.ID), tl(btnLbl)).Disabled(pulling || asking).Clicked() {
 					a.pullAndInstallMarketItem(it)
 				}
 			} else {
 				if hasUpdate {
-					updLbl := onOff(pulling, "安装中…", "更新")
-					if ui.Button(c.Key("plg-srch-upd-"+it.ID), tl(updLbl)).Disabled(pulling).Clicked() {
+					updLbl := pluginInstallLabel(pulling, asking, "更新")
+					if ui.Button(c.Key("plg-srch-upd-"+it.ID), tl(updLbl)).Disabled(pulling || asking).Clicked() {
 						a.pullAndInstallMarketItem(it)
 					}
 				}
@@ -474,6 +486,7 @@ func (a *app) renderMarketCard(c *ui.Context, it plugin.MarketItem, inst plugin.
 	label := marketItemLabel(it)
 	desc := marketItemDesc(it)
 	pulling := a.pluginInstalling[it.ID]
+	asking := a.pluginConsentFor(it.ID) != nil
 	verifying := a.pluginVerifying[it.ID]
 	prefsOpen := isInstalled && a.pluginPrefsOpen == it.ID
 
@@ -515,6 +528,9 @@ func (a *app) renderMarketCard(c *ui.Context, it plugin.MarketItem, inst plugin.
 				if !it.Official {
 					marketPill(c, "第三方", pal.press, pal.muted)
 				}
+				if host := marketSourceHost(it); host != "" {
+					rawText(c, host).FontSize(11.5).TextColor(pal.muted).Shrink(1).MinWidth(0).SingleLine().Tooltip(rawStr(host))
+				}
 				if verifying {
 					ui.Text(c, tl("校验中…")).FontSize(11.5).TextColor(pal.muted).SingleLine()
 				}
@@ -534,12 +550,12 @@ func (a *app) renderMarketCard(c *ui.Context, it plugin.MarketItem, inst plugin.
 
 		ui.Row(c.Key("plg-act-" + it.ID)).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
 			if !isInstalled {
-				if pluginActionButton(c, "plg-install-"+it.ID, onOff(pulling, "安装中…", "一键安装"), label, false, !pulling) {
+				if pluginActionButton(c, "plg-install-"+it.ID, pluginInstallLabel(pulling, asking, "一键安装"), label, false, !pulling && !asking) {
 					a.pullAndInstallMarketItem(it)
 				}
 				return
 			}
-			if hasUpdate && pluginActionButton(c, "plg-upd-"+it.ID, onOff(pulling, "安装中…", "更新"), "", true, !pulling) {
+			if hasUpdate && pluginActionButton(c, "plg-upd-"+it.ID, pluginInstallLabel(pulling, asking, "更新"), "", true, !pulling && !asking) {
 				a.pullAndInstallMarketItem(it)
 			}
 			if ui.Button(c.Key("plg-open-"+it.ID), tl("打开")).Clicked() {
@@ -629,9 +645,159 @@ func marketPill(c *ui.Context, key string, bg, fg ui.Color) {
 	})
 }
 
+// marketSourceHost is the host of the subscription it came from, empty for the
+// official market's plugins and those installed from a link or a file.
+func marketSourceHost(it plugin.MarketItem) string {
+	u, err := url.Parse(it.Source)
+	if err != nil {
+		return ""
+	}
+	return u.Host
+}
+
+func pluginInstallLabel(pulling, asking bool, idle string) string {
+	if asking {
+		return "等待确认"
+	}
+	return onOff(pulling, "安装中…", idle)
+}
+
+// pluginConsent is a downloaded plugin that is not official, waiting for
+// 确认安装. What is confirmed is this very bundle: nothing is fetched again.
+type pluginConsent struct {
+	itemID   string // its card in 插件市场, "" for one pulled by link or path
+	source   string
+	bundle   plugin.Bundle
+	manifest plugin.Manifest
+	perms    plugin.Permissions
+}
+
+// pluginConsents are those waiting in each window, one per itemID.
+var pluginConsents = struct {
+	sync.Mutex
+	of map[*app]map[string]*pluginConsent
+}{of: map[*app]map[string]*pluginConsent{}}
+
+func (a *app) pluginConsentFor(itemID string) *pluginConsent {
+	pluginConsents.Lock()
+	defer pluginConsents.Unlock()
+	return pluginConsents.of[a][itemID]
+}
+
+// takePluginConsent ends the wait on itemID's plugin and returns it.
+func (a *app) takePluginConsent(itemID string) *pluginConsent {
+	pluginConsents.Lock()
+	defer pluginConsents.Unlock()
+	p := pluginConsents.of[a][itemID]
+	delete(pluginConsents.of[a], itemID)
+	if len(pluginConsents.of[a]) == 0 {
+		delete(pluginConsents.of, a)
+	}
+	return p
+}
+
+// askPluginInstall shows what bundle may reach and installs nothing until
+// 确认安装 is pressed.
+func (a *app) askPluginInstall(itemID, source string, bundle plugin.Bundle) error {
+	perms, err := plugin.BundlePermissions(bundle)
+	if err != nil {
+		return err
+	}
+	p := &pluginConsent{itemID: itemID, source: source, bundle: bundle, perms: perms}
+	if err := json.Unmarshal(bundle.ManifestJSON, &p.manifest); err != nil {
+		return err
+	}
+	if u, err := url.Parse(source); err == nil && u.User != nil {
+		p.source = u.Redacted()
+	}
+	pluginConsents.Lock()
+	defer pluginConsents.Unlock()
+	if pluginConsents.of[a] == nil {
+		pluginConsents.of[a] = map[string]*pluginConsent{}
+	}
+	pluginConsents.of[a][itemID] = p
+	return nil
+}
+
+func (a *app) confirmPluginInstall(itemID string) {
+	p := a.takePluginConsent(itemID)
+	if p == nil {
+		return
+	}
+	m, err := a.applyInstalledBundle(p.bundle)
+	if err != nil {
+		a.toast = "安装插件失败：" + err.Error()
+		return
+	}
+	if itemID == "" {
+		a.pluginMarketDraft = ""
+		a.toast = fmt.Sprintf("已拉取并安装：%s", pluginDisplayLabel(m))
+	}
+}
+
+// pluginConsentPanel is where a plugin that is not official says where it is
+// from and what it may reach, with 确认安装 and 取消; nothing when none waits.
+func (a *app) pluginConsentPanel(c *ui.Context, itemID string) {
+	p := a.pluginConsentFor(itemID)
+	if p == nil {
+		return
+	}
+	id := strings.TrimSpace(p.manifest.ID)
+	ui.Column(c.Key("plg-consent-"+itemID)).Margin(8, 14, 12, 14).Padding(12, 14, 12, 14).Gap(7).Radius(10).
+		Background(pal.accent.Alpha(0.08)).Border(1, pal.accent.Alpha(0.35)).Children(func() {
+		ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
+			ui.Text(c, tl("安装前请确认权限")).FontSize(13).FontWeight(boldWeight(600)).TextColor(pal.strong).SingleLine()
+			if p.perms.HasHighRisk {
+				marketPill(c, "高风险权限", pal.accent.Alpha(0.14), pal.accent)
+			}
+		})
+		name := pluginFirstNonEmpty(p.manifest.Label, p.manifest.Name, id) + " (" + id + ")"
+		if v := strings.TrimSpace(p.manifest.Version); v != "" {
+			name += " v" + strings.TrimPrefix(v, "v")
+		}
+		rawText(c, name).FontSize(12.5).TextColor(pal.text)
+		ui.Row(c).Gap(8).Children(func() {
+			ui.Text(c, tl("插件来源")).FontSize(12).TextColor(pal.muted).Shrink(0).SingleLine()
+			rawText(c, p.source).FontSize(12).TextColor(pal.text).Grow(1).Shrink(1).MinWidth(0)
+		})
+		if plugin.IsOfficialID(id) {
+			ui.Text(c, tl("它和官方插件用同一个 ID，安装后会替换官方插件")).FontSize(12).FontWeight(boldWeight(600)).TextColor(pal.accent)
+		}
+		for _, line := range p.perms.Summary() {
+			ui.Text(c, tl(line)).FontSize(12).TextColor(pal.text)
+		}
+		ui.Row(c).Margin(4, 0, 0, 0).Gap(8).Justify(ui.End).AlignItems(ui.Center).Children(func() {
+			if ui.Button(c.Key("plg-consent-no-"+itemID), tl("取消")).Clicked() {
+				a.takePluginConsent(itemID)
+			}
+			if pluginActionButton(c, "plg-consent-yes-"+itemID, "确认安装", "", true, true) {
+				a.confirmPluginInstall(itemID)
+			}
+		})
+	})
+}
+
+// installPulledItem installs the bundle downloaded for it at once when it is
+// official, and asks first when it is not.
+func (a *app) installPulledItem(it plugin.MarketItem, bundle plugin.Bundle, silent bool) error {
+	id := strings.TrimSpace(it.ID)
+	var m plugin.Manifest
+	if err := json.Unmarshal(bundle.ManifestJSON, &m); err != nil {
+		return err
+	}
+	if strings.TrimSpace(m.ID) != id {
+		return fmt.Errorf("市场里的 %s 下载到的插件包是 %q", id, m.ID)
+	}
+	if !it.Official {
+		return a.askPluginInstall(id, cmp.Or(it.Source, it.DownloadURL), bundle)
+	}
+	_, err := a.applyInstalledBundleOpts(bundle, silent)
+	return err
+}
+
 func (a *app) pullAndInstallMarketItem(it plugin.MarketItem) {
 	id := strings.TrimSpace(it.ID)
-	if id == "" {
+	if id == "" || a.pluginConsentFor(id) != nil {
 		return
 	}
 	if a.pluginInstalling == nil {
@@ -655,7 +821,7 @@ func (a *app) pullAndInstallMarketItem(it plugin.MarketItem) {
 				a.toast = "拉取插件失败：" + err.Error()
 				return
 			}
-			if _, ierr := a.applyInstalledBundle(bundle); ierr != nil {
+			if ierr := a.installPulledItem(it, bundle, false); ierr != nil {
 				a.toast = "安装插件失败：" + ierr.Error()
 			}
 		})
@@ -706,13 +872,9 @@ func (a *app) pullFromURLInput(rawInput string) {
 				a.toast = "拉取安装失败：" + err.Error()
 				return
 			}
-			m, ierr := a.applyInstalledBundle(bundle)
-			if ierr != nil {
+			if ierr := a.askPluginInstall("", target, bundle); ierr != nil {
 				a.toast = "安装插件失败：" + ierr.Error()
-				return
 			}
-			a.pluginMarketDraft = ""
-			a.toast = fmt.Sprintf("已拉取并安装：%s", pluginDisplayLabel(m))
 		})
 	}()
 }
@@ -721,6 +883,8 @@ func (a *app) autoInstallUpdatablePlugins() {
 	a.updateAllPlugins(true)
 }
 
+// updateAllPlugins updates what has a newer version. A plugin that is not
+// official asks first, so a silent update leaves it to the user.
 func (a *app) updateAllPlugins(silent bool) {
 	items := a.updatablePluginItems()
 	if len(items) == 0 {
@@ -733,7 +897,7 @@ func (a *app) updateAllPlugins(silent bool) {
 	for _, it := range items {
 		it := it
 		id := strings.TrimSpace(it.ID)
-		if id == "" || a.pluginInstalling[id] {
+		if id == "" || a.pluginInstalling[id] || silent && !it.Official || a.pluginConsentFor(id) != nil {
 			continue
 		}
 		a.pluginInstalling[id] = true
@@ -763,7 +927,7 @@ func (a *app) updateAllPlugins(silent bool) {
 						}
 					}
 				}
-				if _, ierr := a.applyInstalledBundleOpts(bundle, silent); ierr != nil && !silent {
+				if ierr := a.installPulledItem(it, bundle, silent); ierr != nil && !silent {
 					a.toast = "安装插件失败：" + ierr.Error()
 				}
 			})

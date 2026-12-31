@@ -496,7 +496,7 @@ func (route *proxyRoute) fetchTS(ctx context.Context, target string) ([]byte, er
 		if err != nil {
 			return nil, err
 		}
-		if err := decryptHLSSegment(data, key, seg.iv, seg.seq); err != nil {
+		if err := DecryptHLSSegment(data, key, seg.iv, seg.seq); err != nil {
 			return nil, err
 		}
 	}

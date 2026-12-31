@@ -9,6 +9,7 @@ var enTextComicReader1300 = map[string]string{
 	"收窄条漫宽度":   "Narrow strip width",
 	"加宽条漫宽度":   "Widen strip width",
 	"条漫阅读宽度滑块": "Strip reading width slider",
+	"跳转到指定页":   "Go to page",
 
 	"Ctrl + 滚轮缩放漫画": "Ctrl + wheel zooms comics",
 	"漫画滚轮缩放开关":      "Comic wheel zoom toggle",

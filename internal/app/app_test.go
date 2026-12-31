@@ -2716,7 +2716,7 @@ func TestBarExtras(t *testing.T) {
 		sent = append(sent, fmt.Sprint("later ", id, " ", on))
 		return <-answer
 	}
-	a.sendDanmaku = func(id string, at time.Duration, text string) error {
+	a.sendDanmaku = func(id, _ string, at time.Duration, text string) error {
 		sent = append(sent, "dm "+id+" "+text)
 		return <-answer
 	}
@@ -2813,7 +2813,7 @@ func TestPipProgressAndSteps(t *testing.T) {
 	a := withRoots(&app{pages: []*page{p}})
 	a.setPip(true)
 	pt := newPipTester(a, 480, 270)
-	pt.Move(240, 100)
+	pt.Move(240, 200)
 	pt.Frame()
 	r, ok := pt.Find("进度")
 	if !ok {

@@ -1,5 +1,9 @@
 package dev.margbug.mydouyin.tv.ui
 
+import android.view.TextureView
+import androidx.core.view.allViews
+import dev.margbug.mydouyin.tv.player.VideoOrientation
+import dev.margbug.mydouyin.tv.player.VideoOrientationStore
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.geometry.Offset
@@ -156,6 +160,20 @@ class PhoneOverlay1032UiTest {
         compose.idleMain()
         compose.onNodeWithTag(SHORT_CAPTION_TAG).assertDoesNotExist()
         compose.onNodeWithTag(SHORT_RAIL_TAG).assertExists()
+    }
+
+    /** 画面方向 is one choice for every player, so the 更多 sheet of the feed in the shell has it as well. */
+    @Test fun theMoreSheetTurnsThePicture() {
+        recommend()
+        try {
+            compose.onNodeWithContentDescription("分享和更多").performClick()
+            compose.idleMain()
+            compose.onNodeWithText("顺时针旋转 90°").performScrollTo().performClick()
+            compose.idleMain()
+            assertTrue(compose.runMain { compose.activity.window.decorView.allViews.any { it is TextureView } })
+        } finally {
+            compose.runMain { VideoOrientationStore.set(compose.activity, VideoOrientation()) }
+        }
     }
 
     @Test fun topBarShowsWholeOrItsSearchAloneOrNothingAndBackBringsItBack() {

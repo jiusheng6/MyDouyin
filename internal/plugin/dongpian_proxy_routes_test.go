@@ -82,6 +82,29 @@ func TestDongpianUsesSystemProxyWhenOverseasProxyIsDead(t *testing.T) {
 	}
 }
 
+// 懂片帝's CDN turns away some countries with a bare 403: the next route is
+// tried, and with none left the message says what to do (#1847).
+func TestDongpianLeavesARouteItsRegionIsRefusedOn(t *testing.T) {
+	refuses := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "<html>403 ERROR</html>", http.StatusForbidden)
+	}))
+	t.Cleanup(refuses.Close)
+	var hits atomic.Int32
+	inst := dongpianBehindProxy(t, refuses.URL)
+	if err := netproxy.SetRuntimeSystemProxy(dongpianDetailProxy(t, &hits)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := inst.Detail(context.Background(), "av_mengxiang"); err != nil || hits.Load() != 1 {
+		t.Fatalf("err = %v, next route hits = %d, want it to answer once", err, hits.Load())
+	}
+	if err := netproxy.SetRuntimeSystemProxy(refuses.URL); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := inst.Detail(context.Background(), "av_mengxiang"); err == nil || !strings.Contains(err.Error(), "所在地区") {
+		t.Fatalf("err = %v, want the region named", err)
+	}
+}
+
 func TestDongpianPrefersLiveOverseasProxy(t *testing.T) {
 	var overseas, system atomic.Int32
 	inst := dongpianBehindProxy(t, dongpianDetailProxy(t, &overseas))

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"douyin/internal/davsync"
+	"douyin/internal/securestore"
 	"douyin/internal/tvbox"
 )
 
@@ -75,7 +76,7 @@ func (c *Core) webdavPath() string { return filepath.Join(c.env.profileDir, "web
 
 func (c *Core) loadWebDAV() webdavConfig {
 	var cfg webdavConfig
-	if b, err := os.ReadFile(c.webdavPath()); err == nil {
+	if b, err := securestore.ReadFile(c.webdavPath()); err == nil {
 		_ = json.Unmarshal(b, &cfg) // a damaged file leaves the fields empty
 	}
 	return cfg
@@ -225,7 +226,7 @@ func (c *Core) webdavRestore(r *http.Request) (any, error) {
 // empty when there is none or it does not parse.
 func (c *Core) localTVBoxState() tvbox.State {
 	var st tvbox.State
-	if b, err := os.ReadFile(filepath.Join(filepath.Dir(c.env.profileDir), filepath.FromSlash(tvboxStatePath))); err == nil {
+	if b, err := securestore.ReadFile(filepath.Join(filepath.Dir(c.env.profileDir), filepath.FromSlash(tvboxStatePath))); err == nil {
 		if json.Unmarshal(b, &st) != nil {
 			return tvbox.State{}
 		}
@@ -285,7 +286,7 @@ func (c *Core) accountFiles() []davsync.File {
 		if !davsync.IsAccountPath(rel) {
 			continue
 		}
-		if b, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel))); err == nil && len(b) > 0 {
+		if b, err := securestore.ReadFile(filepath.Join(root, filepath.FromSlash(rel))); err == nil && len(b) > 0 {
 			out = append(out, davsync.File{Path: rel, Data: b})
 		}
 	}

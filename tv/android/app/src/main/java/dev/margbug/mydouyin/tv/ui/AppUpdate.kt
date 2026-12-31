@@ -113,7 +113,19 @@ internal fun validateApkArchive(
     else -> null
 }
 
+/**
+ * Whether the ROM refuses installs made from inside an app, whatever the APK. MIUI TV on Android 6 answers
+ * STATUS=7 · INSTALL_FAILED_USER_RESTRICTED: Failed INSTALL_CANCELED_BY_USER for one that adb installs (#1200).
+ */
+internal fun isUserRestricted(status: Int, statusMessage: String?): Boolean =
+    status == PackageInstaller.STATUS_FAILURE_INCOMPATIBLE && statusMessage != null &&
+        ("INSTALL_FAILED_USER_RESTRICTED" in statusMessage || "INSTALL_CANCELED_BY_USER" in statusMessage)
+
 internal fun installEventFromStatus(status: Int, statusMessage: String?): ApkInstallEvent {
+    if (isUserRestricted(status, statusMessage)) {
+        val reason = "系统拦截了应用内安装（常见于小米 MIUI），请在系统的安全设置或应用管理里允许本应用安装应用，或手动安装"
+        return ApkInstallEvent.Failed(withDetail(reason, statusDetail(status, statusMessage)))
+    }
     val reason = when (status) {
         PackageInstaller.STATUS_PENDING_USER_ACTION -> return ApkInstallEvent.PendingUserAction
         PackageInstaller.STATUS_SUCCESS -> return ApkInstallEvent.Succeeded
@@ -179,7 +191,8 @@ internal fun readableByOthers(cacheDir: File, apk: File) {
  * Hands a checked APK to Android's [PackageInstaller.Session] so the full archive is staged inside
  * the system installer before our app leaves the foreground (#410), avoiding LMK process death,
  * cache eviction, and OEM FileProvider/file:// parse failures. Falls back to ACTION_VIEW if session
- * creation or commit throws, or if the committed session never answers (#975).
+ * creation or commit throws, or if the committed session never answers (#975). Where
+ * [prefersActionViewInstall] says so, ACTION_VIEW goes first and the session is the fallback.
  */
 object ApkInstall {
     internal const val TAG = "ApkInstall"
@@ -190,6 +203,7 @@ object ApkInstall {
         "com.miui.packageinstaller",
         "com.miui.global.packageinstaller",
     )
+    private const val GOOGLE_INSTALLER_PACKAGE = "com.google.android.packageinstaller"
     private val XIAOMI_BRANDS = setOf("xiaomi", "redmi", "poco")
 
     /**
@@ -351,12 +365,12 @@ object ApkInstall {
         return packages.toList()
     }
 
-    private fun hasMiuiPackageInstaller(context: Context): Boolean {
+    private fun systemInstallers(context: Context): List<String> {
         val probe = Intent(Intent.ACTION_VIEW).setDataAndType(
             Uri.parse("content://${context.packageName}.update/probe.apk"),
             APK_MIME_TYPE,
         )
-        return resolveInstallerPackages(context, probe).any { it in MIUI_INSTALLER_PACKAGES }
+        return resolveInstallerPackages(context, probe)
     }
 
     /**
@@ -365,8 +379,13 @@ object ApkInstall {
      * is enabled: its confirmation trampoline flashes briefly and exits silently without installing
      * or emitting a retryable error (#1320). On Android 7+ (API 24+, where FileProvider content://
      * URIs work), launch MIUI/HyperOS directly through ACTION_VIEW + FileProvider + ClipData +
-     * explicit URI read grants instead of committing a session first; API 22/23 legacy builds and
-     * non-MIUI devices keep the PackageInstaller.Session primary path (#410).
+     * explicit URI read grants instead of committing a session first.
+     *
+     * Android's installer shows its progress and 完成 / 打开 pages only for an APK it was asked to
+     * open. For a session its confirmation closes at 安装, and as the update then kills this app, the
+     * user is left on the home screen with nothing said (#1739, a Shield TV on Android 9). So Google's
+     * own installer gets ACTION_VIEW too. API 22/23 and the installers TV makers changed keep the
+     * PackageInstaller.Session primary path (#410).
      */
     internal fun prefersActionViewInstall(
         context: Context,
@@ -375,7 +394,7 @@ object ApkInstall {
         brand: String = Build.BRAND.orEmpty(),
     ): Boolean {
         if (sdkInt < Build.VERSION_CODES.N) return false
-        if (hasMiuiPackageInstaller(context)) return true
+        if (systemInstallers(context).any { it in MIUI_INSTALLER_PACKAGES || it == GOOGLE_INSTALLER_PACKAGE }) return true
         if (isMiuiOrHyperOs()) return true
         return sdkInt >= Build.VERSION_CODES.Q && isXiaomiDevice(manufacturer, brand)
     }
@@ -395,7 +414,7 @@ object ApkInstall {
             if (viewResult !is ApkInstallResult.Failed) {
                 return viewResult
             }
-            Log.w(TAG, "ACTION_VIEW install failed on MIUI/Xiaomi (${viewResult.message}), falling back to PackageInstaller.Session")
+            Log.w(TAG, "ACTION_VIEW install failed (${viewResult.message}), falling back to PackageInstaller.Session")
             return try {
                 val sessionId = installViaSession(context, apk)
                 main.postDelayed({ fallBackIfUnanswered(context, sessionId, apk) }, COMMIT_ANSWER_TIMEOUT_MS)
@@ -671,6 +690,13 @@ class ApkInstallReceiver : BroadcastReceiver() {
             apk != null &&
             fallbackToActionView(context, apk, detail)
         ) {
+            return
+        }
+        // The system's own installer screen is not held to that. It never answers here, so this cannot go round (#1200).
+        if (isUserRestricted(status, message) && apk != null &&
+            ApkInstall.startViaActionView(context, apk) is ApkInstallResult.StartedFallback
+        ) {
+            ApkInstall.emitEvent(ApkInstallEvent.PendingUserAction)
             return
         }
         ApkInstall.emitEvent(installEventFromStatus(status, message))

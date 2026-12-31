@@ -207,8 +207,18 @@ func TestAppRecommendErrorsReadInChinese(t *testing.T) {
 	if _, err := c.AppRecommend()(); err == nil || strings.Contains(err.Error(), "opendy") {
 		t.Errorf("429 = %v", err)
 	}
-	if err := appFeedError(&osdk.APIError{HTTPStatus: 200, StatusCode: 10000}); errors.Is(err, ErrVerify) || strings.Contains(err.Error(), "opendy") {
+	if err := appFeedError("App 推荐", &osdk.APIError{HTTPStatus: 200, StatusCode: 10000}); errors.Is(err, ErrVerify) || strings.Contains(err.Error(), "opendy") {
 		t.Errorf("held for verification = %v: the web's verification does not lift the App's", err)
+	}
+}
+
+// Pages with nothing to show are Douyin holding App 推荐 back, not its end:
+// an empty list read as 这个频道还没有视频 (#1777).
+func TestAppRecommendWithNothingToShowSaysSo1777(t *testing.T) {
+	t.Parallel()
+	c := appClient(t, func(*http.Request, int) (int, []byte) { return 200, appField(5, appField(1, []byte("7"))) })
+	if vs, err := c.AppRecommend()(); err == nil || len(vs) != 0 || !strings.Contains(err.Error(), "App 推荐") {
+		t.Fatalf("%d videos, %v; want the reason", len(vs), err)
 	}
 }
 

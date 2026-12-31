@@ -565,7 +565,7 @@ func (c *Client) pgcPlayURL(ctx context.Context, epID, cid int64, qn int, sdrOnl
 	}
 	for _, vip := range c.vipStreamCandidates() {
 		pb, err := c.pgcPlayURLWithSession(ctx, epID, cid, qn, sdrOnly, vip.Session, true, true)
-		if err == nil && (pb.DASH != nil || strings.TrimSpace(pb.URL) != "") && !vipStreamLooksUnauthed(pb, qn) {
+		if err == nil && (pb.DASH != nil || strings.TrimSpace(pb.URL) != "") && !streamLooksUnauthed(pb, qn) {
 			pb.VIPProviderName = vip.DisplayName()
 			pb.VIPProviderMID = parseMIDInt64(vip.MID)
 			return pb, nil

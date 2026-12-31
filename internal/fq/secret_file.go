@@ -11,11 +11,11 @@ import (
 	"strings"
 	"sync"
 
-	"douyin/internal/atomicfile"
+	"douyin/internal/securestore"
 )
 
-// FileSecretStore persists SecretStore entries in a 0600 JSON file using
-// atomic temp-file writes, for runtimes without an OS keychain (e.g. TV core).
+// FileSecretStore persists SecretStore entries in a 0600 JSON file,
+// sealed by securestore, for runtimes without an OS keychain (e.g. TV core).
 type FileSecretStore struct {
 	mu   sync.RWMutex
 	path string
@@ -39,7 +39,7 @@ func (f *FileSecretStore) readMapLocked() (map[string]string, error) {
 	if f.path == "" {
 		return nil, ErrSecretNotFound
 	}
-	raw, err := os.ReadFile(f.path)
+	raw, err := securestore.ReadFile(f.path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, ErrSecretNotFound
@@ -89,7 +89,7 @@ func (f *FileSecretStore) Set(key, val string) error {
 	if err != nil {
 		return err
 	}
-	return atomicfile.Write(f.path, data, 0o600)
+	return securestore.WriteFile(f.path, data)
 }
 
 func (f *FileSecretStore) Delete(key string) error {
@@ -120,5 +120,5 @@ func (f *FileSecretStore) Delete(key string) error {
 	if err != nil {
 		return err
 	}
-	return atomicfile.Write(f.path, data, 0o600)
+	return securestore.WriteFile(f.path, data)
 }

@@ -14,7 +14,7 @@ fetch() { # maven-path dest-dir
   curl -fsSL --retry 3 -o "$2/${1##*/}" "$maven/$1"
 }
 
-# The upstream engine (xiugou-tv v1.3.3) ships exactly this set.
+# The upstream engine (xiugou-tv v1.6.0) ships exactly this set.
 upstream="$tmp/upstream"
 mkdir -p "$upstream"
 fetch com/github/zhkl0228/unicorn/1.0.15/unicorn-1.0.15.jar "$upstream"

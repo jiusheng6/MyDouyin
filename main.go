@@ -25,6 +25,7 @@ func main() {
 	debug.SetGCPercent(75)
 	debug.SetMemoryLimit(256 << 20)
 	app.InitRuntimePaths()
+	app.ProtectLogins()
 	if code, handled := app.RunCLI(os.Args[1:], os.Stdout, os.Stderr); handled {
 		os.Exit(code)
 	}

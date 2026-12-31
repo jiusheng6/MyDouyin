@@ -360,6 +360,7 @@ func TestSplitSyncSteady1xStaysPinnedAtTargetSpeed(t *testing.T) {
 		{"60fps", time.Second / 60, false, 0, 0},
 		{"24fps rounded down", time.Second / 24, true, 0, 4 * time.Second},
 		{"30fps sound late to start", time.Second / 30, true, 2 * (time.Second / 30), 9 * time.Second},
+		{"25fps sound 39ms ahead", time.Second / 25, true, -39 * time.Millisecond, 6 * time.Second}, // #1829
 		{"23.976fps sound ahead", 1001 * time.Second / 24000, true, -120 * time.Millisecond, 6 * time.Second},
 		{"29.97fps sound ahead", 1001 * time.Second / 30000, true, -120 * time.Millisecond, 6 * time.Second},
 	} {

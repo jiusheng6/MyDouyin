@@ -243,6 +243,8 @@ type biliApp struct {
 	cfg bili.Config
 	img *images
 
+	pagesFolded bool // 分P above a 合集's list folded away (biliPagesAbove)
+
 	preview *biliPreview
 	sponsor *bili.SponsorClient // 空降助手's, made when first asked (#278)
 

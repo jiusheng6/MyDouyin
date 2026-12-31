@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -53,9 +54,15 @@ const (
 	// (readChapter/saveChapterProgress hooks) surfaced through the mode's
 	// chapter endpoints.
 	CapReader = "reader"
+	// CapChapterNotes declares the plugin keeps the account's highlights and
+	// thoughts on a chapter's paragraphs (ChapterNoter).
+	CapChapterNotes = "chapter_notes"
 	// CapAudio declares the plugin's works are listened to (radio, podcasts,
 	// music): the desktop shows its library and history as audio.
 	CapAudio = "audio"
+	// CapTranscript declares the plugin serves official timed transcripts
+	// (transcript hook) for an episode or work.
+	CapTranscript = "transcript"
 	// CapComic declares the plugin serves image-page manga/comic chapters
 	// (comicChapter/saveComicProgress hooks or ComicReader).
 	CapComic = "comic"
@@ -76,6 +83,12 @@ type RuntimeConfig struct {
 	ProfileDir string // directory holding <id>-session.json and <id>-history.json ("" for in-memory)
 	ProxyURL   string // optional outbound HTTP/SOCKS5 proxy URL
 	Direct     bool   // true bypasses ProxyURL and uses direct/system proxy
+
+	// Platform and HostVersion are what host.env() tells the script. An empty
+	// Platform is PlatformDesktop, an empty HostVersion the one SetHostVersion
+	// gave; Reconfigure keeps the earlier value of one left empty.
+	Platform    string
+	HostVersion string
 }
 
 type NetworkPolicy struct {
@@ -90,6 +103,9 @@ type NetworkPolicy struct {
 	// sets: Cloudflare ties cf_clearance to the user agent that earned it.
 	// Streams and covers, which the app loads itself, keep their own.
 	UserAgent string `json:"userAgent,omitempty"`
+	// ForbidsRegions says the site answers 403 to some countries, so a 403
+	// through one route goes on to the next (pluginNetHost.routes).
+	ForbidsRegions bool `json:"forbidsRegions,omitempty"`
 }
 
 // UnmarshalJSON refuses a userAgent that is not printable ASCII, which could
@@ -144,10 +160,18 @@ type OpenMatcher struct {
 }
 
 type Manifest struct {
+	// Schema points an editor at sdk/manifest.schema.json; the host ignores it.
+	Schema  string `json:"$schema,omitempty"`
 	ID      string `json:"id"`
 	Version string `json:"version,omitempty"`
 	// APIVersion is the plugin interface the plugin was written for, 0 for 1.
-	APIVersion  int      `json:"apiVersion,omitempty"`
+	APIVersion int `json:"apiVersion,omitempty"`
+	// Requires names the host features (host_api.go) the plugin cannot run
+	// without: a host lacking one refuses it. OptionalFeatures names those it
+	// does without, having asked host.supports().
+	Requires         []string `json:"requires,omitempty"`
+	OptionalFeatures []string `json:"optionalFeatures,omitempty"`
+
 	Name        string   `json:"name"`
 	Label       string   `json:"label"`
 	Aliases     []string `json:"aliases,omitempty"`
@@ -158,9 +182,13 @@ type Manifest struct {
 	// Layout "waterfall" (LayoutWaterfall): the desktop shows the plugin's
 	// channels in its sidebar and their notes as a masonry of covers, as
 	// xiaohongshu.com does. Layout "timeline" (LayoutTimeline): 3-column
-	// microblog stream, as x.com does.
+	// microblog stream, as x.com does. Layout "video" (LayoutVideo): a
+	// horizontal video community grid with channel pills and channels in
+	// the sidebar, as bilibili.com does.
 	Layout           string         `json:"layout,omitempty"`
 	Player           PlayerSpec     `json:"player,omitzero"`
+	Timeline         *TimelineSpec  `json:"timeline,omitempty"`
+	Profile          ProfileSpec    `json:"profile,omitzero"`
 	CardAspect       string         `json:"cardAspect,omitempty"`
 	Entry            string         `json:"entry,omitempty"`
 	Icon             string         `json:"icon,omitempty"`
@@ -182,6 +210,10 @@ type Manifest struct {
 	IconBytes []byte            `json:"-"`
 	PNGBytes  []byte            `json:"-"`
 	Icons     map[string][]byte `json:"-"`
+
+	// src is the package the manifest was read from, where Verify finds
+	// manifest.json and the icon as their author wrote them.
+	src fs.FS
 }
 
 func (m Manifest) EffectiveGroup() string {
@@ -385,6 +417,9 @@ const LayoutFeed = "feed"
 // LayoutTimeline is Manifest.Layout for a microblog timeline site (MyTwitter).
 const LayoutTimeline = "timeline"
 
+// LayoutVideo is Manifest.Layout for a horizontal video community (MyAcFun).
+const LayoutVideo = "video"
+
 // ContentKindGallery opens a photo post through detail, without episode or stream requests.
 const ContentKindGallery = "gallery"
 
@@ -426,6 +461,7 @@ type QuotedPost struct {
 	Text               string           `json:"text,omitempty"`
 	PosterURL          string           `json:"poster_url,omitempty"`
 	PosterAspect       float64          `json:"poster_aspect,omitempty"`
+	Media              []GalleryImage   `json:"media,omitempty"` // all its pictures, shown once it is opened
 	Playable           bool             `json:"playable,omitempty"`
 	Translation        *PostTranslation `json:"translation,omitempty"`
 	Translatable       bool             `json:"translatable,omitempty"`
@@ -470,7 +506,8 @@ type CatalogCard struct {
 	AuthorVerified     string           `json:"author_verified,omitempty"`
 	AuthorAvatarSquare bool             `json:"author_avatar_square,omitempty"`
 	RepostedBy         string           `json:"reposted_by,omitempty"`
-	ReplyTo            string           `json:"reply_to,omitempty"` // "@handle" of whom a post replies to
+	ReplyTo            string           `json:"reply_to,omitempty"`    // "@handle" of whom a post replies to
+	ReplyToID          string           `json:"reply_to_id,omitempty"` // the post it replies to: under that one in a list, both stand as one thread
 	Pinned             bool             `json:"pinned,omitempty"`
 	LinkCard           *LinkCard        `json:"link_card,omitempty"`
 	TimeText           string           `json:"time_text,omitempty"`
@@ -745,6 +782,15 @@ type EpisodeItem struct {
 	PositionSec     float64 `json:"position_sec,omitempty"`
 	ProgressPercent float64 `json:"progress_percent,omitempty"`
 	Watched         bool    `json:"watched,omitempty"`
+	// Locked marks an episode that is listed and counted but cannot be played,
+	// as one not out yet (#1830); Note may say why.
+	Locked bool   `json:"locked,omitempty"`
+	Note   string `json:"note,omitempty"`
+}
+
+// FirstPlayable is the first of eps not Locked, or 0 for none.
+func FirstPlayable(eps []EpisodeItem) int {
+	return max(0, slices.IndexFunc(eps, func(ep EpisodeItem) bool { return !ep.Locked }))
 }
 
 type EpisodePage struct {
@@ -753,6 +799,25 @@ type EpisodePage struct {
 	Limit      int           `json:"limit"`
 	TotalCount int           `json:"total_count"`
 	HasMore    bool          `json:"has_more"`
+}
+
+// TranscriptSegment is one timed passage of an official episode transcript.
+type TranscriptSegment struct {
+	StartMs int64  `json:"start_ms"`
+	EndMs   int64  `json:"end_ms,omitempty"`
+	Text    string `json:"text"`
+}
+
+// Transcript is a work's timed transcript plus its source attribution.
+type Transcript struct {
+	Segments          []TranscriptSegment `json:"segments"`
+	VendorDeclaration string              `json:"vendor,omitempty"`
+}
+
+// Transcriber is optionally implemented by runtimes whose manifest declares
+// CapTranscript and exports a transcript(episodeToken) hook.
+type Transcriber interface {
+	Transcript(ctx context.Context, episodeToken string) (Transcript, error)
 }
 
 type SubtitleTrack struct {
@@ -1153,6 +1218,10 @@ type ChapterContent struct {
 	// Images are the chapter's pictures, each standing in an empty paragraph
 	// or, Inline, at a U+FFFC in a paragraph's text.
 	Images []ChapterImage `json:"images,omitempty"`
+	// Format "markdown" has the desktop's feed pane show Markdown in place of
+	// Paragraphs, which every other reader still shows: fill in both.
+	Format   string `json:"format,omitempty"`
+	Markdown string `json:"markdown,omitempty"`
 }
 
 // ChapterImage is a picture in a chapter: Paragraphs[Index] is the empty
@@ -1180,6 +1249,25 @@ type ChapterProgress struct {
 type ChapterReader interface {
 	ReadChapter(ctx context.Context, bookID, itemID string) (ChapterContent, error)
 	SaveChapterProgress(ctx context.Context, p ChapterProgress) error
+}
+
+// ChapterNote is a highlight the account made in a chapter or, Thought, what
+// it wrote on one: Text is the passage, Note the thought.
+type ChapterNote struct {
+	ID        string `json:"id"`
+	Thought   bool   `json:"thought,omitempty"`
+	Paragraph int    `json:"paragraph"`
+	Text      string `json:"text"`
+	Note      string `json:"note,omitempty"`
+	CreatedAt int64  `json:"created_at,omitempty"` // Unix seconds
+}
+
+// ChapterNoter is implemented by reader plugins that declare CapChapterNotes.
+// AddChapterNote highlights a whole paragraph or, with a note, writes it there.
+type ChapterNoter interface {
+	ChapterNotes(ctx context.Context, bookID, itemID string) ([]ChapterNote, error)
+	AddChapterNote(ctx context.Context, bookID, itemID string, paragraph int, note string) error
+	RemoveChapterNote(ctx context.Context, n ChapterNote) error
 }
 
 // ComicPage is one image page in a comic chapter (manifest capability "comic").
@@ -1253,6 +1341,8 @@ type VerifyReport struct {
 	PluginID string       `json:"pluginId"`
 	OK       bool         `json:"ok"`
 	Steps    []VerifyStep `json:"steps"`
+	// Warnings are what the author should look at; they do not clear OK.
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 type RegistryOptions struct {

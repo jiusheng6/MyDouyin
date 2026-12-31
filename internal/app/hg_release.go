@@ -14,6 +14,8 @@ import (
 	"douyin/internal/hg"
 )
 
+func init() { enText["上线 %s"] = "Released %s" }
+
 const (
 	hgReleaseBatch   = 10            // series one request asks about
 	hgReleasePass    = 100           // series asked about before a pause
@@ -27,9 +29,13 @@ const (
 type hgRelease struct {
 	Status hg.ReleaseStatus `json:"status,omitempty"`
 	At     time.Time        `json:"at"`
+	Online time.Time        `json:"online,omitzero"` // when it came out (#1833)
+	// Producer is its 出品方, "" for one Hongguo names none of and nil until
+	// asked, as in a record from before it was kept (#1853).
+	Producer *string `json:"producer,omitempty"`
 }
 
-// hgReleases keeps the status of the series 追剧 shows, followed or only
+// hgReleases keeps the status and 出品方 of the series 追剧 shows, followed or only
 // watched. Neither the shelf nor the history has it, so hgLoadReleases asks
 // for those not known.
 type hgReleases struct {
@@ -38,10 +44,13 @@ type hgReleases struct {
 	busy bool
 	next time.Time      // when to look again for series to ask about
 	seen hgTrackVersion // the lists last looked through
+
+	onlineAsked map[string]bool // series whose Online was asked for in this run
+	onlineSlots chan struct{}   // held while one is
 }
 
 func loadHGReleases(dir string) hgReleases {
-	r := hgReleases{byID: map[string]hgRelease{}}
+	r := hgReleases{byID: map[string]hgRelease{}, onlineAsked: map[string]bool{}, onlineSlots: make(chan struct{}, 2)}
 	if dir == "" {
 		return r
 	}
@@ -80,11 +89,11 @@ func (h *hgApp) noteReleases(ids []string, got []hg.Series, now time.Time) {
 		h.releases.byID = map[string]hgRelease{}
 	}
 	for _, id := range ids {
-		h.releases.byID[id] = hgRelease{At: now}
+		h.releases.byID[id] = hgRelease{At: now, Online: h.releases.byID[id].Online, Producer: new(string)}
 	}
 	for _, s := range got {
 		if s.ID != "" {
-			h.releases.byID[s.ID] = hgRelease{Status: hgSerialStatus(s), At: now}
+			h.releases.byID[s.ID] = hgRelease{Status: hgSerialStatus(s), At: now, Online: h.releases.byID[s.ID].Online, Producer: &s.Producer}
 		}
 	}
 	h.releases.save()
@@ -93,8 +102,8 @@ func (h *hgApp) noteReleases(ids []string, got []hg.Series, now time.Time) {
 // releaseOf is id's status. Before it was kept, the update check kept only
 // that a series was finished.
 func (h *hgApp) releaseOf(id string) hg.ReleaseStatus {
-	r, ok := h.releases.byID[id]
-	if !ok && h.updates.byID[id].Finished {
+	r := h.releases.byID[id]
+	if r.At.IsZero() && h.updates.byID[id].Finished {
 		return hg.ReleaseFinished
 	}
 	return r.Status
@@ -136,7 +145,7 @@ func (a *app) hgLoadReleases(c *ui.Context, h *hgApp, lists ...[]hgTrackEntry) {
 	asked := map[string]bool{}
 	for _, e := range slices.Concat(lists...) {
 		known, ok := r.byID[e.SeriesID]
-		if e.SeriesID == "" || asked[e.SeriesID] || ok && (known.Status == hg.ReleaseFinished || now.Sub(known.At) < hgReleaseRecheck) {
+		if e.SeriesID == "" || asked[e.SeriesID] || ok && known.Producer != nil && (known.Status == hg.ReleaseFinished || now.Sub(known.At) < hgReleaseRecheck) {
 			continue
 		}
 		if len(ids) == hgReleasePass {
@@ -171,6 +180,52 @@ func (a *app) hgLoadReleases(c *ui.Context, h *hgApp, lists ...[]hgTrackEntry) {
 			}
 		})
 	}()
+}
+
+// hgOnlineText is when series id came out, "" until known. The first card to
+// show the series asks, and the answer is kept for good.
+func (a *app) hgOnlineText(h *hgApp, id string) string {
+	r := &h.releases
+	if at := r.byID[id].Online; !at.IsZero() {
+		return "上线 " + at.Local().Format("2006-01-02 15:04")
+	}
+	svc, ok := h.svc.(interface {
+		OnlineTime(ctx context.Context, seriesID string) (time.Time, error)
+	})
+	if !ok || r.onlineAsked[id] {
+		return ""
+	}
+	r.onlineAsked[id] = true
+	go func() {
+		r.onlineSlots <- struct{}{}
+		ctx, cancel := context.WithTimeout(context.Background(), hgRequestTimeout)
+		at, err := svc.OnlineTime(ctx, id)
+		cancel()
+		<-r.onlineSlots
+		if err != nil {
+			return
+		}
+		a.post(func() {
+			known := r.byID[id]
+			known.Online = at
+			r.byID[id] = known
+			r.save()
+		})
+	}()
+	return ""
+}
+
+func (a *app) hgOnlineLabel(c *ui.Context, h *hgApp, id string, size float32) {
+	if text := a.hgOnlineText(h, id); text != "" {
+		ui.Text(c, tl(text)).FontSize(size).TextColor(pal.faint).SingleLine()
+	}
+}
+
+// producerLabel says the 出品方 of series id beside its title in 追剧 (#1853).
+func (h *hgApp) producerLabel(c *ui.Context, id string, size float32) {
+	if name := h.releases.byID[id].Producer; name != nil && *name != "" {
+		ui.Text(c, tl("出品方 "+*name)).FontSize(size).TextColor(pal.muted).SingleLine().MaxWidth(200)
+	}
 }
 
 func hgReleaseLabel(status hg.ReleaseStatus) (string, ui.Color) {

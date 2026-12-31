@@ -204,3 +204,107 @@ func TestLiveRotationPiPBindingAndNoLeakToNonLive(t *testing.T) {
 		t.Fatalf("non-live PiP leaked MyLive pipVideo.rotation: %+v", a.pipVideo.rotation)
 	}
 }
+
+func TestLiveRotationBarButtonAndKeys(t *testing.T) {
+	env := newMyLiveTestEnv(t)
+	a := env.a
+	a.switchMode(modeLive)
+	a.liveSetLayout(liveLayout1x2)
+	a.liveOpenRoomInSlot(0, livepkg.PlatformHuya, "1001", "", "一号直播间", "主播甲", "")
+	a.liveOpenRoomInSlot(1, livepkg.PlatformDouyu, "2002", "", "二号直播间", "主播乙", "")
+	env.settle()
+
+	l := a.ml
+	cell0, cell1 := l.cells[0], l.cells[1]
+
+	// Each cell's bar shows the rotate button; clicking cell 0's rotates only cell 0
+	// and focuses it.
+	buttons := 0
+	for _, s := range env.tt.Texts() {
+		if s == "旋转画面" {
+			buttons++
+		}
+	}
+	if buttons != 2 {
+		t.Fatalf("got %d rotate buttons in 1x2 MyLive, want 2", buttons)
+	}
+	btn, ok := env.tt.Find("旋转画面")
+	if !ok {
+		t.Fatal("MyLive bar missing 旋转画面 button")
+	}
+	env.tt.ClickAt(btn.X+btn.W/2, btn.Y+btn.H/2)
+	env.settle()
+	if got := cell0.rotation.of(cell0.pl.vp); got != (orientation{turns: 1}) {
+		t.Fatalf("cell0 after bar button = %+v, want 90°", got)
+	}
+	if got := cell1.rotation.of(cell1.pl.vp); got != (orientation{}) {
+		t.Fatalf("cell1 polluted by cell0's bar button: %+v", got)
+	}
+	if l.focusedSlot != 0 {
+		t.Fatalf("focusedSlot after bar button = %d, want 0", l.focusedSlot)
+	}
+
+	// Shift+R rotates the focused cell another 90°, Alt+Shift+R resets it.
+	env.tt.Key(ui.Shift, ui.KeyR)
+	env.settle()
+	if got := cell0.rotation.of(cell0.pl.vp); got != (orientation{turns: 2}) {
+		t.Fatalf("cell0 after Shift+R = %+v, want 180°", got)
+	}
+	env.tt.Key(ui.Alt|ui.Shift, ui.KeyR)
+	env.settle()
+	if got := cell0.rotation.of(cell0.pl.vp); got != (orientation{}) {
+		t.Fatalf("cell0 after Alt+Shift+R = %+v, want default", got)
+	}
+
+	// Tab moves focus to cell 1, so Shift+R rotates that cell only.
+	env.tt.Key(0, ui.KeyTab)
+	env.settle()
+	if l.focusedSlot != 1 {
+		t.Fatalf("focusedSlot after Tab = %d, want 1", l.focusedSlot)
+	}
+	env.tt.Key(ui.Shift, ui.KeyR)
+	env.settle()
+	if got := cell1.rotation.of(cell1.pl.vp); got != (orientation{turns: 1}) {
+		t.Fatalf("cell1 after Shift+R = %+v, want 90°", got)
+	}
+	if got := cell0.rotation.of(cell0.pl.vp); got != (orientation{}) {
+		t.Fatalf("cell0 polluted by cell1's Shift+R: %+v", got)
+	}
+
+	// The independent window has the same keys.
+	lw := a.livePopOutCell(1)
+	if lw == nil {
+		t.Fatal("livePopOutCell(1) failed")
+	}
+	env.settle()
+	wt := ui.NewTester(lw.view, 1080, 680)
+	wt.Frame()
+	wt.Key(ui.Shift, ui.KeyR)
+	wt.Frame()
+	if got := cell1.rotation.of(cell1.pl.vp); got != (orientation{turns: 2}) {
+		t.Fatalf("independent window Shift+R = %+v, want 180°", got)
+	}
+	wt.Key(ui.Alt|ui.Shift, ui.KeyR)
+	wt.Frame()
+	if got := cell1.rotation.of(cell1.pl.vp); got != (orientation{}) {
+		t.Fatalf("independent window Alt+Shift+R = %+v, want default", got)
+	}
+}
+
+// In 九宫格 the rotate button pushed 互动 out of each cell.
+func TestLiveRotationButtonLeavesRoomForChat(t *testing.T) {
+	env := newMyLiveTestEnv(t)
+	a := env.a
+	a.switchMode(modeLive)
+	a.liveSetLayout(liveLayout3x3)
+	a.liveOpenRoomInSlot(0, livepkg.PlatformHuya, "1001", "", "一号直播间", "主播甲", "")
+	env.settle()
+	if chat, ok := env.tt.Find("互动"); !ok || chat.W < 26 {
+		t.Fatalf("互动 in a 3x3 cell = %+v (found %v), want it whole", chat, ok)
+	}
+	env.tt.Key(ui.Shift, ui.KeyR)
+	env.settle()
+	if got := a.ml.cells[0].rotation.of(a.ml.cells[0].pl.vp); got != (orientation{turns: 1}) {
+		t.Fatalf("Shift+R in a 3x3 cell = %+v, want 90°", got)
+	}
+}

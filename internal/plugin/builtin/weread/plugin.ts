@@ -8,8 +8,9 @@ import {
   authStatus as apiAuthStatus, fetchShelf, searchBooks, fetchBookInfo,
   fetchChapterInfos, readChapterText, uploadProgress,
   importCookie as apiImportCookie, logout as apiLogout,
-  fetchPromo, fetchRanks, getLoginUid, getLoginInfo, LOGIN_CONFIRM_URL, fetchProgress,
+  fetchPromo, fetchRanks, getLoginUid, getLoginInfo, saveLogin, LOGIN_CONFIRM_URL, fetchProgress,
   fetchCategoryBooks, fetchReviews, fetchRecentReads,
+  fetchNotes, addHighlight, addThought, removeNote,
 } from "./api";
 import type { ListBook, Category, Review, ShelfBook } from "./api";
 
@@ -425,7 +426,7 @@ export async function readChapter(bookId: string, itemId: string): Promise<any> 
     out.paragraphs = ct.paragraphs;
     if (ct.images.length) out.images = ct.images;
     if (resumeOffset > 0) out.paragraph = paragraphAtOffset(ct.offsets, resumeOffset);
-    host.kvSet(textKey(bookId), JSON.stringify({ uid: String(meta.chapterUid), paras: ct.paragraphs, offsets: ct.offsets }));
+    host.kvSet(textKey(bookId), JSON.stringify({ uid: String(meta.chapterUid), paras: ct.paragraphs, offsets: ct.offsets, ends: ct.ends }));
   }
   return out;
 }
@@ -462,6 +463,42 @@ export async function saveChapterProgress(
     progress: Math.max(0, Math.min(100, Math.round(100 * (idx + within) / total))),
   }, readSeconds);
   host.kvSet(readStartKey(bookId), String(now));
+}
+
+// ---------- 本章的划线与想法（chapter_notes 契约） ----------
+
+// 阅读器会预读下一章，缓存里的不一定是这一章。
+async function chapterText(bookId: string, itemId: string): Promise<{ paras: string[]; offsets: number[]; ends: number[] }> {
+  const cached = JSON.parse(host.kvGet(textKey(bookId)) || "null");
+  if (cached && cached.uid === itemId) return cached;
+  const ct = await readChapterText(bookId, Number(itemId), await bookFormat(bookId));
+  return { paras: ct.paragraphs, offsets: ct.offsets, ends: ct.ends };
+}
+
+export async function chapterNotes(bookId: string, itemId: string): Promise<any[]> {
+  const notes = await fetchNotes(bookId, Number(itemId));
+  if (!notes.length) return [];
+  const { offsets } = await chapterText(bookId, itemId);
+  return notes.map((n) => ({
+    id: n.id, thought: n.thought, paragraph: paragraphAtOffset(offsets, n.start),
+    text: n.text, note: n.note, created_at: n.createdAt,
+  }));
+}
+
+// note 为空是划线，否则是写在这一段上的想法。
+export async function addChapterNote(bookId: string, itemId: string, paragraph: number, note: string): Promise<void> {
+  const t = await chapterText(bookId, itemId);
+  if (!t.ends[paragraph]) throw new Error("这一段对不上微信读书的原文位置，不能划线");
+  const chapter = (loadToc(bookId) || await fetchChapterInfos(bookId)).find((c: any) => String(c.chapterUid) === itemId);
+  const at = {
+    bookId, chapterUid: Number(itemId), chapterIdx: chapter.chapterIdx,
+    start: t.offsets[paragraph], end: t.ends[paragraph], text: t.paras[paragraph],
+  };
+  return note ? addThought(at, note) : addHighlight(at);
+}
+
+export async function removeChapterNote(id: string, thought: boolean): Promise<void> {
+  return removeNote(id, thought);
 }
 
 // ---------- 登录 ----------
@@ -507,7 +544,7 @@ export async function qrPoll(sessionID: string): Promise<any> {
   if (!info) return { status: "waiting", message: "等待微信扫码确认…" };
   if (info.succeed && info.webLoginVid && info.accessToken) {
     host.kvSet("qr_started_" + sessionID, "");
-    apiImportCookie("wr_vid=" + info.webLoginVid + "; wr_skey=" + info.accessToken);
+    await saveLogin(info);
     const a = await apiAuthStatus();
     return { status: "confirmed", account: a.account || "已登录" };
   }

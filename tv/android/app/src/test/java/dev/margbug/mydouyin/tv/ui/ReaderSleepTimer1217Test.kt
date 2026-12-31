@@ -1,6 +1,7 @@
 package dev.margbug.mydouyin.tv.ui
 
 import android.content.pm.PackageManager
+import android.os.PowerManager
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.hasClickAction
@@ -16,6 +17,7 @@ import dev.margbug.mydouyin.tv.core.CoreJson
 import dev.margbug.mydouyin.tv.core.MediaCard
 import dev.margbug.mydouyin.tv.core.Mode
 import dev.margbug.mydouyin.tv.core.ReadChapter
+import dev.margbug.mydouyin.tv.player.AudioPlaybackService
 import dev.margbug.mydouyin.tv.remote.RemoteState
 import dev.margbug.mydouyin.tv.remote.UiIntent
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -30,6 +32,8 @@ import okhttp3.mockwebserver.RecordedRequest
 import okhttp3.mockwebserver.SocketPolicy
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -117,6 +121,7 @@ class ReaderSleepTimer1217Test {
 
     /** The reading voice's chapter-end call, as [dev.margbug.mydouyin.tv.player.ReaderAudioController] makes it. */
     private fun chapterSpoken() = compose.runMain {
+        vm.readerAudio.stop()
         AppViewModel::class.java.getDeclaredMethod("onReaderAudioChapterFinished").apply { isAccessible = true }.invoke(vm)
     }
 
@@ -150,6 +155,25 @@ class ReaderSleepTimer1217Test {
         compose.runMain { vm.dismissSleepExpired() }
         chapterSpoken()
         compose.awaitMain { vm.reader?.chapter?.valueOrNull?.itemId == "c2" }
+    }
+
+    @Test fun theVoiceHoldsTheForegroundServiceAcrossAChapterTurnAndLetsGoWhenStopped() {
+        openBook()
+        val app = Shadows.shadowOf(compose.activity.application)
+        fun started() = generateSequence { app.nextStartedService }.mapNotNull { it.getStringExtra(AudioPlaybackService.EXTRA_SUBTITLE) }.toList()
+        compose.runMain { vm.toggleReaderAudio() }
+        compose.awaitMain { app.peekNextStartedService() != null }
+        assertEquals("第1章", started().last())
+
+        chapterSpoken()
+        compose.awaitMain { app.peekNextStartedService()?.getStringExtra(AudioPlaybackService.EXTRA_SUBTITLE) == "第2章" }
+        assertNull("the service outlives the silence between chapters (#1839)", app.nextStoppedService)
+        val wakeLock = AppViewModel::class.java.getDeclaredField("readerAudioWakeLock").apply { isAccessible = true }.get(vm) as PowerManager.WakeLock
+        assertTrue("the processor stays up for the next chapter's request", wakeLock.isHeld)
+
+        compose.runMain { vm.stopReaderAudio() }
+        compose.awaitMain { app.nextStoppedService != null }
+        assertFalse(wakeLock.isHeld)
     }
 
     @Test fun offOrLeavingTheReaderTakesTheTimerAwayButASettingsTimerStays() {

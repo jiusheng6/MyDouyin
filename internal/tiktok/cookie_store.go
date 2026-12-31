@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	"douyin/internal/dy"
+	"douyin/internal/securestore"
 )
 
 // ErrCookieStore marks failures encrypting, decrypting, migrating, or writing
@@ -19,10 +20,7 @@ var ErrCookieStore = errors.New("tiktok: cookie storage failed")
 // CookieProtector seals and unseals persisted TikTok cookie JSON payloads.
 // On Windows, defaultCookieProtector uses per-user DPAPI so plaintext
 // cookies.json and .tmp files are never written to disk.
-type CookieProtector interface {
-	Protect(plaintext []byte) ([]byte, error)
-	Unprotect(ciphertext []byte) ([]byte, error)
-}
+type CookieProtector = securestore.Sealer
 
 var (
 	cookieProtectorMu         sync.RWMutex
@@ -102,7 +100,7 @@ func savePersistedCookies(p CookieProtector, plain []byte) error {
 		return err
 	}
 	if p == nil {
-		return writeFileAtomic(paths.legacy, paths.legacyTmp, plain)
+		return securestore.WriteFile(paths.legacy, plain)
 	}
 	sealed, err := p.Protect(plain)
 	if err != nil {
@@ -125,7 +123,7 @@ func loadPersistedCookies(p CookieProtector, allowMigrate bool) ([]dy.Cookie, []
 		return nil, nil, err
 	}
 	if p == nil {
-		raw, err := os.ReadFile(paths.legacy)
+		raw, err := securestore.ReadFile(paths.legacy)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -158,7 +156,7 @@ func loadPersistedCookies(p CookieProtector, allowMigrate bool) ([]dy.Cookie, []
 		return nil, nil, fmt.Errorf("%w: read: %w", ErrCookieStore, err)
 	}
 
-	raw, err := os.ReadFile(paths.legacy)
+	raw, err := securestore.ReadFile(paths.legacy)
 	if err != nil {
 		return nil, nil, err
 	}

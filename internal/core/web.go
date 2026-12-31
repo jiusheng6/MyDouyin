@@ -6,13 +6,13 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 
 	"douyin/internal/dy"
+	"douyin/internal/securestore"
 	"douyin/internal/tiktok"
 )
 
@@ -141,7 +141,7 @@ func (e *env) seedCookies(platform, page string) []dy.Cookie {
 	loggedIn := dy.LoggedIn
 	switch platform {
 	case "douyin":
-		raw, err = os.ReadFile(filepath.Join(e.profileDir, "cookies.json"))
+		raw, err = securestore.ReadFile(filepath.Join(e.profileDir, "cookies.json"))
 	case "tiktok":
 		if e.tiktokStore != nil {
 			raw, err = e.tiktokStore.CookiesJSON()

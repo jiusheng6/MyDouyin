@@ -23,7 +23,9 @@ import {
   igBootstrapPage,
   igFetchExploreHTML,
   igRelayQuery,
+  igRelayUserByPk,
   igRequestJSON,
+  igRestUserByPk,
   isDigits,
   isPostReference,
   kvGet,
@@ -913,7 +915,6 @@ async function resolveUserPkByUsername(username: string): Promise<string> {
   const cached = kvGet(cacheKey);
   if (cached && isDigits(cached)) return cached;
 
-  let firstCandidatePk = "";
   try {
     const top = await fetchTopsearch(clean);
     const { users } = extractTopsearchEntities(top);
@@ -922,8 +923,6 @@ async function resolveUserPkByUsername(username: string): Promise<string> {
       kvSet(cacheKey, exact.pk);
       return exact.pk;
     }
-    const first = users.find((u) => isDigits(u.pk));
-    if (first) firstCandidatePk = first.pk;
   } catch {
   }
 
@@ -938,7 +937,7 @@ async function resolveUserPkByUsername(username: string): Promise<string> {
   } catch {
   }
 
-  return firstCandidatePk;
+  return "";
 }
 
 const CURATED_ACCOUNTS_PER_PAGE = 3;
@@ -2063,15 +2062,11 @@ async function mePage(tabRaw: string, page: number, mediaType: string): Promise<
     };
   }
 
-  let uid = getCookie("ds_user_id") || kvGet("ins_auth_user_id");
-  let username = kvGet("ins_auth_nickname");
-  if (!uid || !username) {
-    const auth = await apiAuthStatus();
-    if (!uid) uid = auth.user_id || "";
-    if (!username) username = auth.nickname || "";
-  }
+  const auth = await apiAuthStatus();
+  const uid = getCookie("ds_user_id") || auth.user_id || "";
+  let username = auth.nickname || "";
 
-  if ((!username || !/^[A-Za-z0-9._]{1,30}$/.test(username)) && uid) {
+  if (!username && uid) {
     const prof = await userProfile(uid).catch(() => null);
     const fromRedId = trimStr(prof?.red_id).replace(/^@/, "");
     const fromId = prof?.id && !isDigits(prof.id) ? trimStr(prof.id) : "";
@@ -2643,7 +2638,7 @@ export async function userProfile(userID: string): Promise<UserProfile> {
   }
   raw = raw.replace(/^@/, "");
   if (raw.toLowerCase() === "me") {
-    let resolved = getCookie("ds_user_id") || kvGet("ins_auth_user_id") || kvGet("ins_auth_nickname");
+    let resolved = getCookie("ds_user_id");
     if (!resolved) {
       const auth = await apiAuthStatus();
       resolved = auth.user_id || auth.nickname || "";
@@ -2658,30 +2653,12 @@ export async function userProfile(userID: string): Promise<UserProfile> {
   const tryRelayProfile = async (): Promise<any> => {
     const targetId = isDigits(raw) ? raw : await resolveUserPkByUsername(raw);
     if (!targetId) return null;
-    const res = await igRelayQuery(
-      "29442174885450179",
-      "PolarisProfilePageContentQuery",
-      {
-        enable_integrity_filters: true,
-        id: targetId,
-        render_surface: "PROFILE",
-        __relay_internal__pv__PolarisCannesGuardianExperienceEnabledrelayprovider: false,
-        __relay_internal__pv__PolarisCASB976ProfileEnabledrelayprovider: false,
-        __relay_internal__pv__PolarisProfileInformTreatmentBannerEnabledrelayprovider: false,
-        __relay_internal__pv__PolarisWebSchoolsEnabledrelayprovider: false,
-        __relay_internal__pv__PolarisProfileRingsGradientEnabledrelayprovider: false,
-        __relay_internal__pv__PolarisLegalReportEnabledrelayprovider: false,
-        __relay_internal__pv__PolarisRepostsConsumptionEnabledrelayprovider: false,
-        __relay_internal__pv__PolarisShortDramaEnabledrelayprovider: false,
-      },
-    );
-    return res?.data?.user || null;
+    return igRelayUserByPk(targetId);
   };
 
   const tryRestProfile = async (): Promise<any> => {
     if (isDigits(raw)) {
-      const res = await igRequestJSON(`/api/v1/users/${raw}/info/`);
-      return res?.user || null;
+      return igRestUserByPk(raw);
     }
     const res = await igRequestJSON("/api/v1/users/web_profile_info/", {
       query: { username: raw },

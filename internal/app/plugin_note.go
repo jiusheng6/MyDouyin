@@ -14,14 +14,22 @@ import (
 )
 
 // plugin_note.go is a waterfall plugin's note, laid out as xiaohongshu.com's
-// note page: the pictures or the video on the left; on the right the author
-// with 关注, the title, the text with its #topics, date and place, the
-// comments, and at the foot 说点什么 with the likes, collects and comments,
-// which like, collect and follow on the signed-in account (plugin hook
-// interact). Image notes come here from pluginGalleryView, video notes from
+// note page: the pictures or the video on the left, or above in a narrow
+// pane; on the right the author with 关注, the title, the text with its
+// #topics, date and place, the comments, and at the foot 说点什么 with the
+// likes, collects and comments, which like, collect and follow on the
+// signed-in account (plugin hook interact). Image notes come here from pluginGalleryView, video notes from
 // pluginPlayerView.
 
 const pluginNotePanelW = 420
+
+// pluginNarrowW is the least width a picture and its text share side by side:
+// under it, as in a split pane, the picture goes above the text (#1750).
+const pluginNarrowW = 710
+
+// pluginNoteStageMinH is the least the picture keeps above the text, what the
+// video stage takes at least (pluginStage).
+const pluginNoteStageMinH = 240
 
 var (
 	iconStarLine    = strokeIcon(`<path d="M12 2.8l2.8 5.7 6.3.9-4.6 4.4 1.1 6.3L12 17.1l-5.6 3 1.1-6.3L2.9 9.4l6.3-.9z"/>`)
@@ -295,9 +303,12 @@ func (a *app) pluginBoardPicker(c *ui.Context, p *pluginApp, key, workID string,
 // Browsing as one does on the site: Esc, ✕ or a press beside the card goes
 // back to the notes; ↑/↓ and the ︿/﹀ buttons step to the note before or after
 // in the list it was opened from, as does the wheel past an image note's
-// pictures. g is the image note, nil for a video.
-func (a *app) pluginNoteLayout(c *ui.Context, p *pluginApp, key string, card plugin.CatalogCard, detail *plugin.WorkDetail, cm *pluginComments, g *pluginGallery, media func()) {
+// pictures. g is the image note, nil for a video. drawer is whether a
+// video's text shows, what its 收起栏 turns (#1767); nil for the image note,
+// which has no such button.
+func (a *app) pluginNoteLayout(c *ui.Context, p *pluginApp, key string, card plugin.CatalogCard, detail *plugin.WorkDetail, cm *pluginComments, g *pluginGallery, drawer *bool, media func()) {
 	dark := g == nil
+	closed := drawer != nil && !*drawer
 	winW, _ := a.roomSize(c)
 	width := winW - a.pageLeft() - 48
 	panelW := min(float32(pluginNotePanelW), max(320, width*0.36))
@@ -330,8 +341,7 @@ func (a *app) pluginNoteLayout(c *ui.Context, p *pluginApp, key string, card plu
 		if ui.ButtonBase(c.Key(key + "-beside")).Absolute().Top(0).Left(0).Right(0).Bottom(0).FocusRing(false).Label(tl("返回")).Clicked() {
 			a.pluginPopFor(p)
 		}
-		ui.Row(c.Key(key+"-card")).Grow(1).MinWidth(0).Radius(20).Clip().AlignItems(ui.Stretch).
-			Border(1, pal.cardBorder).ZIndex(1).Children(func() { // over the press-beside area
+		stage := func() {
 			m := ui.Box(c.Key(key + "-media")).Grow(1).MinWidth(0)
 			if dark { // the video stage fills it, and paints its own black
 				m.Column().AlignItems(ui.Stretch)
@@ -351,7 +361,7 @@ func (a *app) pluginNoteLayout(c *ui.Context, p *pluginApp, key string, card plu
 						a.pluginPopFor(p)
 					}
 				})
-				if prev == nil && next == nil {
+				if prev == nil && next == nil && !closed {
 					return
 				}
 				ui.Column(c).Absolute().Top(16).Right(16).Gap(10).Children(func() {
@@ -361,11 +371,39 @@ func (a *app) pluginNoteLayout(c *ui.Context, p *pluginApp, key string, card plu
 					if next != nil && iconBtn("-next", iconChevronDown, "下一篇") {
 						a.pluginNoteStep(p, card.ID, 1)
 					}
+					// A narrow bar has no room for 展开栏.
+					if closed && iconBtn("-open-sidebar", iconCommentLine, "展开侧栏") {
+						*drawer = true
+					}
 				})
 			})
+		}
+		ui.Row(c.Key(key+"-card")).Grow(1).MinWidth(0).Radius(20).Clip().AlignItems(ui.Stretch).
+			Border(1, pal.cardBorder).ZIndex(1).Children(func() { // over the press-beside area
+			if closed {
+				stage()
+				return
+			}
+			if width < pluginNarrowW {
+				a.belowSplit(c, key+"-below", pluginNoteStageMinH, stage, func() {
+					a.pluginNotePanel(c, p, key+"-panel", card, detail, cm, 0)
+				})
+				return
+			}
+			stage()
 			a.pluginNotePanel(c, p, key+"-panel", card, detail, cm, panelW)
 		})
 	})
+}
+
+// pluginNotePanelBox is the panel's own box, w wide beside the picture, or as
+// wide as its pane under it, w 0.
+func pluginNotePanelBox(c *ui.Context, key string, w float32) ui.Element {
+	if w == 0 {
+		return ui.Column(c.Key(key)).Grow(1).MinWidth(0).MinHeight(0).Background(pal.raised)
+	}
+	ui.Box(c.Key(key + "-rule")).Width(1).Background(pal.hairline)
+	return ui.Column(c.Key(key)).Width(w).Shrink(0).MinHeight(0).Background(pal.raised)
 }
 
 // pluginNoteNeighbors are the notes before and after workID in the list it
@@ -499,7 +537,7 @@ func (a *app) pluginNoteWheel(p *pluginApp, workID string, g *pluginGallery) fun
 }
 
 func (a *app) pluginNotePanel(c *ui.Context, p *pluginApp, key string, card plugin.CatalogCard, detail *plugin.WorkDetail, cm *pluginComments, w float32) {
-	if isInsPlugin(p) {
+	if p.socialStyle() {
 		a.pluginInsNotePanel(c, p, key, card, detail, cm, w)
 		return
 	}
@@ -508,8 +546,7 @@ func (a *app) pluginNotePanel(c *ui.Context, p *pluginApp, key string, card plug
 		social = detail.Social
 	}
 	st := p.noteState(card.ID, social)
-	ui.Box(c.Key(key + "-rule")).Width(1).Background(pal.hairline)
-	ui.Column(c.Key(key)).Width(w).Shrink(0).MinHeight(0).Background(pal.raised).Children(func() {
+	pluginNotePanelBox(c, key, w).Children(func() {
 		// The author and 关注.
 		ui.Row(c.Key(key+"-author")).Padding(20, 20, 16, 20).Gap(12).AlignItems(ui.Center).Children(func() {
 			name, avatar := "", card.AvatarURL
@@ -590,8 +627,10 @@ func (a *app) pluginNotePanel(c *ui.Context, p *pluginApp, key string, card plug
 // pluginNoteTopicRe matches the site's inline topic markup, "#旅行[话题]#".
 var pluginNoteTopicRe = regexp.MustCompile(`#([^#\[\]\n]+)\[话题\]#`)
 
-// pluginNoteEmojiRe matches a name the site may draw as an emoji, "[微笑R]".
-var pluginNoteEmojiRe = regexp.MustCompile(`\[[^\[\]\n]{1,16}\]`)
+// pluginNoteEmojiRe matches a token the site may draw as an emoji, "[微笑R]"
+// or "[emot=blizzard,07/]" (17 inner chars). Only keys present in the
+// plugin's emoji map become pictures; other bracketed text stays text.
+var pluginNoteEmojiRe = regexp.MustCompile(`\[[^\[\]\n]{1,32}\]`)
 
 // pluginEnsureEmojis asks the plugin once for its emojis' pictures.
 func (a *app) pluginEnsureEmojis(p *pluginApp) {

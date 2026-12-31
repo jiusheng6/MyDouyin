@@ -37,6 +37,7 @@ import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import dev.margbug.mydouyin.tv.core.InteractAction
 import dev.margbug.mydouyin.tv.image.downloadImages
+import dev.margbug.mydouyin.tv.image.saveImagesLabel
 import dev.margbug.mydouyin.tv.ui.AppViewModel
 import dev.margbug.mydouyin.tv.ui.DynamicPostContent
 import dev.margbug.mydouyin.tv.ui.DynamicPostUi
@@ -121,7 +122,7 @@ private fun photoNoteRows(
     add("buttons" to {
         val context = LocalContext.current
         Row(Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            if (images.size > 1) PhoneSecondaryButton("保存全部 ${images.size} 张图片", { vm.downloadImages(images) }, leadingIcon = PhoneIcons.Download)
+            if (images.isNotEmpty()) PhoneSecondaryButton(saveImagesLabel(images.size), { vm.downloadImages(images) }, leadingIcon = PhoneIcons.Download)
             PhoneSecondaryButton("复制文字", {
                 copyText(context, listOf(title, text).filter { it.isNotBlank() }.distinct().joinToString("\n"))
                 vm.showToast("已复制笔记文字")

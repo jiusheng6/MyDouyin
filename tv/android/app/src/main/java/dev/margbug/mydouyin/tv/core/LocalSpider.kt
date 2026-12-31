@@ -398,11 +398,13 @@ internal class LocalSpider(
             try { start?.invoke(null, context) } catch (t: ReflectiveOperationException) {
                 Log.w(TAG, "Init ${(t.cause ?: t).javaClass.name}")
             }
-            // Guard constructors may enter JNI before Spider.init is called.
-            for (name in listOf("context", "get")) {
+            // Guard constructors may enter JNI before Spider.init is called, and hand it these: the context, and the
+            // loader of the DEX they unpack, which stays null when unpacking failed. JNI aborts on a null (#1862).
+            for (name in listOf("context", "get", "loader")) {
                 val getter = try { init.getMethod(name) } catch (_: NoSuchMethodException) { continue }
-                if (Modifier.isStatic(getter.modifiers) && Context::class.java.isAssignableFrom(getter.returnType)) {
-                    check(getter.invoke(null) != null) { "Init.$name returned null" }
+                val handed = listOf(Context::class.java, ClassLoader::class.java).any { it.isAssignableFrom(getter.returnType) }
+                if (handed && Modifier.isStatic(getter.modifiers) && getter.invoke(null) == null) {
+                    throw SpiderJarException("Init.$name returned null")
                 }
             }
         }

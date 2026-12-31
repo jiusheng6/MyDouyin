@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"douyin/internal/bili"
+	"douyin/internal/media"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -395,6 +396,20 @@ func TestBiliPipPlaysTheVideo(t *testing.T) {
 		t.Fatalf("小窗 loading P2: %q", pt.Texts())
 	}
 	waitUntil(t, a, tt, "P2 streams", func() bool { return a.bili.player.pl.vp != nil && !a.bili.player.loading })
+	open := a.openBiliStream
+	a.openBiliStream = func(context.Context, string, media.StreamOptions, bool) (players, error) {
+		return players{}, fmt.Errorf("media: load DASH video index: %w", context.DeadlineExceeded)
+	}
+	a.bili.player.releasePlayer()
+	a.biliLoadStream(a.bili.player, a.bili.player.currentCID(), 0)
+	waitUntil(t, a, tt, "P2 times out", func() bool { return a.bili.player.errMsg != "" })
+	pt.Frame()
+	if strings.Contains(a.bili.player.errMsg, "deadline") || pt.HasText("正在解析 B 站播放流…") || !pt.HasText("视频暂时无法播放") { // #1831
+		t.Fatalf("小窗 after a timeout: %q, error %q", pt.Texts(), a.bili.player.errMsg)
+	}
+	a.openBiliStream = open
+	a.biliLoadStream(a.bili.player, a.bili.player.currentCID(), 0)
+	waitUntil(t, a, tt, "P2 streams again", func() bool { return a.bili.player.pl.vp != nil && !a.bili.player.loading })
 	pt.Frame()
 	if !pt.HasText("小窗测试片 · P2") || pt.HasText("在主窗口里选一个视频播放") {
 		t.Fatalf("小窗 on P2: %q", pt.Texts())

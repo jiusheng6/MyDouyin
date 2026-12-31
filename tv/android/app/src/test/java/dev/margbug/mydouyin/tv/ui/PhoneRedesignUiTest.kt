@@ -22,8 +22,11 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onLast
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import dev.margbug.mydouyin.tv.core.Aspect
+import dev.margbug.mydouyin.tv.core.CompanionPeer
 import dev.margbug.mydouyin.tv.core.CompanionStatus
 import dev.margbug.mydouyin.tv.core.CoreClient
 import dev.margbug.mydouyin.tv.core.CoreEndpoint
@@ -486,6 +489,31 @@ class PhoneRedesignUiTest {
         assertTrue("立即同步 should stay inside 390dp: $syncBounds", syncBounds.left >= 0.dp && syncBounds.right <= 390.dp)
         assertTrue("断开 should stay inside 390dp: $disconnectBounds", disconnectBounds.left >= syncBounds.right && disconnectBounds.right <= 390.dp)
         assertTrue("移除 should stay inside 390dp: $removeBounds", removeBounds.left >= disconnectBounds.right && removeBounds.right <= 390.dp)
+    }
+
+    /** #1861: Xiaomi's input method reports one edit twice before the screen draws again. */
+    @Test
+    fun pairingCodeTakesAnEditReportedTwiceOnceAndDeletes() {
+        val vm = createReadyVm()
+        compose.setContent { CompositionLocalProvider(LocalIsTv provides false) { AppRoot(vm) } }
+        awaitCondition { vm.channels is Load.Ready }
+        compose.runMain {
+            vm.showPage(Page.COMPANION)
+            vm.beginPairing(CompanionPeer(name = "Mac", host = "192.168.1.2", port = 43220))
+        }
+        awaitCondition { vm.pairing != null }
+        fun edit(text: String) {
+            val set = compose.onNode(hasSetTextAction()).fetchSemanticsNode().config[SemanticsActions.SetText].action!!
+            compose.runMain { repeat(2) { set(AnnotatedString(text)) } }
+            compose.waitForIdle()
+        }
+        edit("5")
+        assertEquals("5", vm.pairing?.code)
+        edit("56")
+        edit("5")
+        assertEquals("5", vm.pairing?.code)
+        edit("")
+        assertEquals("", vm.pairing?.code)
     }
 
     @Test

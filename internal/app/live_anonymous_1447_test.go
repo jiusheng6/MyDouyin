@@ -44,7 +44,7 @@ func TestMyLiveAnonymous1447(t *testing.T) {
 	if !a.liveAnonymous || a.ml.cells[0].hasRoom() || len(a.ml.accountChannels()) != 0 || len(a.ml.follows.List()) != 1 {
 		t.Fatalf("anonymous=%t room=%t account=%d local=%d", a.liveAnonymous, a.ml.cells[0].hasRoom(), len(a.ml.accountChannels()), len(a.ml.follows.List()))
 	}
-	if cfg.Douyin == nil || cfg.Douyin == a.c || cfg.Douyin.SignedIn() || cfg.DouyinChat != nil || cfg.Bili == a.bili.svc || cfg.Bili.LoggedIn() || cfg.HuyaCookies != nil || cfg.DouyuCookies != nil || cfg.DouyuCookiesUpdated != nil || a.ml.ytSvc == a.yt.svc || a.ml.ytSvc.HasSession() {
+	if cfg.Douyin == nil || cfg.Douyin == a.c || cfg.Douyin.SignedIn() || cfg.DouyinChat != nil || cfg.Bili == a.bili.svc || cfg.Bili.LoggedIn() || cfg.HuyaCookies != nil || cfg.DouyuCookies != nil || cfg.TwitchToken != nil || cfg.SOOPCookies != nil || cfg.DouyuCookiesUpdated != nil || a.ml.ytSvc == a.yt.svc || a.ml.ytSvc.HasSession() {
 		t.Fatal("guest inherited account services")
 	}
 	a.settingsOpen = false

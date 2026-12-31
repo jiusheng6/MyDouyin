@@ -74,9 +74,12 @@ import dev.margbug.mydouyin.tv.core.VideoScaleMode
 import dev.margbug.mydouyin.tv.core.pickId
 import dev.margbug.mydouyin.tv.player.DANMAKU_LINES
 import dev.margbug.mydouyin.tv.player.MOBILE_DATA_MAX_HEIGHTS
+import dev.margbug.mydouyin.tv.player.SponsorCategory
+import dev.margbug.mydouyin.tv.player.SponsorPolicy
 import dev.margbug.mydouyin.tv.player.mobileDataQualityLabel
 import dev.margbug.mydouyin.tv.player.PlaybackController
 import dev.margbug.mydouyin.tv.player.danmakuLinesLabel
+import dev.margbug.mydouyin.tv.player.sponsorPolicy
 import dev.margbug.mydouyin.tv.ui.AppIcon
 import dev.margbug.mydouyin.tv.ui.AppIconTile
 import dev.margbug.mydouyin.tv.ui.AppViewModel
@@ -104,13 +107,17 @@ import dev.margbug.mydouyin.tv.ui.designsystem.PhoneSlider
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneSwitch
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneText
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneTypography
+import dev.margbug.mydouyin.tv.ui.fittingUiScale
 import dev.margbug.mydouyin.tv.ui.nextBiliAudioTier
 import dev.margbug.mydouyin.tv.ui.nextYouTubeQuality
 import dev.margbug.mydouyin.tv.ui.platformSettingsVisibility
 import dev.margbug.mydouyin.tv.ui.shortVideoSettingsHeader
+import dev.margbug.mydouyin.tv.ui.sponsorAutoSummary
 import dev.margbug.mydouyin.tv.ui.theme.LocalAccent
 import dev.margbug.mydouyin.tv.ui.tvboxProxySummary
 import dev.margbug.mydouyin.tv.ui.releaseSourceLabel
+import dev.margbug.mydouyin.tv.ui.uiScaleLabel
+import dev.margbug.mydouyin.tv.ui.uiScalesFor
 import dev.margbug.mydouyin.tv.ui.youtubeQualityLabel
 import dev.margbug.mydouyin.tv.ui.DOUYIN_LIVE_QUALITIES
 import dev.margbug.mydouyin.tv.ui.PREFERRED_QUALITIES
@@ -192,7 +199,7 @@ internal fun modeTagline(mode: Mode, info: ModeInfo): String = when (mode) {
     Mode.RENREN -> "美剧、韩剧、日剧、电影与动漫"
     Mode.TVBOX -> "订阅源、网盘与 M3U 直播"
     Mode.DONGPIAN -> "插件运行时 · 秒开切线与全量弹幕"
-    Mode.LIVE -> "虎牙、斗鱼、B 站、抖音、Twitch、Kick、SOOP 直播"
+    Mode.LIVE -> "虎牙、斗鱼、B 站、抖音、Twitch、Kick、SOOP、PandaLive 直播"
     Mode.FANQIE -> "免登录直读免费章节与听书"
     Mode.XIMALAYA -> "有声书与播客 · 后台常驻续播"
     else -> info.name
@@ -223,6 +230,14 @@ internal fun hongguoStartPicker(vm: AppViewModel) = SettingsPicker(
     options = HongguoStart.entries.map { PickerOption(it.channel, it.label) },
     selected = vm.hongguoStart.channel,
     onSelect = { id -> HongguoStart.entries.find { it.channel == id }?.let(vm::chooseHongguoStart) },
+)
+
+internal fun uiScalePicker(vm: AppViewModel, smallestWidthDp: Int): SettingsPicker = SettingsPicker(
+    title = "界面缩放",
+    message = "文字、按钮和图标整体放大或缩小，立即生效；只列出这块屏幕放得下的大小",
+    options = uiScalesFor(smallestWidthDp).map { PickerOption(it.toString(), uiScaleLabel(it), if (it == 1f) "默认大小" else null) },
+    selected = fittingUiScale(vm.uiScale, smallestWidthDp).toString(),
+    onSelect = { vm.chooseUiScale(it.toFloat()) },
 )
 
 internal fun orientationPicker(vm: AppViewModel): SettingsPicker = SettingsPicker(
@@ -350,7 +365,7 @@ internal fun danmakuPositionLabel(behindHeader: Boolean) = if (behindHeader) "�
 /** 弹幕位置 (#1639). */
 internal fun danmakuPositionPicker(vm: AppViewModel): SettingsPicker = SettingsPicker(
     title = "弹幕位置",
-    message = "推荐等带顶栏的滑动页，弹幕从顶栏下方还是屏幕顶部开始；全屏播放始终从顶部开始",
+    message = "短视频的弹幕从顶栏下方还是屏幕顶部开始；手机横屏全屏播放始终从顶部开始",
     options = listOf(false, true).map { PickerOption(it.toString(), danmakuPositionLabel(it)) },
     selected = vm.settings.danmakuBehindHeader.toString(),
     onSelect = { key -> vm.updateSettings { it.copy(danmakuBehindHeader = key.toBoolean()) } },
@@ -416,6 +431,14 @@ internal fun biliAudioPicker(vm: AppViewModel): SettingsPicker = SettingsPicker(
     options = BILI_AUDIO_TIERS.map { PickerOption(it, biliAudioTierLabel(it)) },
     selected = vm.settings.biliAudioQuality,
     onSelect = { tier -> vm.updateSettings { it.copy(biliAudioQuality = tier) } },
+)
+
+internal fun sponsorPolicyPicker(vm: AppViewModel, category: SponsorCategory) = SettingsPicker(
+    title = "空降 · ${category.label}",
+    message = "播放到这类片段时怎么处理，B 站和 YouTube 空降助手共用",
+    options = SponsorPolicy.entries.map { PickerOption(it.key, it.label) },
+    selected = vm.settings.sponsorPolicy(category).key,
+    onSelect = { key -> vm.setSponsorPolicy(category, SponsorPolicy.entries.first { it.key == key }) },
 )
 
 internal fun danmakuAreaPicker(vm: AppViewModel): SettingsPicker {
@@ -593,6 +616,18 @@ internal fun SettingsSwitchRow(
         }
         PhoneSwitch(checked = checked, onCheckedChange = { if (enabled) onCheckedChange(it) })
     }
+}
+
+/** 本机解析 T3, in 设置 and in MyTV's 片源 (#1875). */
+@Composable
+internal fun LocalT3SwitchRow(vm: AppViewModel) {
+    val on = vm.settings.tvboxLocalT3
+    SettingsSwitchRow(
+        PhoneIcons.ShieldCheck,
+        "本机 T3 DEX 引擎（实验）",
+        on,
+        subtitle = if (on) "仅支持含 classes.dex 的 JAR，请只用可信订阅；要扫码登录的网盘源仍需桌面伴侣" else "桌面伴侣未配对或断开时，由本机在独立进程运行 TVBox 的 JAR 源",
+    ) { enabled -> vm.updateSettings { it.copy(tvboxLocalT3 = enabled) } }
 }
 
 @Composable
@@ -780,6 +815,7 @@ internal fun SettingsTextField(
     modifier: Modifier = Modifier,
     isError: Boolean = false,
     keyboardType: KeyboardType = KeyboardType.Text,
+    singleLine: Boolean = true,
 ) {
     val tokens = MyDouyinColors.current
     val accent = LocalAccent.current
@@ -806,11 +842,11 @@ internal fun SettingsTextField(
             BasicTextField(
                 value = value,
                 onValueChange = onValueChange,
-                singleLine = true,
+                singleLine = singleLine,
                 textStyle = TextStyle(color = tokens.textPrimary, fontSize = 13.5.sp),
                 cursorBrush = SolidColor(accent),
                 visualTransformation = if (keyboardType == KeyboardType.Password) PasswordVisualTransformation() else VisualTransformation.None,
-                keyboardOptions = KeyboardOptions(keyboardType = keyboardType, imeAction = ImeAction.Done),
+                keyboardOptions = KeyboardOptions(keyboardType = keyboardType, imeAction = if (singleLine) ImeAction.Done else ImeAction.Default),
                 keyboardActions = KeyboardActions(onDone = { onDone() }),
                 modifier = Modifier.fillMaxWidth().onFocusChanged { focused = it.isFocused },
             )
@@ -943,12 +979,7 @@ internal fun PhoneAccountsProxyPage(vm: AppViewModel, onBack: () -> Unit, openPi
                     SettingsSwitchRow(PhoneIcons.Tv, "MyTV（影视）使用代理", s.tvboxUseProxy, subtitle = tvboxProxySummary(s)) { on -> set { it.copy(tvboxUseProxy = on) } }
                     if (Mode.TVBOX !in hidden) {
                         PhoneHairlineDivider()
-                        SettingsSwitchRow(
-                            PhoneIcons.ShieldCheck,
-                            "本机 T3 DEX 引擎（实验）",
-                            s.tvboxLocalT3,
-                            subtitle = if (s.tvboxLocalT3) "仅支持含 classes.dex 的 JAR，不支持 Python / JS 脚本；请仅启用可信订阅。" else "桌面伴侣未配对或断开时，由本机在独立进程运行 TVBox 的 JAR 源",
-                        ) { on -> set { it.copy(tvboxLocalT3 = on) } }
+                        LocalT3SwitchRow(vm)
                     }
                 }
                 SectionFooter("代理只作用于海外平台与开启代理的 MyTV 源，国内平台始终直连。")
@@ -1011,11 +1042,21 @@ internal fun PhoneAccountsProxyPage(vm: AppViewModel, onBack: () -> Unit, openPi
                         subtitle = when {
                             !s.biliSponsor -> "按社区标注跳过广告、片头与片尾，需先填写服务器"
                             s.biliSponsorServer.isEmpty() -> "请先在下方填写服务器"
-                            else -> "自动跳过广告、片头与片尾，并在进度条上标出片段"
+                            else -> "${sponsorAutoSummary(s)}，并在进度条上标出片段"
                         },
                     ) { on -> set { it.copy(biliSponsor = on) } }
                 }
                 if (Mode.BILI !in hidden && s.biliSponsor) add { BiliSponsorEditor(vm) }
+                // They hold for B站 and YouTube alike, as on the desktop (#1716), and come under the first switch that is on.
+                val sponsorTypes = SponsorCategory.entries.map { category ->
+                    @Composable {
+                        SettingsValueRow(PhoneIcons.SkipForward, "空降 · ${category.label}", s.sponsorPolicy(category).label) {
+                            openPicker(sponsorPolicyPicker(vm, category))
+                        }
+                    }
+                }
+                val typesUnderBili = Mode.BILI !in hidden && s.biliSponsor
+                if (typesUnderBili) addAll(sponsorTypes)
                 if (TranslatedModes.any { it !in hidden }) add {
                     SettingsSwitchRow(
                         PhoneIcons.Comment,
@@ -1054,9 +1095,18 @@ internal fun PhoneAccountsProxyPage(vm: AppViewModel, onBack: () -> Unit, openPi
                             PhoneIcons.SkipForward,
                             "YouTube 空降助手（SponsorBlock）",
                             vm.youtubeSponsorBlock,
-                            subtitle = "自动跳过赞助、片头与片尾，并在进度条上标出片段",
+                            subtitle = "${sponsorAutoSummary(s)}，并在进度条上标出片段",
                         ) { vm.setYouTubeSponsorBlock(it) }
                     }
+                    if (vm.youtubeSponsorBlock && !typesUnderBili) addAll(sponsorTypes)
+                }
+                if (vis.showFeedAutoLandscape) add {
+                    SettingsSwitchRow(
+                        PhoneIcons.Maximize,
+                        "横屏视频自动横屏播放",
+                        vm.feedAutoLandscape,
+                        subtitle = "抖音和小红书刷到横屏视频时转为横屏，刷回竖屏视频时恢复；关闭时保持竖屏，可点「横屏」手动转。屏幕方向为「自动」时生效，小窗不转屏",
+                    ) { on -> vm.updateFeedAutoLandscape(on) }
                 }
                 if (vis.showDouyinOptions) {
                     add {
@@ -1094,14 +1144,6 @@ internal fun PhoneAccountsProxyPage(vm: AppViewModel, onBack: () -> Unit, openPi
                             vm.douyinRecommendOrient.label,
                             subtitle = "「推荐」只留竖屏或横屏视频；直播、未知尺寸和方形的视频照常显示",
                         ) { openPicker(douyinRecommendOrientPicker(vm)) }
-                    }
-                    add {
-                        SettingsSwitchRow(
-                            PhoneIcons.Maximize,
-                            "横屏视频自动横屏播放",
-                            vm.douyinAutoLandscape,
-                            subtitle = "刷到横屏视频时转为横屏，刷回竖屏视频时恢复；屏幕方向为「自动」时生效，小窗不转屏",
-                        ) { on -> vm.updateDouyinAutoLandscape(on) }
                     }
                     add {
                         SettingsSwitchRow(

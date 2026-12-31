@@ -23,8 +23,8 @@ func (a *app) currentAccountID() string {
 	if a.me.ID != "" {
 		return a.me.ID
 	}
-	for _, acc := range a.accounts.List {
-		if acc.Session == a.accounts.Current && acc.SecUID != "" {
+	for _, acc := range a.accts().List {
+		if acc.Session == a.acctSession() && acc.SecUID != "" {
 			return acc.SecUID
 		}
 	}
@@ -61,12 +61,12 @@ func (a *app) saveNoticeSeen() {
 	if file == "" || a.noticeSeen == nil {
 		return
 	}
-	if len(a.accounts.List) > 0 {
+	if len(a.accts().List) > 0 {
 		keep := map[string]bool{}
 		if a.me.ID != "" {
 			keep[a.me.ID] = true
 		}
-		for _, acc := range a.accounts.List {
+		for _, acc := range a.accts().List {
 			if acc.SecUID != "" {
 				keep[acc.SecUID] = true
 			}

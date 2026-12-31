@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"douyin/internal/securestore"
 )
 
 const sessionFilename = "youtube-session.json"
@@ -51,7 +53,7 @@ func (c *Client) loadSavedSession() {
 	if path == "" {
 		return
 	}
-	b, err := os.ReadFile(path)
+	b, err := securestore.ReadFile(path)
 	if err != nil {
 		return
 	}
@@ -89,16 +91,9 @@ func (c *Client) saveSession() error {
 		}
 		return nil
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
 	b, err := json.MarshalIndent(s, "", "  ")
 	if err != nil {
 		return err
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
+	return securestore.WriteFile(path, b)
 }

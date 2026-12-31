@@ -312,7 +312,12 @@ internal fun detailPrimaryLabel(
     }
 }
 
-internal data class CastMember(val name: String, val role: String)
+/** [authorId] opens the member's own page; without one it is a search for the name. */
+internal data class CastMember(val name: String, val role: String, val avatar: String = "", val authorId: String = "")
+
+/** Everyone who made the drama where the core says, else the actors its detail names. */
+internal fun castOf(det: Detail?, source: Mode): List<CastMember> =
+    det?.cast.orEmpty().map { CastMember(it.name, it.role, it.avatar, it.id) }.ifEmpty { castMembersOf(det?.actors.orEmpty(), source) }
 
 /** `actors` as shelf tiles; a "角色 · 演员" entry shows the actor with the role under it. */
 internal fun castMembersOf(actors: List<String>, source: Mode): List<CastMember> {
@@ -787,20 +792,20 @@ internal fun PhoneDetailScreen(
                     }
                 }
 
-                val cast = castMembersOf(baseDet?.actors.orEmpty(), source)
+                val cast = castOf(baseDet, source)
                 if (cast.isNotEmpty()) item("cast") {
                     CastShelf(
                         title = when (source) {
                             Mode.FANQIE -> "作者"
                             Mode.XIMALAYA -> "主播"
                             Mode.DOUYIN, Mode.TIKTOK, Mode.BILI, Mode.YOUTUBE -> "创作者"
-                            else -> "主演"
+                            else -> if (baseDet?.cast.isNullOrEmpty()) "主演" else "演职人员"
                         },
                         members = cast,
                         onTap = { member ->
-                            val authorId = castCreatorAuthorId(baseCard, member.name)
+                            val authorId = member.authorId.ifEmpty { castCreatorAuthorId(baseCard, member.name) }
                             val token = if (authorId == baseCard.creatorAuthorId) baseCard.authorToken else ""
-                            vm.openCreator(source, authorId, member.name, authorToken = token)
+                            vm.openCreator(source, authorId, member.name, avatar = member.avatar, authorToken = token)
                         },
                     )
                 }
@@ -1309,7 +1314,7 @@ private fun CastShelf(title: String, members: List<CastMember>, onTap: (CastMemb
                         .clickable(role = Role.Button) { onTap(member) },
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    AvatarBadgeView(name = member.name, size = 54.dp, modifier = Modifier.border(0.5.dp, Color(0x29FFFFFF), CircleShape))
+                    AvatarBadgeView(name = member.name, url = member.avatar, size = 54.dp, modifier = Modifier.border(0.5.dp, Color(0x29FFFFFF), CircleShape))
                     Spacer(Modifier.height(8.dp))
                     PhoneText(member.name, style = PhoneTypography.caption.copy(fontWeight = FontWeight.Medium), color = Color.White, maxLines = 1, textAlign = TextAlign.Center)
                     PhoneText(member.role, style = PhoneTypography.meta.copy(fontSize = 11.5.sp), color = Color(0x80FFFFFF), maxLines = 1, textAlign = TextAlign.Center)

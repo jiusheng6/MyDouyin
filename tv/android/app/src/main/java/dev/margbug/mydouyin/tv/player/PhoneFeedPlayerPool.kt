@@ -264,8 +264,9 @@ internal fun coreMediaSource(core: CoreClient, s: PlaySession, metadata: MediaMe
 @Composable
 internal fun WarmSlotFrame(slot: PhoneFeedPlayerPool.Slot, scale: VideoScaleMode, modifier: Modifier = Modifier) {
     val player = slot.player ?: return
+    val orientation by VideoOrientationStore.remember()
     BoxWithConstraints(modifier.fillMaxSize().clipToBounds()) {
-        val fit = fittedVideoSize(maxWidth, maxHeight, slot.aspect)
+        val fit = fittedVideoSize(maxWidth, maxHeight, orientation.shownAspect(slot.aspect))
         val size = when (scale) {
             VideoScaleMode.FIT_CENTER, VideoScaleMode.FIT_TOP -> fit
             VideoScaleMode.STRETCH_FILL -> DpSize(maxWidth, maxHeight)
@@ -278,7 +279,7 @@ internal fun WarmSlotFrame(slot: PhoneFeedPlayerPool.Slot, scale: VideoScaleMode
         Box(Modifier.fillMaxSize(), contentAlignment = align) {
             AndroidView(
                 factory = { TextureView(it) },
-                modifier = Modifier.requiredSize(size),
+                modifier = Modifier.requiredSize(size).videoOrientation(orientation),
                 update = { view -> player.setVideoTextureView(view) },
                 onRelease = { view -> player.clearVideoTextureView(view) },
             )

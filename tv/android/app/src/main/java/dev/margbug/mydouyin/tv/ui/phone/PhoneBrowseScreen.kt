@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -65,10 +66,13 @@ import dev.margbug.mydouyin.tv.core.Aspect
 import dev.margbug.mydouyin.tv.core.ChannelKind
 import dev.margbug.mydouyin.tv.core.ChannelTab
 import dev.margbug.mydouyin.tv.core.FeedPage
+import dev.margbug.mydouyin.tv.core.FilterGroup
 import dev.margbug.mydouyin.tv.core.MediaCard
 import dev.margbug.mydouyin.tv.core.Mode
+import dev.margbug.mydouyin.tv.core.SHELF_HERO
+import dev.margbug.mydouyin.tv.core.SHELF_TOP10
 import dev.margbug.mydouyin.tv.core.Shelf
-import dev.margbug.mydouyin.tv.core.WebLoginSite
+import dev.margbug.mydouyin.tv.core.authorAvatarUrl
 import dev.margbug.mydouyin.tv.core.isDynamicPostCard
 import dev.margbug.mydouyin.tv.core.isPhotoNote
 import dev.margbug.mydouyin.tv.core.isHongguoReservation
@@ -85,10 +89,12 @@ import dev.margbug.mydouyin.tv.ui.LocalTouchLayout
 import dev.margbug.mydouyin.tv.ui.Page
 import dev.margbug.mydouyin.tv.ui.StatusMessage
 import dev.margbug.mydouyin.tv.ui.TouchLayout
-import dev.margbug.mydouyin.tv.ui.DOUYIN_RECOMMEND_CHANNELS
+import dev.margbug.mydouyin.tv.ui.DOUYIN_NEARBY
+import dev.margbug.mydouyin.tv.ui.DOUYIN_SWIPE_CHANNELS
 import dev.margbug.mydouyin.tv.ui.canShowDouyinDislike
 import dev.margbug.mydouyin.tv.ui.cardSupportsCreatorMenu
 import dev.margbug.mydouyin.tv.ui.cardSupportsDetailMenu
+import dev.margbug.mydouyin.tv.ui.designsystem.AvatarBadgeView
 import dev.margbug.mydouyin.tv.ui.designsystem.MyDouyinColors
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneBottomSheet
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneHairlineDivider
@@ -97,6 +103,7 @@ import dev.margbug.mydouyin.tv.ui.designsystem.PhoneIcon
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneIconButton
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneIcons
 import dev.margbug.mydouyin.tv.ui.designsystem.PhonePullToRefreshBox
+import dev.margbug.mydouyin.tv.ui.designsystem.PhoneSearchBar
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneSecondaryButton
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneSectionGroup
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneSegmentedControl
@@ -136,6 +143,8 @@ internal sealed interface PhoneBrowseSection {
  * grid so nothing shows twice. [firstPageCount] is how many cards the first page brought: the
  * Top 10 rail is decided on it, so later pages never reshuffle the rail.
  */
+private const val HERO_NAMED_MAX = 8
+
 internal fun phoneBrowseSections(
     mode: Mode,
     tab: ChannelTab,
@@ -154,7 +163,9 @@ internal fun phoneBrowseSections(
         // The banner is for discovery: never over a personal list.
         if (!primary || tab.kind == ChannelKind.MINE || tab.id == "track" || tab.id == "mine") return
         val seen = HashSet<String>()
-        val picked = (listOfNotNull(page.hero) + items).filter { seen.add("${it.source.id}-${it.id}") }.take(limit)
+        // A plugin names its banner's cards; else the first of the channel's.
+        val named = page.shelves.filter { it.type == SHELF_HERO }.flatMap { it.items }
+        val picked = (listOfNotNull(page.hero) + named.ifEmpty { items }).filter { seen.add("${it.source.id}-${it.id}") }.take(if (named.isEmpty()) limit else HERO_NAMED_MAX)
         if (picked.isEmpty()) return
         result += PhoneBrowseSection.Hero(picked)
         val shown = picked.mapTo(HashSet()) { it.id }
@@ -164,7 +175,10 @@ internal fun phoneBrowseSections(
         if (primary && tab.kind != ChannelKind.LIVE && tab.id != "rank" && tab.id != "track") result += PhoneBrowseSection.Resume
     }
     fun shelves() {
-        page.shelves.filter { it.items.isNotEmpty() }.forEach { result += PhoneBrowseSection.Rail(it) }
+        val banner = result.any { it is PhoneBrowseSection.Hero }
+        page.shelves.filter { it.items.isNotEmpty() && !(banner && it.type == SHELF_HERO) }.forEach {
+            result += if (it.type == SHELF_TOP10) PhoneBrowseSection.Top10(it.title, it.items.take(10)) else PhoneBrowseSection.Rail(it)
+        }
     }
     fun top10(title: String, byScore: Boolean = false) {
         val firstPage = firstPageCount - (page.items.size - items.size)
@@ -292,7 +306,9 @@ internal fun PhoneBrowseScreen(
     val tablet = LocalTouchLayout.current == TouchLayout.Tablet
     val channels = vm.channels
     val tab = vm.currentChannel()
-    val immersive = embeddedShortFeed != null && tab?.isImmersiveSwipe(vm.mode) == true && !vm.showsDouyinRecommendGrid(tab.id)
+    // A swipe feed that failed to load says why, with its button, as the other channels do (#1777).
+    val immersive = embeddedShortFeed != null && tab?.isImmersiveSwipe(vm.mode) == true && !vm.showsDouyinRecommendGrid(tab.id) &&
+        vm.feeds[vm.feedKey(vm.mode, tab.id)]?.load !is Load.Failed
     DisposableEffect(immersive) {
         vm.immersiveBrowseChrome = immersive
         onDispose { vm.immersiveBrowseChrome = false }
@@ -432,7 +448,8 @@ private fun EditorialFeed(vm: AppViewModel, tab: ChannelTab) {
             val heroFirst = sections.firstOrNull() is PhoneBrowseSection.Hero
             val filters: () -> Unit = {
                 if (page.filters.isNotEmpty()) item(key = "filters") {
-                    FilterChipBar(
+                    if (mode == Mode.DOUYIN && tab.id == DOUYIN_NEARBY) NearbyCityPicker(page.filters.first(), state.filter["city"].orEmpty(), vm::setFilter)
+                    else FilterChipBar(
                         page.filters,
                         state.filter,
                         filtersExpanded,
@@ -451,7 +468,7 @@ private fun EditorialFeed(vm: AppViewModel, tab: ChannelTab) {
                     PhoneBrowseSection.Resume -> item(key = "resume") {
                         PhoneContinueResumeStrip(vm, Modifier.padding(horizontal = 16.dp))
                     }
-                    is PhoneBrowseSection.Top10 -> item(key = "top10") {
+                    is PhoneBrowseSection.Top10 -> item(key = "top10:$index") {
                         RankedPosterRail(vm, section.title, section.items, onClick = open, onLongClick = longPress)
                     }
                     is PhoneBrowseSection.Rail -> item(key = "rail:${section.shelf.id}:$index") {
@@ -520,6 +537,7 @@ private fun GridHeader(vm: AppViewModel, section: PhoneBrowseSection.Grid) {
 
 @Composable
 private fun ShelfRail(vm: AppViewModel, shelf: Shelf, open: (MediaCard) -> Unit, longPress: (MediaCard) -> Unit, loadMore: () -> Unit) {
+    if (shelf.items.all { it.isUserCard }) return AvatarRail(shelf, open)
     val railStyle = phoneCardStyleFor(vm.mode, hongguoList = false, sample = shelf.items.firstOrNull()).inRail()
     val rowState = rememberLazyListState()
     if (shelf.hasMore) LoadMoreNearEnd(rowState, shelf.id, shelf.cursor, loadMore)
@@ -534,6 +552,26 @@ private fun ShelfRail(vm: AppViewModel, shelf: Shelf, open: (MediaCard) -> Unit,
                     modifier = Modifier.width(railStyle.railWidth),
                     list = shelf.items,
                 )
+            }
+        }
+    }
+}
+
+/** A shelf of accounts, as B 站 动态's 最常访问 (#1827): their pictures in a row, each opening its page. */
+@Composable
+private fun AvatarRail(shelf: Shelf, open: (MediaCard) -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        PhoneSectionHeader(shelf.title)
+        LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            items(shelf.items, key = { it.id }) { card ->
+                Column(
+                    Modifier.width(68.dp).clickable(role = Role.Button) { open(card) },
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    AvatarBadgeView(card.title, url = card.authorAvatarUrl, size = 54.dp)
+                    PhoneText(card.title, style = PhoneTypography.meta, color = MyDouyinColors.current.textSecondary, maxLines = 1)
+                }
             }
         }
     }
@@ -561,7 +599,7 @@ private fun EmptyFeed(vm: AppViewModel, tab: ChannelTab, filter: Map<String, Str
     if (empty.showFanqieLoginActions) {
         StatusMessage(
             empty.message,
-            actionLabel = if (WebLoginSite.forMode(Mode.FANQIE) != null) "网页登录" else "登录番茄小说",
+            actionLabel = if (vm.modeInfo(Mode.FANQIE).webLogins.isNotEmpty()) "网页登录" else "登录番茄小说",
             onAction = { vm.startLogin(Mode.FANQIE, preferWeb = true) },
             secondLabel = "桌面伴侣同步",
             onSecond = { vm.showPage(Page.COMPANION) },
@@ -766,10 +804,46 @@ internal fun TabletChannelStrip(vm: AppViewModel) {
     }
 }
 
+/** 同城's city (#1860), a tap on which opens the list of them all: hundreds, so with a search. */
+@Composable
+private fun NearbyCityPicker(cities: FilterGroup, city: String, onSelect: (String, String) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    PhoneChip(
+        label = cities.options.firstOrNull { it.value == city }?.label ?: "选择城市",
+        selected = city.isNotEmpty(),
+        onClick = { open = true },
+        modifier = Modifier.padding(horizontal = 16.dp).semantics { contentDescription = "切换同城城市" },
+        trailingIcon = PhoneIcons.ChevronDown,
+    )
+    if (open) PhoneRootSheet {
+        PhoneBottomSheet(onDismiss = { open = false }, detent = 0.8f) {
+            val sheet = this
+            var query by remember { mutableStateOf("") }
+            PhoneSearchBar(query, { query = it }, "搜索城市", Modifier.fillMaxWidth().padding(horizontal = 16.dp))
+            LazyColumn(Modifier.fillMaxWidth().weight(1f), contentPadding = PaddingValues(16.dp)) {
+                items(cities.options.filter { query.trim() in it.label }, key = { it.value }) { option ->
+                    PhoneText(
+                        option.label,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .semantics { selected = option.value == city }
+                            .clickable(role = Role.RadioButton) {
+                                if (option.value != city) onSelect(cities.key, option.value)
+                                sheet.dismiss()
+                            }
+                            .padding(vertical = 12.dp),
+                        color = if (option.value == city) LocalAccent.current else MyDouyinColors.current.textPrimary,
+                    )
+                }
+            }
+        }
+    }
+}
+
 /** Douyin 推荐's switch between the single-video swipe feed and the grid of videos (#936), in its top bar. */
 @Composable
 internal fun DouyinRecommendViewToggle(vm: AppViewModel) {
-    if (vm.mode != Mode.DOUYIN || vm.channelId !in DOUYIN_RECOMMEND_CHANNELS) return
+    if (vm.mode != Mode.DOUYIN || vm.channelId !in DOUYIN_SWIPE_CHANNELS) return
     val tokens = MyDouyinColors.current
     val grid = vm.douyinRecommendGrid
     PhoneIconButton(

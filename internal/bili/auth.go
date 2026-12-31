@@ -22,6 +22,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"douyin/internal/securestore"
 )
 
 const (
@@ -106,15 +108,11 @@ func (c *Client) saveSessionLocked() {
 		_ = os.Remove(path)
 		return
 	}
-	_ = os.MkdirAll(filepath.Dir(path), 0o755)
 	raw, err := json.MarshalIndent(c.session, "", "  ")
 	if err != nil {
 		return
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err == nil {
-		_ = os.Rename(tmp, path)
-	}
+	_ = securestore.WriteFile(path, raw)
 }
 
 func (c *Client) clearSession() {

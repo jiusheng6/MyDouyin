@@ -13,7 +13,6 @@ import (
 var (
 	errFollowsData    = errors.New("无法读取 YouTube 订阅直播列表，请刷新后重试")
 	errFollowsRequest = errors.New("YouTube 订阅网络请求失败，请检查海外代理后刷新")
-	errFollowsLimit   = yt.ErrLiveSubscriptionsLimit
 	errFollowsLogin   = followsLoginError{}
 )
 
@@ -45,19 +44,16 @@ func (p *Provider) AccountFollows(ctx context.Context) live.AccountFollows {
 		if !batch.Current() {
 			return fail(errFollowsLogin)
 		}
-		if len(result.Rooms) == 0 {
-			return fail(errFollowsLimit)
-		}
+		// The feed goes on for months: none on air so far is no failure.
 		result.Partial, result.Sync = true, live.FollowSynced
 		return result
 	}
 	now := time.Now()
-	channels := make(map[string]yt.SubChannel)
 	seenVideos, seenChannels, cursors := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	cursor := ""
 	for {
 		page, err := batch.Next(ctx, cursor)
-		truncated := errors.Is(err, errFollowsLimit)
+		truncated := errors.Is(err, yt.ErrLiveSubscriptionsLimit)
 		if ctx.Err() != nil {
 			return fail(ctx.Err())
 		}
@@ -66,11 +62,6 @@ func (p *Provider) AccountFollows(ctx context.Context) live.AccountFollows {
 		}
 		if !batch.Current() {
 			return fail(errFollowsLogin)
-		}
-		for _, ch := range page.Channels {
-			if live.IsYouTubeChannelID(ch.ID) {
-				channels[ch.ID] = ch
-			}
 		}
 		for _, card := range page.Items {
 			if ctx.Err() != nil {
@@ -84,10 +75,10 @@ func (p *Provider) AccountFollows(ctx context.Context) live.AccountFollows {
 			}
 			seenVideos[card.ID] = true
 			if card.ChannelID == "" {
-				// TV tiles sometimes omit the channel endpoint. Only those live
+				// Live cards sometimes omit the channel endpoint. Only those live
 				// videos need a watch metadata lookup; never guess by author name.
 				if err := batch.Reserve(ctx); err != nil {
-					if errors.Is(err, errFollowsLimit) {
+					if errors.Is(err, yt.ErrLiveSubscriptionsLimit) {
 						truncated = true
 						continue
 					}
@@ -114,11 +105,10 @@ func (p *Provider) AccountFollows(ctx context.Context) live.AccountFollows {
 				continue
 			}
 			seenChannels[card.ChannelID] = true
-			ch := channels[card.ChannelID]
 			result.Rooms = append(result.Rooms, live.RoomStatus{
 				Platform: p.Platform(), RoomID: card.ChannelID, RealRoomID: card.ID,
-				Title: card.Title, Anchor: cmp.Or(card.Author, ch.Name, card.ChannelID),
-				Avatar: cmp.Or(card.AuthorAvatar, ch.Avatar), Cover: card.Cover,
+				Title: card.Title, Anchor: cmp.Or(card.Author, card.ChannelID),
+				Avatar: card.AuthorAvatar, Cover: card.Cover,
 				State: live.StateLive, CheckedAt: now,
 			})
 		}

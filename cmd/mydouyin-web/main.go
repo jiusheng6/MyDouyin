@@ -18,6 +18,8 @@ import (
 
 	"douyin/internal/core"
 	"douyin/internal/netproxy"
+	"douyin/internal/plugin"
+	"douyin/internal/securestore"
 	"douyin/internal/tiktok"
 	"douyin/internal/webbrowser"
 	"douyin/internal/webclient"
@@ -90,11 +92,17 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return errors.New("TikTok 授权存储初始化失败，请检查原有服务密钥和数据卷")
 	}
+	sealer, err := securestore.Default()
+	if err != nil {
+		return err
+	}
+	securestore.Use(sealer)
 	cfg := core.Config{
 		TikTokStore:       store,
 		HanimeLocal:       os.Getenv("MYDOUYIN_HANIME_LOCAL") == "1",
 		HanimeRemoteProxy: strings.TrimSpace(os.Getenv("MYDOUYIN_HANIME_REMOTE_PROXY")),
-		DeviceName:        "MyDouyin Web", AppVersion: webclient.Version, SystemProxy: proxy, EnableRemoteWeb: false,
+		DeviceName:        "MyDouyin Web", AppVersion: webclient.Version, Platform: plugin.PlatformWeb, HostVersion: webclient.Version,
+		SystemProxy: proxy, EnableRemoteWeb: false,
 	}
 	if chrome != "" {
 		b, err := webbrowser.NewWithStore(chrome, store)

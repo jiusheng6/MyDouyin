@@ -38,7 +38,7 @@ func TestHubAccountFollows(t *testing.T) {
 	sb := &stubBiliService{loggedIn: true, following: []bili.LiveRoom{
 		{RoomID: 5566, UName: "英雄联盟赛事", Title: "LPL", AreaName: "英雄联盟", Cover: "https://b/c.jpg", LiveStatus: 1},
 	}}
-	cookies := map[live.Platform]string{live.PlatformHuya: "udb_uid=1", live.PlatformDouyu: "acf_auth=x"}
+	cookies := map[live.Platform]string{live.PlatformHuya: "guid=visitor", live.PlatformDouyu: "acf_auth=x"}
 	h, err := New(Config{
 		HTTPClient:   srv.Client(),
 		Bili:         sb,
@@ -56,7 +56,7 @@ func TestHubAccountFollows(t *testing.T) {
 		t.Fatalf("account follows = %d platforms, want 4 with PandaLive bookmarks separate", len(follows))
 	}
 	got := byPlatform(follows)
-	if f := got[live.PlatformHuya]; f.Sync != live.FollowUnsupported || len(f.Rooms) != 0 {
+	if f := got[live.PlatformHuya]; f.Sync != live.FollowSignedOut {
 		t.Fatalf("huya = %+v", f)
 	}
 	if f := got[live.PlatformDouyu]; f.Sync != live.FollowSynced || len(f.Rooms) != 1 || douyuCookie != "acf_auth=x" {
@@ -81,9 +81,6 @@ func TestHubAccountFollows(t *testing.T) {
 	}
 	if f := got[live.PlatformBili]; f.Sync != live.FollowFailed || f.Err != sb.followErr {
 		t.Fatalf("unreachable bili = %+v", f)
-	}
-	if f := got[live.PlatformHuya]; f.Sync != live.FollowUnsupported {
-		t.Fatalf("huya after others failed = %+v", f)
 	}
 
 	// Signed out everywhere: nothing is asked.

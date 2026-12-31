@@ -24,7 +24,7 @@ func (f producerHG) Search(context.Context, string, string, hg.SearchFilter) (hg
 	s.Producer = "麦芽短剧"
 	return hg.Page[hg.Series]{Items: []hg.Series{s}}, nil
 }
-func (f producerHG) ProducerWorks(_ context.Context, name, _ string) (hg.Person, hg.Page[hg.Series], error) {
+func (f producerHG) ProducerWorks(_ context.Context, _, name, _ string) (hg.Person, hg.Page[hg.Series], error) {
 	return hg.Person{Name: name}, hg.Page[hg.Series]{}, nil
 }
 

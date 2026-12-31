@@ -171,6 +171,10 @@ class DanmakuScheduler(
         reset(Long.MIN_VALUE)
     }
 
+    /** Whether a [tick] at [posMs] could put a bullet on screen, or one enters within [aheadMs] of it. */
+    fun hasWork(posMs: Long, aheadMs: Long): Boolean =
+        active.isNotEmpty() || posMs + BACKWARD_JITTER_MS < lastPosMs || cursor < entries.size && entries[cursor].timeMs <= posMs + aheadMs
+
     /**
      * Bullets on screen at [posMs]. Going backwards by more than [BACKWARD_JITTER_MS] reschedules from
      * there, so the player's small clock corrections keep the screen; jumping forwards skips whatever is

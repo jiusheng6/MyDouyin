@@ -195,4 +195,28 @@ class SleepTimerTest {
         assertFalse(pb.isPlaying)
         assertFalse(pb.boosted)
     }
+
+    @Test
+    fun aPhoneStaysAwakeOnlyForSomethingToWatch() {
+        var settings = TvSettings()
+        fun playing(source: Mode) = PlaybackController(ContextWrapper(null), CoroutineScope(Dispatchers.Unconfined), { null }, { settings }, {}).also {
+            it.applyOpenedState(PlaySession(sessionId = "s", source = source, id = "1", streamUrl = "http://127.0.0.1/v.m3u8"), PlayRequest(source, "1"))
+            it.prepareSwitch() // on to the next one, buffering
+        }
+        val video = playing(Mode.HONGGUO)
+        assertTrue(isWatching(video, casting = false))
+        video.failSwitch("没打开")
+        assertFalse("stopped", isWatching(video, casting = false))
+        assertTrue("a cast streams through the phone", isWatching(video, casting = true))
+        assertFalse(isWatching(playing(Mode.XIMALAYA), casting = false))
+
+        // The screen going off stops a station, unless 后台播放 is on.
+        val radio = playing(Mode.of("radio"))
+        assertTrue(isWatching(radio, casting = false))
+        settings = TvSettings(backgroundPlayback = true)
+        assertFalse(isWatching(radio, casting = false))
+
+        assertFalse(shouldKeepScreenOn(SleepTimerState.Off, watching = false))
+        assertTrue("the exit prompt", shouldKeepScreenOn(SleepTimerState.Exiting(15), watching = false))
+    }
 }

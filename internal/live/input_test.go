@@ -219,6 +219,7 @@ func TestPandaLiveInput(t *testing.T) {
 		"www.pandalive.co.kr/asp/play/" + id,
 		"【샘플的PandaLive直播间】pandalive.co.kr/live/play/" + id + "，快来看",
 		"pandalive:" + id,
+		"pandatv:" + id,
 		"PandaLive：" + id,
 	} {
 		got := ParseInput(raw, PlatformHuya)

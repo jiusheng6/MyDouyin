@@ -100,12 +100,13 @@ internal fun softwareFirstVideoCodecSelector(delegate: MediaCodecSelector) = Med
 
 /**
  * Whether a software video decoder keeps up (#1030): over a [WINDOW_MS] of playback, it falls behind
- * when it drops at least [MIN_DROPPED] frames and more than it shows. Two such windows in a row are a slide
- * show: then the title steps down to hardware at a lower quality instead. One alone may be a single hiccup,
+ * when it drops at least [MIN_DROPPED] frames and more than it shows. Two such windows in a row, 4 s in all, are a
+ * slide show: then the title steps down to hardware at a lower quality instead. One alone may be a single hiccup,
  * as Media3 catches up by skipping to the next keyframe and counts every frame on the way as dropped (#1546).
- * It says so once per player.
+ * A stream's first [SETTLE_MS] do not count, while its decoder gets going. It says so once per player.
  */
 internal class SoftwareDecodeLag {
+    private var startMs = -1L
     private var sinceMs = -1L
     private var rendered = 0
     private var dropped = 0
@@ -113,7 +114,7 @@ internal class SoftwareDecodeLag {
     private var said = false
 
     fun reset() {
-        sinceMs = -1L
+        startMs = -1L
         behind = false
         said = false
     }
@@ -121,7 +122,11 @@ internal class SoftwareDecodeLag {
     /** The frames dropped and shown in the second window in a row that fell behind, or null. */
     fun observe(nowMs: Long, renderedCount: Int, droppedCount: Int): Pair<Int, Int>? {
         if (said) return null
-        if (sinceMs < 0 || renderedCount < rendered || droppedCount < dropped) {
+        if (startMs < 0 || renderedCount < rendered || droppedCount < dropped) {
+            startMs = nowMs
+            behind = false
+        }
+        if (nowMs - startMs <= SETTLE_MS) {
             sinceMs = nowMs
             rendered = renderedCount
             dropped = droppedCount
@@ -141,7 +146,8 @@ internal class SoftwareDecodeLag {
     }
 
     companion object {
-        const val WINDOW_MS = 6_000L
-        const val MIN_DROPPED = 30
+        const val SETTLE_MS = 2_000L
+        const val WINDOW_MS = 2_000L
+        const val MIN_DROPPED = 10
     }
 }

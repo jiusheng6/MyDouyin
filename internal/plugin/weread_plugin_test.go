@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -762,9 +763,14 @@ func TestWeReadQRLogin(t *testing.T) {
 				json.NewEncoder(w).Encode(map[string]any{"succeed": false, "logicCode": "LOGIN_TIMEOUT"})
 				return
 			}
-			json.NewEncoder(w).Encode(map[string]any{"succeed": true, "webLoginVid": 88, "accessToken": "sk"})
+			json.NewEncoder(w).Encode(map[string]any{"succeed": true, "webLoginVid": 88, "accessToken": "sk", "refreshToken": "rt88"})
+		case "/web/login/session/init":
+			var body struct{ RT string }
+			json.NewDecoder(r.Body).Decode(&body)
+			http.SetCookie(w, &http.Cookie{Name: "wr_rt", Value: body.RT, Path: "/", MaxAge: 31104000})
+			json.NewEncoder(w).Encode(map[string]any{"success": 1})
 		case "/web/user":
-			if r.Header.Get("Cookie") == "" || !strings.Contains(r.Header.Get("Cookie"), "wr_skey=sk") {
+			if ck := r.Header.Get("Cookie"); !strings.Contains(ck, "wr_skey=sk") || !strings.Contains(ck, "wr_rt=rt88") {
 				json.NewEncoder(w).Encode(map[string]any{"errCode": -2012})
 				return
 			}
@@ -786,6 +792,46 @@ func TestWeReadQRLogin(t *testing.T) {
 	}
 	if a, err := inst.AuthStatus(ctx); err != nil || !a.SignedIn || a.UserID != "88" {
 		t.Fatalf("after QR: %+v, %v", a, err)
+	}
+}
+
+// 90 minutes on, the jar no longer sends the expired wr_skey. The account is
+// still signed in by wr_rt, which two requests at once trade
+// for a new wr_skey once (#1754).
+func TestWeReadRenewsAfterSkeyExpires1754(t *testing.T) {
+	t.Parallel()
+	var renewals atomic.Int32
+	inst := compileWeRead(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/web/login/renewal" {
+			renewals.Add(1)
+			if c, err := r.Cookie("wr_rt"); err != nil || c.Value != "rt" {
+				t.Errorf("renewed with wr_rt %v, %v", c, err)
+			}
+			http.SetCookie(w, &http.Cookie{Name: "wr_skey", Value: "fresh", Path: "/", MaxAge: 5400})
+			json.NewEncoder(w).Encode(map[string]any{"succ": 1})
+			return
+		}
+		if !strings.Contains(r.Header.Get("Cookie"), "wr_skey=fresh") {
+			t.Errorf("%s asked without a live wr_skey", r.URL.Path)
+		}
+		if r.URL.Path == "/web/user" {
+			json.NewEncoder(w).Encode(map[string]any{"userVid": 1, "name": "读者"})
+			return
+		}
+		w.Write([]byte("{}"))
+	}))
+	if err := inst.ImportCookie("wr_vid=1; wr_rt=rt; wr_ql=0"); err != nil {
+		t.Fatal(err)
+	}
+	// The shelf and the recently read books are asked for together.
+	if _, err := inst.BrowseCatalog(context.Background(), BrowseQuery{Page: 1, Filters: map[string]string{"list": "reading"}}); err != nil {
+		t.Fatal(err)
+	}
+	if a, err := inst.AuthStatus(context.Background()); err != nil || !a.SignedIn {
+		t.Fatalf("AuthStatus = %+v, %v; want signed in", a, err)
+	}
+	if n := renewals.Load(); n != 1 {
+		t.Fatalf("renewed %d times, want once", n)
 	}
 }
 

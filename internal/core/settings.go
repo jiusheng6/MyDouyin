@@ -13,6 +13,7 @@ import (
 	"douyin/internal/bili"
 	"douyin/internal/dy"
 	"douyin/internal/hub"
+	"douyin/internal/securestore"
 )
 
 // Short-video display scale modes for touch/mobile playback (Settings.ShortVideoScale).
@@ -144,6 +145,15 @@ type Settings struct {
 	// by default (#1700): 0.4.20's danmakuBelowHeader, its opposite, was saved
 	// false on every device that changed any setting, so it is not read.
 	DanmakuBehindHeader bool `json:"danmakuBehindHeader"`
+	// AutoNextShuffle has AutoNext pick the next Bilibili or YouTube video at
+	// random from the list the last one was opened from, not in order (#1742).
+	AutoNextShuffle bool `json:"autoNextShuffle"`
+	// DouyinPauseAtEnd has a phone stop at the end of each Douyin video,
+	// whatever AutoNext is, rather than loop it or go on (#1820).
+	DouyinPauseAtEnd bool `json:"douyinPauseAtEnd"`
+	// DouyinCompactRail has a phone's Douyin feed keep like, collect and
+	// listen behind one key of its right rail, which leaves four (#1845).
+	DouyinCompactRail bool `json:"douyinCompactRail"`
 	// ShowAINotice shows Douyin's notice that AI made a video under its
 	// caption (#1685), off until turned on (#1698).
 	ShowAINotice bool `json:"showAINotice"`
@@ -174,6 +184,9 @@ type Settings struct {
 	// 2026-12 (#1108), so there is no default server.
 	BiliSponsor       bool   `json:"biliSponsor"`
 	BiliSponsorServer string `json:"biliSponsorServer"`
+	// BiliSponsorPolicy is one of bili.SponsorPolicies by segment category,
+	// where the user picked one (#1716); clients have their own defaults.
+	BiliSponsorPolicy map[string]string `json:"biliSponsorPolicy"`
 }
 
 // incognitoPause is where 无痕模式 is on, as the settings have it.
@@ -341,6 +354,7 @@ func cloneSettings(s Settings) Settings {
 	s.HiddenDouyinPickTabs = slices.Clone(s.HiddenDouyinPickTabs)
 	s.PluginMarketURLs = slices.Clone(s.PluginMarketURLs)
 	s.IncognitoSources = maps.Collect(maps.All(s.IncognitoSources)) // {}, not null, when there are none
+	s.BiliSponsorPolicy = maps.Collect(maps.All(s.BiliSponsorPolicy))
 	s.DouyinFilter.BlockedAuthors = append([]dy.BlockedAuthor{}, s.DouyinFilter.BlockedAuthors...)
 	s.DouyinFilter.Keywords = append([]string{}, s.DouyinFilter.Keywords...)
 	return s
@@ -413,6 +427,11 @@ func (st *settingsStore) Patch(patch []byte) (old, cur Settings, err error) {
 	if next.BiliSponsorServer != "" {
 		if err := bili.CheckSponsorServer(next.BiliSponsorServer); err != nil {
 			return old, old, errBadRequest(err.Error())
+		}
+	}
+	for cat, p := range next.BiliSponsorPolicy {
+		if !slices.Contains(bili.SponsorCategories, cat) || !slices.Contains(bili.SponsorPolicies, p) {
+			return old, old, errBadRequest("未知空降类型或处理方式：" + cat + " " + p)
 		}
 	}
 	if next.DefaultSpeed == 0 {
@@ -489,6 +508,9 @@ func (st *settingsStore) write(s Settings) error {
 }
 
 func writeFileAtomic(path string, data []byte) error {
+	if securestore.IsLogin(path) {
+		return securestore.WriteFileNoSync(path, data)
+	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}

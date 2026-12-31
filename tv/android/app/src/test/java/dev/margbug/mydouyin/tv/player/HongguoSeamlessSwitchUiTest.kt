@@ -353,8 +353,8 @@ class HongguoSeamlessSwitchUiTest {
         composeRule.runOnIdle { vm.playback.onFirstFrameRendered() }
         composeRule.waitForIdle()
         composeRule.onNodeWithTag(SHORT_STAGE_COVER_TAG).assertDoesNotExist()
-        // Hongguo's info panel, with the episode indicator, waits for ← (#886).
-        composeRule.runOnIdle { vm.onKey(KeyInput(RemoteKey.LEFT)) }
+        // Hongguo's info panel, with the episode indicator, waits for 菜单 (#886).
+        composeRule.runOnIdle { vm.onKey(KeyInput(RemoteKey.MENU)) }
         composeRule.waitForIdle()
         composeRule.onNodeWithText("第 1 / 3 集").assertExists()
 

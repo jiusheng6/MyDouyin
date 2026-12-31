@@ -37,10 +37,9 @@ var (
 )
 
 const (
-	errLogin          externalError = "YouTube 要求网页登录验证，请在浏览器中观看"
-	errAuthorized     externalError = "YouTube 账号已授权，但此直播未通过播放验证，请在浏览器中观看"
-	errAccountRequest externalError = "YouTube 播放验证请求失败，请重试或在浏览器中观看"
-	errRestricted     externalError = "YouTube 限制了此视频的播放，请在浏览器中查看"
+	errLogin      externalError = "YouTube 要求网页登录验证，请在浏览器中观看"
+	errAuthorized externalError = "YouTube 账号已授权，但此直播未通过播放验证，请在浏览器中观看"
+	errRestricted externalError = "YouTube 限制了此视频的播放，请在浏览器中查看"
 )
 
 // HTTP errors may contain credentials or signed URLs. Keep cancellation
@@ -53,8 +52,6 @@ func (p *Provider) requestError(ctx context.Context, err error) error {
 		return context.Canceled
 	case errors.Is(err, context.DeadlineExceeded):
 		return context.DeadlineExceeded
-	case errors.Is(err, yt.ErrLivePlayerRequest):
-		return errAccountRequest
 	case errors.Is(err, yt.ErrNeedLogin):
 		return p.loginError()
 	case err != nil:
@@ -187,7 +184,7 @@ func (p *Provider) ResolveStream(ctx context.Context, req live.StreamRequest) (l
 	if err != nil || st.State != live.StateLive {
 		return plan, err
 	}
-	plan.Headers = p.svc.MediaHeaders()
+	plan.Headers = yt.MediaHeadersFor(sess)
 	plan.Referer = plan.Headers["Referer"]
 	plan.Qualities = playbackQualities(sess, req.QualityID)
 	manual := !plan.Qualities[0].Active

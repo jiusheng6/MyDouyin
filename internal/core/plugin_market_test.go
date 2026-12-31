@@ -68,6 +68,7 @@ func TestPluginMarketListsInstallsUpdatesAndUninstalls(t *testing.T) {
 	mux.HandleFunc("/radio.mdp", func(w http.ResponseWriter, r *http.Request) { w.Write(radioZip) })
 	mux.HandleFunc("/dongpian.mdp", func(w http.ResponseWriter, r *http.Request) { w.Write(dongpianZip) })
 	marketSources = []string{srv.URL + "/index.json"}
+	plugin.StandInOfficialMarket(t, srv.URL+"/index.json")
 	t.Cleanup(func() { marketSources = nil })
 
 	c := startCore(t, Config{})

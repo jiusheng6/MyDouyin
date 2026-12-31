@@ -1,6 +1,7 @@
 package dy
 
 import (
+	"cmp"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -140,6 +141,18 @@ func (c *Client) SaveAccounts(s Accounts) error {
 	c.acctSaveMu.Lock()
 	defer c.acctSaveMu.Unlock()
 	return writePrivate(file, b)
+}
+
+// ForAccount is a client for the account of session, beside c: its cookies and
+// keys are kept in a folder of their own, so neither writes over the other's.
+// They share connections, which hold nothing of a login.
+func (c *Client) ForAccount(session string) (*Client, error) {
+	file, err := c.accountsFilePath()
+	if err != nil {
+		return nil, err
+	}
+	dir := filepath.Join(filepath.Dir(file), "accounts", cmp.Or(session, "default"))
+	return newAt(dir, c.http.Transport), nil
 }
 
 // UseLogin makes cs, another account's cookies, the client's login, or

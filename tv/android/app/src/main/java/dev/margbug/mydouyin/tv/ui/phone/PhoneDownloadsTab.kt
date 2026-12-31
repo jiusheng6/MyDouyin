@@ -28,6 +28,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -38,6 +39,7 @@ import dev.margbug.mydouyin.tv.core.isComic
 import dev.margbug.mydouyin.tv.core.unit
 import dev.margbug.mydouyin.tv.core.DownloadItem
 import dev.margbug.mydouyin.tv.core.Mode
+import dev.margbug.mydouyin.tv.image.savedVideosFolder
 import dev.margbug.mydouyin.tv.ui.AppViewModel
 import dev.margbug.mydouyin.tv.ui.designsystem.MediaArtworkView
 import dev.margbug.mydouyin.tv.ui.designsystem.MyDouyinColors
@@ -55,8 +57,7 @@ private enum class DownloadSort(val label: String) { RECENT("最近更新"), SIZ
 internal val DownloadItem.diskBytes: Long
     get() = when (phase) {
         DownloadPhase.COMPLETED -> bytesDone.takeIf { it > 0 } ?: bytesTotal
-        DownloadPhase.ACTIVE -> bytesDone
-        DownloadPhase.FAILED -> 0L // The core removes partial files but retains the transfer counters.
+        else -> bytesDone // A stopped one keeps what it has for its retry (#1781).
     }
 
 /** How far a finished download was watched, or null when it was not. */
@@ -143,6 +144,13 @@ internal fun PhoneDownloadsTab(vm: AppViewModel, bottom: Dp, onDelete: (List<Dow
                             }
                         }
                     }
+                }
+                if (ids == null && store.items.any { it.canSaveToPhone() }) item("downloads-place") {
+                    PhoneText(
+                        "下载保存在 App 内部，断网也能播。要在文件管理或相册里看到，点「导出」存到 ${savedVideosFolder(LocalContext.current)}",
+                        Modifier.padding(horizontal = 16.dp),
+                        style = PhoneTypography.meta, color = MyDouyinColors.current.textTertiary,
+                    )
                 }
                 if (visible.isEmpty()) item("downloads-empty") {
                     if (groups.isEmpty()) {
@@ -280,7 +288,8 @@ internal fun DownloadRow(
                     )
                 }
                 DownloadPhase.FAILED -> PhoneText(
-                    if (item.status == "canceled") "已取消" else "下载失败" + item.error.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty(),
+                    (if (item.status == "canceled") "已取消" else "下载失败" + item.error.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()) +
+                        if (item.bytesDone > 0) " · 已下 ${formatBytes(item.bytesDone)}，重试会接着下" else "",
                     style = PhoneTypography.meta,
                     color = tokens.danger,
                     maxLines = 2,
@@ -294,7 +303,7 @@ internal fun DownloadRow(
         if (ids == null) when (phase) {
             DownloadPhase.ACTIVE -> RowAction(PhoneIcons.Close, "取消下载") { vm.downloads.perform(DownloadAction.CANCEL, listOf(item)) }
             DownloadPhase.COMPLETED -> {
-                if (item.canExport()) RowAction(PhoneIcons.Share, "导出") { onExport(item) }
+                if (item.canExport() || item.canSaveToPhone()) RowAction(PhoneIcons.Share, "导出") { onExport(item) }
                 RowAction(PhoneIcons.Trash, "删除") { onDelete(listOf(item)) }
             }
             DownloadPhase.FAILED -> {

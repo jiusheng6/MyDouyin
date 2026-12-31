@@ -620,7 +620,7 @@ func TestTaskMgrSettingsUIInteractions(t *testing.T) {
 	a.settingsTaskMgrOpen = true
 	ttEn := newTester(a)
 	ttEn.Frame()
-	keep := []string{"Language · 界面语言", "Language / 界面语言", "简体中文", "@作者", "作"}
+	keep := []string{"Language · 界面语言", "Language / 界面语言", "简体中文", "繁體中文", "@作者", "作"}
 	sawLiveHint := false
 	for range 25 {
 		if left := han(ttEn.Texts(), keep...); len(left) > 0 {

@@ -34,6 +34,8 @@ const (
 	comicStartPageSaved = -1 // use chapter's saved PageIndex (or 0)
 	comicStartPageLast  = -2 // jump to last page (used when turning back to previous chapter)
 
+	comicSaveEvery = 1200 * time.Millisecond // while the strip scrolls
+
 	comicWebtoonWidthMinPct     = 35
 	comicWebtoonWidthMaxPct     = 100
 	comicWebtoonWidthDefaultPct = 65
@@ -150,6 +152,22 @@ func comicWebtoonPageOffsetY(pageHeights []float32, targetIdx int, topOffset flo
 	return y, true
 }
 
+// comicStripShift is how much further down the strip what was at y goes, as its
+// pages go from the heights old to now and what precedes them from oldTop to
+// top. What is above the pages stays.
+func comicStripShift(old, now []float32, oldTop, top, y float32) float32 {
+	if y < oldTop {
+		return 0
+	}
+	for i, h := range old {
+		if y < oldTop+h {
+			return top - oldTop + (y-oldTop)*(now[i]/h-1)
+		}
+		oldTop, top = oldTop+h, top+now[i]
+	}
+	return top - oldTop
+}
+
 type pluginComicExploreState struct {
 	sourceKey string
 	tabIdx    int
@@ -260,6 +278,8 @@ type pluginComicReaderState struct {
 	scroll         ui.ScrollState
 	tocScroll      ui.ScrollState
 	pageHeights    []float32
+	stripTop       float32 // what precedes the pages, as pageHeights has them
+	trackedY       float32 // the offset pageIdx was last read from
 	zoom           comicZoom
 	tap            comicTap
 	hold           comicHold
@@ -268,8 +288,10 @@ type pluginComicReaderState struct {
 	hud            hgStageHUD // the pointer's hiding in full screen
 	barOver        bool       // the pointer is at the toolbar in full screen
 	barUntil       time.Time  // the toolbar a click brought up in full screen
-	lastColW       float32
-	jumpToPage     int // >= 0: apply scroll Y once heights are known
+	jumpToPage     int        // >= 0: the page the strip scrolls to in its next frame
+	pageEdit       bool       // the toolbar's page counter takes a page to go to
+	pageDraft      string
+	pageBox        ui.Handle
 
 	lastSavedChapter string
 	lastSavedPage    int
@@ -1129,8 +1151,9 @@ func (a *app) pluginComicLoadChapter(p *pluginApp, r *pluginComicReaderState, ch
 				target = 0
 			}
 			r.pageIdx = target
+			r.pageEdit = false
 			r.scroll = ui.ScrollState{}
-			r.pageHeights = make([]float32, n)
+			r.pageHeights, r.stripTop, r.trackedY = nil, 0, 0
 			if p.comic.readMode == comicReadWebtoon && target > 0 {
 				r.jumpToPage = target
 			} else {
@@ -1257,6 +1280,20 @@ func (a *app) pluginComicStepPage(p *pluginApp, r *pluginComicReaderState, logic
 		return
 	}
 	r.pageIdx = next
+	comicWarmPages(p, r.chapter.Pages, r.pageIdx, 3)
+	a.pluginComicSaveProgress(p, r)
+}
+
+// pluginComicGoToPage shows the page numbered num from 1, or the nearest there is.
+func (a *app) pluginComicGoToPage(p *pluginApp, r *pluginComicReaderState, num int) {
+	n := len(r.chapter.Pages)
+	if n == 0 {
+		return
+	}
+	r.pageIdx = max(0, min(n-1, num-1))
+	if p.comic.readMode == comicReadWebtoon {
+		r.jumpToPage = r.pageIdx
+	}
 	comicWarmPages(p, r.chapter.Pages, r.pageIdx, 3)
 	a.pluginComicSaveProgress(p, r)
 }
@@ -1559,7 +1596,7 @@ func (a *app) pluginComicReaderView(c *ui.Context, p *pluginApp, pg *pluginPage)
 		// Only the top edge brings the toolbar up: moving over the pages, as to
 		// turn one, does not cover them (#1436).
 		r.barOver = over && py < onOff[float32](r.barOver, comicToolbarH, comicBarEdge)
-		showBar = r.barOver || r.tocOpen || r.widthMenuOpen || len(r.chapter.Pages) == 0
+		showBar = r.barOver || r.tocOpen || r.widthMenuOpen || r.pageEdit || len(r.chapter.Pages) == 0
 		if left := r.barUntil.Sub(c.Now()); left > 0 {
 			showBar = true
 			c.After(left)
@@ -1677,45 +1714,55 @@ func (a *app) pluginComicReaderView(c *ui.Context, p *pluginApp, pg *pluginPage)
 
 func (a *app) pluginComicWebtoonCanvas(c *ui.Context, p *pluginApp, r *pluginComicReaderState, prefix string, winW, winH float32) {
 	pages := r.chapter.Pages
-	if len(r.pageHeights) != len(pages) {
-		r.pageHeights = make([]float32, len(pages))
-	}
 	colW := comicWebtoonColumnWidth(winW, a.comicWebtoonWidthPctValue())
 	topPad := r.barRoom(62)
 	prevHeaderH := onOff(r.chapter.PrevID != "", comicWebtoonPrevRowHeightPx, 0)
 	topOffset := topPad + prevHeaderH
 
-	// Keep the user near the same panel when adjusting reading width/margins.
-	if r.lastColW > 0 && colW > 0 && math.Abs(float64(colW-r.lastColW)) > 1 && r.jumpToPage < 0 {
-		ratio := colW / r.lastColW
-		for i := range r.pageHeights {
-			r.pageHeights[i] *= ratio
+	heights, bitmaps := make([]float32, len(pages)), make([]*ui.Bitmap, len(pages))
+	for i, pg := range pages {
+		if p.img != nil && pg.URL != "" {
+			bitmaps[i] = p.img.getReadable(pg.URL)
 		}
-		if r.scroll.MaxY > 0 {
-			r.scroll.MaxY *= ratio
-		}
-		if r.scroll.Y > 0 {
-			scaledY := max(0, (r.scroll.Y-topOffset)*ratio+topOffset)
-			r.scroll.Y = scaledY
-		}
-	}
-	r.lastColW = colW
-
-	// Apply deferred page jump on initial chapter resume.
-	if r.jumpToPage > 0 && r.jumpToPage < len(r.pageHeights) {
-		if y, ready := comicWebtoonPageOffsetY(r.pageHeights, r.jumpToPage, topOffset); ready {
-			r.scroll.ScrollTo(0, y, ui.Animation{})
-			r.jumpToPage = -1
-		}
-	}
-
-	// Track visible page index from current scroll Y.
-	if visIdx := comicWebtoonVisiblePageIndex(r.pageHeights, r.scroll.Y, r.scroll.MaxY, winH, topOffset, colW*1.4); visIdx >= 0 && visIdx != r.pageIdx {
-		r.pageIdx = visIdx
-		if r.lastSavedChapter != r.chapter.ChapterID || r.lastSavedPage != visIdx {
-			if time.Since(r.lastSaveAt) >= 1200*time.Millisecond {
-				a.pluginComicSaveProgress(p, r)
+		heights[i] = colW * 1.4
+		if bmp := bitmaps[i]; bmp != nil {
+			if bw, bh := bmp.Size(); bw > 0 && bh > 0 {
+				heights[i] = colW * float32(bh) / float32(bw)
 			}
+		} else if pg.Width > 0 && pg.Height > 0 {
+			heights[i] = colW * float32(pg.Height) / float32(pg.Width)
+		}
+	}
+
+	// The page follows the user's scrolling alone. What else moves the strip
+	// under the view, a jump, pictures coming in above, the reading width, the
+	// window or the toolbar, scrolls it to where the page went.
+	if r.jumpToPage >= 0 {
+		r.pageIdx = min(r.jumpToPage, len(pages)-1)
+		r.scroll.Y = 0
+		if r.pageIdx > 0 {
+			y, _ := comicWebtoonPageOffsetY(heights, r.pageIdx, topOffset)
+			r.scroll.Y = y - topPad // clear of the toolbar
+		}
+		r.trackedY, r.jumpToPage = r.scroll.Y, -1
+	} else {
+		if len(r.pageHeights) == len(pages) && r.scroll.Y > 0 {
+			if by := comicStripShift(r.pageHeights, heights, r.stripTop, topOffset, r.scroll.Y+topPad); by != 0 {
+				r.scroll.Y += by
+				r.trackedY += by
+			}
+		}
+		if r.scroll.Y != r.trackedY {
+			r.trackedY = r.scroll.Y
+			r.pageIdx = comicWebtoonVisiblePageIndex(heights, r.scroll.Y, r.scroll.MaxY, winH, topOffset, colW*1.4)
+		}
+	}
+	r.pageHeights, r.stripTop = heights, topOffset
+	if r.lastSavedPage != r.pageIdx {
+		if wait := comicSaveEvery - time.Since(r.lastSaveAt); wait > 0 {
+			c.After(wait)
+		} else {
+			a.pluginComicSaveProgress(p, r)
 		}
 	}
 
@@ -1740,21 +1787,8 @@ func (a *app) pluginComicWebtoonCanvas(c *ui.Context, p *pluginApp, r *pluginCom
 		// Zero-gap vertical webtoon strip column.
 		ui.Column(c.Key(prefix + "-wt-col")).Width(colW).Gap(0).Children(func() {
 			for i, pg := range pages {
-				var bmp *ui.Bitmap
-				if p.img != nil && pg.URL != "" {
-					bmp = p.img.getReadable(pg.URL)
-				}
-				sliceH := colW * 1.4
-				if bmp != nil {
-					if bw, bh := bmp.Size(); bw > 0 && bh > 0 {
-						sliceH = colW * float32(bh) / float32(bw)
-					}
-				} else if pg.Width > 0 && pg.Height > 0 {
-					sliceH = colW * float32(pg.Height) / float32(pg.Width)
-				}
-				r.pageHeights[i] = sliceH
-
-				slot := ui.Box(c.Key(fmt.Sprintf("%s-wt-p:%d", prefix, i))).Width(colW).Height(sliceH).
+				bmp := bitmaps[i]
+				slot := ui.Box(c.Key(fmt.Sprintf("%s-wt-p:%d", prefix, i))).Width(colW).Height(heights[i]).
 					Center().Background(ui.Hex("#141720"))
 				slot.Children(func() {
 					if bmp != nil {
@@ -1963,12 +1997,7 @@ func (a *app) pluginComicToolbar(c *ui.Context, p *pluginApp, r *pluginComicRead
 			if r.chapter.Title != "" {
 				rawText(c, r.chapter.Title).FontSize(12.5).TextColor(ui.RGBA(255, 255, 255, 0.72)).SingleLine().Shrink(1).MinWidth(0).MaxWidth(180)
 			}
-			if counter := comicPageCounterText(r.pageIdx, len(r.chapter.Pages)); counter != "" {
-				ui.Row(c).Height(22).PaddingX(8).Radius(11).AlignItems(ui.Center).
-					Background(ui.RGBA(255, 255, 255, 0.12)).Children(func() {
-					rawText(c, counter).FontSize(11.5).FontWeight(boldWeight(600)).FontFeatures(digitFeatures(c)).TextColor(white).SingleLine()
-				})
-			}
+			a.pluginComicPageCounter(c, p, r, prefix)
 		})
 
 		// Reading mode pills: 条漫 / 单页 / 双页.
@@ -1989,10 +2018,12 @@ func (a *app) pluginComicToolbar(c *ui.Context, p *pluginApp, r *pluginComicRead
 				ui.Text(c, tl(o.label)).FontSize(12).FontWeight(boldWeight(onOff(on, 600, 500))).TextColor(white).SingleLine()
 			})
 			if btn.Clicked() {
-				p.comic.readMode = o.mode
 				if o.mode != comicReadWebtoon {
 					r.widthMenuOpen = false
+				} else if !on { // the strip is still where it was last read
+					r.jumpToPage = r.pageIdx
 				}
+				p.comic.readMode = o.mode
 			}
 		}
 
@@ -2084,6 +2115,45 @@ func (a *app) pluginComicToolbar(c *ui.Context, p *pluginApp, r *pluginComicRead
 		if hideBtn.Clicked() {
 			r.toolbarVisible = false
 			r.widthMenuOpen = false
+		}
+	})
+}
+
+// pluginComicPageCounter is the toolbar's "12/34". A click has it take the page
+// to go to, which Enter goes to.
+func (a *app) pluginComicPageCounter(c *ui.Context, p *pluginApp, r *pluginComicReaderState, prefix string) {
+	total := len(r.chapter.Pages)
+	counter := comicPageCounterText(r.pageIdx, total)
+	if counter == "" {
+		return
+	}
+	if !r.pageEdit {
+		btn := ui.ButtonBase(c.Key(prefix + "-page")).Height(22).PaddingX(8).Radius(11).AlignItems(ui.Center).Shrink(0).
+			FocusRing(false).Label(tl("跳转到指定页")).Background(ui.RGBA(255, 255, 255, 0.12))
+		if btn.Hovered() {
+			btn.Background(ui.RGBA(255, 255, 255, 0.22))
+		}
+		btn.Children(func() {
+			rawText(c, counter).FontSize(11.5).FontWeight(boldWeight(600)).FontFeatures(digitFeatures(c)).TextColor(white).SingleLine()
+		})
+		if btn.Clicked() {
+			r.pageEdit, r.pageDraft = true, ""
+		}
+		return
+	}
+	ui.Row(c.Key(prefix + "-page-edit")).Gap(6).Shrink(0).AlignItems(ui.Center).Children(func() {
+		in := ui.TextInput(c.Key(prefix+"-page-input"), &r.pageDraft).Bind(&r.pageBox).Width(64).Height(26).MaxLength(6).
+			Background(ui.RGBA(255, 255, 255, 0.12)).TextColor(white).
+			Label(tl("跳转到指定页")).Placeholder(rawStr(strconv.Itoa(r.pageIdx+1))).AutoFocus().
+			OnShortcut(0, ui.KeyEscape, func() { r.pageEdit = false })
+		rawText(c, fmt.Sprintf("/ %d", total)).FontSize(11.5).FontWeight(boldWeight(600)).FontFeatures(digitFeatures(c)).TextColor(white).SingleLine()
+		if in.Submitted() {
+			r.pageEdit = false
+			if num, err := strconv.Atoi(strings.TrimSpace(r.pageDraft)); err == nil {
+				a.pluginComicGoToPage(p, r, num)
+			}
+		} else if in.FocusLeft() {
+			r.pageEdit = false
 		}
 	})
 }

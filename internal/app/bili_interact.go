@@ -927,27 +927,7 @@ func (a *app) biliFavDialogFor(c *ui.Context, bp *biliPlayer) {
 			ui.Scroll(c.Key("bili-fav-list")).MaxHeight(260).Gap(6).Children(func() {
 				for _, f := range bp.favFolders {
 					sel := bp.favSelected[f.ID]
-					row := ui.ButtonBase(c.Key(fmt.Sprintf("bfav:%d", f.ID))).Row().FillWidth().Padding(9, 10).Gap(10).Radius(8).
-						AlignItems(ui.Center).Justify(ui.Start).FocusRing(false).Label(tl(f.Title))
-					if sel {
-						row.Background(pal.accent.Alpha(0.12)).Border(1, pal.accent.Alpha(0.4))
-					} else if row.Hovered() {
-						row.Background(pal.hover).Border(1, pal.hairline)
-					} else {
-						row.Background(pal.pillBg).Border(1, pal.hairline)
-					}
-					row.Children(func() {
-						ui.Box(c).Size(16, 16).Radius(4).Center().
-							Background(onOff(sel, pal.accent, ui.Transparent)).
-							Border(1, onOff(sel, pal.accent, pal.faint)).Children(func() {
-							if sel {
-								ui.Icon(c, iconCheck).Size(11, 11).TextColor(white)
-							}
-						})
-						ui.Text(c, tl(f.Title)).FontSize(13).FontWeight(boldWeight(onOff(sel, 600, 400))).TextColor(pal.text).SingleLine().Grow(1).Shrink(1).MinWidth(0)
-						ui.Text(c, fmt.Sprintf("%d", f.Count)).FontSize(11.5).TextColor(pal.faint).SingleLine()
-					})
-					if row.Clicked() {
+					if folderRow(c, fmt.Sprintf("bfav:%d", f.ID), tl(f.Title), fmt.Sprint(f.Count), sel).Clicked() {
 						bp.favSelected[f.ID] = !sel
 					}
 				}

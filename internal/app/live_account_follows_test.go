@@ -30,7 +30,7 @@ func TestMyLiveListsSignedInAccountsFollowedRooms(t *testing.T) {
 	l := env.a.ml
 
 	env.backend.follows = []livepkg.AccountFollows{
-		{Platform: livepkg.PlatformHuya, Sync: livepkg.FollowUnsupported},
+		{Platform: livepkg.PlatformHuya, Sync: livepkg.FollowFailed, Err: errors.New("虎牙登录已过期")},
 		{Platform: livepkg.PlatformDouyu, Sync: livepkg.FollowFailed, Err: &url.Error{Op: "Get", URL: "https://www.douyu.com/wgapi/livenc/liveweb/follow/list",
 			Err: errors.New("proxyconnect tcp: dial tcp 127.0.0.1:7890: connect: connection refused")}},
 		{Platform: livepkg.PlatformBili, Sync: livepkg.FollowSynced, Rooms: []livepkg.RoomStatus{
@@ -52,7 +52,8 @@ func TestMyLiveListsSignedInAccountsFollowedRooms(t *testing.T) {
 		t.Fatalf("counts = %d/%d, want 2/2", live, total)
 	}
 	for _, want := range []string{"英雄联盟赛事", "账号关注", "开播 2/2",
-		"斗鱼关注读取失败：网络请求失败，如开着系统代理，请检查代理是否可用后点刷新"} {
+		"斗鱼关注读取失败：网络请求失败，如开着系统代理，请检查代理是否可用后点刷新",
+		"虎牙关注读取失败：登录已失效，请点「账号」重新登录"} {
 		if !env.tt.HasText(want) {
 			t.Fatalf("sidebar lacks %q", want)
 		}
@@ -60,18 +61,6 @@ func TestMyLiveListsSignedInAccountsFollowedRooms(t *testing.T) {
 	if acct := l.filteredChannels()[1]; acct.Group != "LOL" {
 		t.Fatalf("followed room filed under %q, want LOL by its category", acct.Group)
 	}
-
-	const hint = "虎牙账号的关注暂不能自动读取，请搜索主播或粘贴直播间链接添加订阅"
-	if env.tt.HasText(hint) {
-		t.Fatal("static platform notice in all channels")
-	}
-	env.a.liveFilterPlatform(livepkg.PlatformHuya)
-	env.settle()
-	if !env.tt.HasText(hint) || len(l.accountNotes()) != 1 {
-		t.Fatal("missing Huya notice or unrelated failure visible")
-	}
-	env.a.liveFilterPlatform("")
-	env.settle()
 
 	// Subscribing a followed room moves it into the subscriptions, once.
 	env.a.liveSubscribeSearchRoom(livepkg.SearchRoom{Platform: livepkg.PlatformBili, RoomID: "5566", Anchor: "英雄联盟赛事", State: livepkg.StateLive})

@@ -497,7 +497,11 @@ func (c *Client) postTVWithToken(ctx context.Context, path string, body map[stri
 
 // postAuthInnerTube routes authenticated InnerTube operations through TVHTML5
 // when signed in via OAuth2 Device Flow, or WEB when using browser cookies.
+// With a browser cookie (or PureWeb) it always speaks WEB with the cookie.
 func (c *Client) postAuthInnerTube(ctx context.Context, path string, body map[string]any) (map[string]any, error) {
+	if c.cfg.PureWeb || c.hasWebCookie() {
+		return c.postWebAs(ctx, path, body, c.webCookie())
+	}
 	if c.hasOAuth() {
 		return c.postTVInnerTube(ctx, path, body)
 	}

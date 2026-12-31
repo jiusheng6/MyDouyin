@@ -10,11 +10,12 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"time"
+
+	"douyin/internal/securestore"
 )
 
 const (
@@ -63,7 +64,7 @@ func (s *Server) webdavConfigPath() string {
 
 func (s *Server) loadWebDAVConfig() WebDAVConfig {
 	var cfg WebDAVConfig
-	if raw, err := os.ReadFile(s.webdavConfigPath()); err == nil {
+	if raw, err := securestore.ReadFile(s.webdavConfigPath()); err == nil {
 		_ = json.Unmarshal(raw, &cfg)
 	}
 	return cfg

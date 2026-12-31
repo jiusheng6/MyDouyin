@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html"
 	"io"
@@ -17,6 +18,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"douyin/internal/securestore"
 )
 
 const (
@@ -143,6 +146,7 @@ type Client struct {
 	history     []HistoryEntry
 	recordDesc  map[string]bool
 	pageCatID   map[int]int
+	pageTabs    map[int][]HomeTab
 	qrMu        sync.Mutex
 	qrSessions  map[string]qrAttempt
 	nowFn       func() time.Time
@@ -209,6 +213,7 @@ func New(cfg Config) *Client {
 		cloudSubIDs: map[string]bool{},
 		recordDesc:  map[string]bool{},
 		pageCatID:   map[int]int{},
+		pageTabs:    map[int][]HomeTab{},
 		qrSessions:  map[string]qrAttempt{},
 		nowFn:       time.Now,
 	}
@@ -256,8 +261,11 @@ func writeAtomic0600(path string, data []byte) error {
 }
 
 func (c *Client) loadState() {
+	locked := false // the login may open on the next start
 	if sp := c.sessionPath(); sp != "" {
-		if raw, err := os.ReadFile(sp); err == nil {
+		raw, err := securestore.ReadFile(sp)
+		locked = errors.Is(err, securestore.ErrLocked)
+		if err == nil {
 			var s Session
 			if json.Unmarshal(raw, &s) == nil {
 				s.DeviceID = strings.TrimSpace(s.DeviceID)
@@ -272,7 +280,9 @@ func (c *Client) loadState() {
 	}
 	if c.session.DeviceID == "" {
 		c.session.DeviceID = newUUIDv4()
-		_ = c.saveSessionLocked()
+		if !locked {
+			_ = c.saveSessionLocked()
+		}
 	}
 	if subP := c.subsPath(); subP != "" {
 		if raw, err := os.ReadFile(subP); err == nil {
@@ -301,7 +311,7 @@ func (c *Client) saveSessionLocked() error {
 	if err != nil {
 		return err
 	}
-	return writeAtomic0600(sp, raw)
+	return securestore.WriteFile(sp, raw)
 }
 
 func (c *Client) saveSubsLocked() error {

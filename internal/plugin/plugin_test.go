@@ -198,7 +198,11 @@ export async function episodes(variantId: string, offset: number, limit: number)
 
 	ctx := context.Background()
 	rep := Verify(ctx, inst, true)
-	if !rep.OK || len(rep.Steps) != 4 {
+	var steps []string
+	for _, st := range rep.Steps {
+		steps = append(steps, st.Name)
+	}
+	if !rep.OK || strings.Join(steps, " ") != "manifest fields policy hooks channels homeFeed browseCatalog" {
 		t.Fatalf("Verify(probeNetwork=true) failed: %+v", rep)
 	}
 

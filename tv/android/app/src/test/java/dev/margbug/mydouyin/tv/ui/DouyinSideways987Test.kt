@@ -7,6 +7,7 @@ import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
@@ -101,6 +102,18 @@ class DouyinSideways987Test {
         core.await { vm.creator != null }
         assertEquals("sec-d0", vm.creator?.authorId)
         assertEquals("recommend", vm.channelId)
+    }
+
+    /** #1755: 发现 tapped over the swipe feed starts it over from the first video and reloads it. */
+    @Test fun tappingDiscoverAgainStartsTheFeedOver() {
+        val vm = openRecommend()
+        compose.runMain { vm.stepShortFeed(2) }
+        core.await { vm.playback.session?.id == "d2" }
+        compose.onNodeWithText("发现").performClick()
+        assertTrue(vm.browseRefreshing)
+        core.await { !vm.browseRefreshing && vm.playback.session?.id == "d0" }
+        assertEquals(0, vm.playbackQueue?.index)
+        compose.onNodeWithText("切换平台").assertDoesNotExist()
     }
 
     /** #1689: without 左滑进入作者主页 the top quarter still steps the tabs, and the middle leaves both alone. */

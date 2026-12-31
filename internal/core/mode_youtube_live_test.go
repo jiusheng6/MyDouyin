@@ -3,9 +3,9 @@ package core
 import (
 	"context"
 	"errors"
-	"net/http"
 	"sync"
 	"testing"
+	"time"
 
 	"douyin/internal/media"
 	"douyin/internal/yt"
@@ -42,7 +42,7 @@ func TestYouTubeLivePlaysOverSABR(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ws := fakeWatch()
-			ws.IsLive, ws.Detail.IsLive, ws.HLSManifestURL = true, true, hls
+			ws.IsLive, ws.Detail.IsLive, ws.HLSManifestURL, ws.DVRSegment = true, true, hls, 5*time.Second
 			if !tc.sabr {
 				ws.ServerABRURL, ws.UstreamerConfig = "", nil
 			}
@@ -62,8 +62,10 @@ func TestYouTubeLivePlaysOverSABR(t *testing.T) {
 				return "http://127.0.0.1/stream.m3u8", nil
 			}
 
-			if status, env := postPlay(t, c, ws.VideoID); status != http.StatusOK {
-				t.Fatalf("play: HTTP %d %+v", status, env)
+			// Its past plays over SABR alone: the HLS manifest has the last 30 s (#1863).
+			played, err := m.Play(t.Context(), &PlayScope{}, PlayRequest{Source: ModeYouTube, ID: ws.VideoID})
+			if err != nil || !played.IsLive || played.LiveDVR != tc.wantLive {
+				t.Fatalf("played live=%v dvr=%v, %v; want DVR %v", played.IsLive, played.LiveDVR, err, tc.wantLive)
 			}
 			mu.Lock()
 			defer mu.Unlock()
@@ -74,7 +76,7 @@ func TestYouTubeLivePlaysOverSABR(t *testing.T) {
 			if tc.wantHLS && (got.source != hls || got.sabr != nil) {
 				t.Fatalf("HLS-only broadcast streamed %+v", got)
 			}
-			if tc.wantLive && (got.source != "" || got.sabr == nil || !got.sabr.Live || got.vod || got.sabr.StreamingURL != ws.ServerABRURL+"&n=solved") {
+			if tc.wantLive && (got.source != "" || got.sabr == nil || !got.sabr.Live || got.sabr.DVR != 5*time.Second || got.vod || got.sabr.StreamingURL != ws.ServerABRURL+"&n=solved") {
 				t.Fatalf("broadcast with SABR streamed %+v (SABR %+v), want SABR live, signed", got, got.sabr)
 			}
 		})

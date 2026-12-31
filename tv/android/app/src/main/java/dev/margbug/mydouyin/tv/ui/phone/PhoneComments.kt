@@ -94,9 +94,7 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
 import coil3.compose.AsyncImage
 import dev.margbug.mydouyin.tv.core.Comment
@@ -109,6 +107,8 @@ import dev.margbug.mydouyin.tv.core.EmotePackage
 import dev.margbug.mydouyin.tv.core.Mode
 import dev.margbug.mydouyin.tv.core.VerifyChallenge
 import dev.margbug.mydouyin.tv.ui.LocalImageLoader
+import dev.margbug.mydouyin.tv.ui.ScaledDialog
+import dev.margbug.mydouyin.tv.ui.ScaledPopup
 import dev.margbug.mydouyin.tv.ui.formatTime
 import dev.margbug.mydouyin.tv.ui.designsystem.AvatarBadgeView
 import dev.margbug.mydouyin.tv.ui.designsystem.MyDouyinColors
@@ -286,6 +286,8 @@ internal class DanmakuTab(
     /** True while the lines are still on their way, so an empty list is not yet "none". */
     val loading: Boolean,
     val emptyText: String,
+    /** The site has no comments: the lines are all the sheet shows. */
+    val alone: Boolean = false,
     val onSeek: (Long) -> Unit,
 )
 
@@ -357,7 +359,7 @@ private fun CommentsPanel(
     val tokens = MyDouyinColors.current
     val context = LocalContext.current
     val focus = LocalFocusManager.current
-    var danmakuSelected by remember { mutableStateOf(false) }
+    var danmakuSelected by remember { mutableStateOf(danmaku?.alone == true) }
     val shownDanmaku = danmaku?.takeIf { danmakuSelected }
     val keyboard = LocalSoftwareKeyboardController.current
     val scope = rememberCoroutineScope()
@@ -369,7 +371,7 @@ private fun CommentsPanel(
     val imageUrl: (String) -> String = remember(core, controller.target.mode) {
         { raw -> core?.imageUrl(raw, controller.target.mode) ?: raw }
     }
-    LaunchedEffect(controller) { controller.start() }
+    LaunchedEffect(controller) { if (danmaku?.alone != true) controller.start() }
     val rows = controller.rows
     LaunchedEffect(controller, listState) {
         snapshotFlow { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index to listState.layoutInfo.totalItemsCount }
@@ -441,6 +443,7 @@ private fun CommentsPanel(
                                 val parent = controller.thread.items.firstOrNull { it.id == row.parentId }
                                 ReplyCommentRow(
                                     reply = row.reply,
+                                    depth = row.depth,
                                     translation = controller.translations[row.key],
                                     canReply = controller.showsCompose,
                                     imageUrl = imageUrl,
@@ -506,7 +509,7 @@ private fun CommentsPanel(
 
     menu?.let { request ->
         val density = LocalDensity.current
-        Popup(
+        ScaledPopup(
             offset = with(density) { IntOffset(request.at.x.toInt(), request.at.y.toInt()) },
             onDismissRequest = { menu = null },
             properties = PopupProperties(focusable = true),
@@ -538,7 +541,7 @@ private fun CommentsPanel(
     }
 
     gallery?.let { request ->
-        Dialog(
+        ScaledDialog(
             onDismissRequest = { gallery = null },
             properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
         ) {
@@ -686,7 +689,7 @@ private fun CommentsHeader(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(18.dp),
         ) {
-            ScopeTab(
+            if (danmaku?.alone != true) ScopeTab(
                 label = if (target.hasEpisodeTab) "剧评" else "评论",
                 count = controller.countFor(CommentScope.SERIES),
                 selected = showComments && controller.activeScope == CommentScope.SERIES,
@@ -901,6 +904,7 @@ private fun RootCommentRow(
 @Composable
 private fun ReplyCommentRow(
     reply: CommentReply,
+    depth: Int = 0,
     translation: CommentTranslation?,
     canReply: Boolean,
     imageUrl: (String) -> String,
@@ -911,7 +915,8 @@ private fun ReplyCommentRow(
     onMenu: (Offset) -> Unit,
 ) {
     val tokens = MyDouyinColors.current
-    Row(Modifier.fillMaxWidth().padding(start = 62.dp, end = 16.dp, top = 6.dp, bottom = 4.dp)) {
+    val indent = 62.dp + 14.dp * depth.coerceIn(0, 4)
+    Row(Modifier.fillMaxWidth().padding(start = indent, end = 16.dp, top = 6.dp, bottom = 4.dp)) {
         AvatarBadgeView(reply.author, url = imageUrl(reply.avatar), size = 22.dp)
         Column(Modifier.padding(start = 8.dp).weight(1f).commentGestures(onTap = { if (canReply) onReply() }, onMenu = onMenu)) {
             val nameStyle = PhoneTypography.meta.copy(fontSize = 12.5.sp, fontWeight = FontWeight.Medium)

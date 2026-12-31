@@ -157,9 +157,13 @@ button.panda-creator:hover, button.panda-title:hover { color: var(--accent); }
 .comic-mode-group button { min-block-size: calc(var(--target) - .35rem); padding: .3rem .65rem; background: transparent; border-radius: .65rem; }
 .comic-mode-group button.active { background: var(--panel); color: var(--accent); box-shadow: 0 1px 2px rgb(0 0 0 / 8%); }
 .comic-counter { font-variant-numeric: tabular-nums; white-space: nowrap; margin-inline-start: auto; }
+.comic-page-jump { display: inline-flex; align-items: center; gap: .35rem; }
+.comic-page-jump input { width: 4.5rem; text-align: end; }
 .comic-strip { display: flex; flex-direction: column; gap: 0; background: #0c0c10; border-radius: .75rem; overflow: hidden; }
 .comic-page { margin: 0; padding: 0; line-height: 0; }
 .comic-strip img { display: block; width: 100%; height: auto; margin: 0; }
+/* Until it loads, a page of unknown size keeps a page's room: with none, all would be in view at once. */
+.comic-strip img:not([height]) { aspect-ratio: auto 5 / 7; }
 .comic-retry { display: block; width: 100%; margin: 1rem auto; max-width: 20rem; line-height: 1.5; }
 .comic-bottom { justify-content: space-between; margin-block: 1.25rem; }
 .comic-paged { display: flex; flex-direction: column; gap: .85rem; }

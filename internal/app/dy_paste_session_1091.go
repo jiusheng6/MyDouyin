@@ -72,7 +72,7 @@ func (a *app) enterDyPasteInLogin() {
 	st := a.dyPasteState()
 	st.inLogin, st.open, st.newAccount, st.busy, st.errText = true, false, false, false, ""
 	a.loginGen++
-	a.web.layout, a.login.verify = false, false
+	a.dyWeb().layout, a.login.verify = false, false
 }
 
 func (a *app) leaveDyPasteInLogin() {
@@ -89,7 +89,7 @@ func (a *app) openDyPasteDialog() {
 	st := a.dyPasteState()
 	st.wipe()
 	st.open = true
-	st.newAccount = a.signedIn || a.me.ID != "" || len(a.accounts.List) > 0
+	st.newAccount = a.signedIn || a.me.ID != "" || len(a.accts().List) > 0
 }
 
 type dyPasteJSONCookie struct {
@@ -298,9 +298,17 @@ func (a *app) submitDyPasteSession(raw string) {
 	}
 	st.busy, st.errText = true, ""
 	inLogin, newAccount, gen, client := st.inLogin, st.newAccount, a.acctGen, a.c
-	targetSession := a.accounts.Current
+	targetSession := a.acctSession()
+	var tab *dyLogin // the account's, of the tab shown alone
 	if newAccount {
-		targetSession = a.accounts.NewSession()
+		targetSession = a.accts().NewSession()
+		if a.browser.on {
+			if tab, err = a.dyLoginOf(targetSession); err != nil {
+				st.busy, st.errText = false, "保存 Cookie 失败，请稍后重试"
+				return
+			}
+			client = tab.c
+		}
 	}
 	webCookies := dyToMygoCookies(cs)
 
@@ -339,12 +347,15 @@ func (a *app) submitDyPasteSession(raw string) {
 				cur.busy = false
 				return
 			}
-			if newAccount {
+			switch {
+			case tab != nil:
+				a.enterLogin(tab)
+			case newAccount:
 				a.enterSession(targetSession)
 			}
 			cur.wipe()
 			if inLogin || a.loginOpen {
-				a.loginOpen, a.web.layout, a.login = false, false, login{}
+				a.loginOpen, a.dyWeb().layout, a.login = false, false, login{}
 			}
 			a.acctBack, a.signedIn, a.toast = nil, true, "已通过 Cookie 登录"
 			dmLoginChanged(a)

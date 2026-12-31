@@ -47,7 +47,7 @@ func TestHongguoCheckUpdates(t *testing.T) {
 	check := func(checked, updated int) {
 		t.Helper()
 		var got hgUpdatesResult
-		if code := call(t, c, "POST", "/api/v1/hongguo/check-updates", nil, &got); code != http.StatusOK || got != (hgUpdatesResult{checked, updated}) {
+		if code := call(t, c, "POST", "/api/v1/hongguo/check-updates", nil, &got); code != http.StatusOK || got != (hgUpdatesResult{Checked: checked, Updated: updated}) {
 			t.Fatalf("check: HTTP %d %+v, want %d checked, %d updated", code, got, checked, updated)
 		}
 	}

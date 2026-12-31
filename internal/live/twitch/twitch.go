@@ -1,4 +1,4 @@
-// Package twitch plays Twitch channels in MyLive without an account: the
+// Package twitch plays Twitch channels in MyLive with optional sign-in. The
 // channel and its playback token come from Twitch's public web GraphQL, the
 // HLS variants from Usher, the chat from the anonymous IRC web socket.
 package twitch
@@ -54,9 +54,10 @@ func NormalizeLogin(s string) (string, bool) {
 type Client struct {
 	hc *http.Client
 
-	GQLURL   string
-	UsherURL string
-	IRCURL   string
+	AuthToken func() string
+	GQLURL    string
+	UsherURL  string
+	IRCURL    string
 
 	backoffBase time.Duration
 }
@@ -167,6 +168,11 @@ func (c *Client) gql(ctx context.Context, query string, vars map[string]any, out
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.GQLURL, bytes.NewReader(body))
 	if err != nil {
 		return err
+	}
+	if c.AuthToken != nil {
+		if token := c.AuthToken(); token != "" {
+			req.Header.Set("Authorization", "OAuth "+token)
+		}
 	}
 	req.Header.Set("Client-ID", webClientID)
 	req.Header.Set("Content-Type", "application/json")

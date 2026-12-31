@@ -23,6 +23,8 @@ import (
 
 	"github.com/beilunyang/openhongguo/sdk"
 	"github.com/beilunyang/openhongguo/sdk/model"
+
+	"douyin/internal/securestore"
 )
 
 const (
@@ -124,6 +126,7 @@ type deviceIdentity struct {
 // anonymous catalog transport.
 type AccountService struct {
 	mu          sync.Mutex
+	client      *Client
 	cfg         Config
 	sessionPath string
 	apiBase     string
@@ -148,6 +151,7 @@ func NewAccountService(c *Client) *AccountService {
 	cfg, profilePath := c.cfg, c.profilePath
 	c.mu.RUnlock()
 	s := &AccountService{
+		client:         c,
 		cfg:            cfg,
 		apiBase:        accountAPIBase,
 		passport:       passportBase,
@@ -346,7 +350,7 @@ func (s *AccountService) loadSession() {
 	if s.sessionPath == "" {
 		return
 	}
-	raw, err := os.ReadFile(s.sessionPath)
+	raw, err := securestore.ReadFile(s.sessionPath)
 	if err != nil {
 		return
 	}
@@ -382,28 +386,7 @@ func writeSessionFile(path string, sess *accountSession) error {
 	if err != nil {
 		return err
 	}
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return err
-	}
-	f, err := os.CreateTemp(dir, ".hg-session-*")
-	if err != nil {
-		return err
-	}
-	tmp := f.Name()
-	defer os.Remove(tmp)
-	if err := f.Chmod(0600); err != nil {
-		f.Close()
-		return err
-	}
-	if _, err := f.Write(data); err != nil {
-		f.Close()
-		return err
-	}
-	if err := f.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
+	return securestore.WriteFile(path, data)
 }
 
 // PrepareLogin checks the same anonymous installation used by fetchProfile

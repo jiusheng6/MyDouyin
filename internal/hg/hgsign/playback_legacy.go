@@ -34,6 +34,9 @@ func SignPlaybackLegacy(path string, pairs [][2]string, nowMillis int64, deviceI
 	query, headers, ts := signRequestWithEnv(path, pairs, nowMillis, deviceID, versionName, body, entropy, func(q, devID string) (MedusaEnv, []byte) {
 		return profileMedusaEnv(q, devID, prof), prof.Flags[:]
 	})
+	if headers == nil {
+		return "", nil
+	}
 	var bodyMD5 [16]byte
 	if len(body) > 0 {
 		bodyMD5 = md5Raw(body)

@@ -30,6 +30,7 @@ func TestFetchMarketNeverDowngradesOfficialSeed(t *testing.T) {
 		})
 	}))
 	defer staleSrv.Close()
+	StandInOfficialMarket(t, staleSrv.URL)
 
 	items, err := FetchMarket(context.Background(), staleSrv.Client(), []string{staleSrv.URL})
 	if err != nil {
@@ -59,6 +60,7 @@ func TestFetchMarketNeverDowngradesOfficialSeed(t *testing.T) {
 		})
 	}))
 	defer newerSrv.Close()
+	StandInOfficialMarket(t, newerSrv.URL)
 
 	items, err = FetchMarket(context.Background(), newerSrv.Client(), []string{newerSrv.URL})
 	if err != nil {

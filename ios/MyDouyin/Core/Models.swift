@@ -111,7 +111,7 @@ struct MediaCard: Hashable, Sendable {
     var extra: [String: JSONValue] = [:]
     var authorAvatarURL: URL? = nil
 
-    /// What a followed 红果 drama has new since the user last opened it: "有新季", "更新至45集" (#1578).
+    /// What a followed 红果 drama or 出品方 has new since the user last opened it: "有新季", "更新至45集" (#1578), "上新2部" (#1707).
     var updateText: String { extra["update"]?.stringValue ?? "" }
 
     /// A work of the same IP, as 红果 lists them (#1626).
@@ -137,6 +137,16 @@ struct MediaCard: Hashable, Sendable {
     var coverBadge: String {
         durationSec > 0 && badge.range(of: #"^\d+(:\d{2}){1,2}$"#, options: .regularExpression) != nil ? "" : badge
     }
+
+    /// The 第六季 a 红果 title names, which tells one work of a series from the next and goes first when the title is cut (#1753).
+    var titleSeason: String {
+        guard source == .hongguo,
+              let match = Self.seasonPattern.matches(in: title, range: NSRange(title.startIndex..., in: title)).last
+        else { return "" }
+        return (title as NSString).substring(with: match.range)
+    }
+
+    private static let seasonPattern = try! NSRegularExpression(pattern: #"第\s*[0-9一二三四五六七八九十百零两]+\s*[季部期辑]"#)
 
     /// Where a tap on the card goes. Anything playable plays at once; the detail page is reached
     /// from its long-press menu, and episodes and seasons are picked inside the player.
@@ -392,7 +402,7 @@ struct CastMember: Hashable, Sendable {
 }
 
 struct DetailProducer: Hashable, Sendable {
-    /// Leads a 出品方's author id, `producer:<name>`.
+    /// Leads a 出品方's author id.
     static let idPrefix = "producer:"
     let id: String
     let name: String
@@ -481,6 +491,7 @@ struct CommentReplyItem: Hashable, Sendable {
     var avatarURL: URL? = nil
     var avatarMood: ArtworkMood = .slateCobalt
     var replyTo: String = ""
+    var replyToReplyId: String = ""
     var location: String = ""
     var likeCount: Int = 0
     var liked: Bool = false
@@ -536,6 +547,7 @@ struct CommentItem: Hashable, Sendable {
     var isVIP: Bool = false
     var isAuthor: Bool = false
     var replyTo: String = ""
+    var replyToReplyId: String = ""
     var score: String = ""
     var segments: [CommentSegment] = []
     var translatable: Bool = false
@@ -598,7 +610,11 @@ struct SearchSectionData: Hashable, Sendable {
     /// Why this mode's search failed; empty when it did not.
     var errorMessage: String = ""
     var errorCode: String = ""
+    /// The verification the error asks for, which this device can show itself (#1748).
+    var verify: CoreVerifyChallenge?
     var nextCursor: String = ""
+    /// Fetches the search's other sections, which come after these (#1690).
+    var restCursor: String = ""
 }
 
 struct TvboxSourceItem: Hashable, Sendable {
@@ -782,8 +798,10 @@ struct PlaySessionData: Hashable, Sendable {
     let aspectRatio: CGFloat
     let durationSec: Int
     let resumePositionSec: Int
-    let skipIntroSec: Int
-    let skipOutroSec: Int
+    var skipIntroSec: Int
+    var skipOutroSec: Int
+    /// The user sets the two for the title (#1745).
+    var canSetSkip = false
     let qualities: [PlayOptionItem]
     let audioQualities: [PlayOptionItem]
     var audioTracks: [PlayOptionItem] = []
@@ -797,6 +815,8 @@ struct PlaySessionData: Hashable, Sendable {
     let nextCard: MediaCard?
     /// A 图文 post's pictures (#1388); the stream is the music under them.
     var photoURLs: [URL] = []
+    /// What 空降助手 may skip or color (#1716).
+    var skipSegments: [CoreSkipSegment] = []
 }
 
 struct CompanionStatusSnapshot: Hashable, Sendable {
@@ -949,6 +969,9 @@ struct AppSettings: Hashable, Sendable {
     var appearance: AppAppearanceMode = .system
     var oledAmbientGlow: Bool = true
     var shortVideoScale: VideoScaleOption = .fitCenter
+    /// Picture rotation and mirror for this device's player; kept by the app, not the core.
+    var videoRotation: VideoRotation = .normal
+    var videoMirror: VideoMirror = .none
     /// The swipe feed leaves out the author, date and title, its right rail staying (#1673). Kept by the app, not the core.
     var hidesShortCaption: Bool = false
     /// 红果隐藏进度条: no progress bar over a drama but while it is paused (#1711). Kept by the app, not the core.
@@ -957,6 +980,8 @@ struct AppSettings: Hashable, Sendable {
     var leftSwipeOpensAuthor: Bool = true
     var defaultMode: ModeID = .douyin
     var autoplayNext: Bool = true
+    /// 随机连播: `autoplayNext` picks the next B 站 or YouTube video of a list at random, not in order (#1742).
+    var autoNextShuffle: Bool = false
     var skipIntroOutro: Bool = true
     var loudnessNorm: Bool = true
     var defaultSpeed: Float = 1.0
@@ -979,6 +1004,10 @@ struct AppSettings: Hashable, Sendable {
 
     var preferredQuality: String = "智能"
     var biliAudioTier: String = "无损（跳过杜比）"
+    /// B站空降助手 (#1716), its server, and the `SponsorPolicy` picked by `SponsorCategory`.
+    var biliSponsor: Bool = false
+    var biliSponsorServer: String = ""
+    var biliSponsorPolicy: [String: String] = [:]
     /// 播放时携带 YouTube 登录态 (#1349).
     var youtubeSignedPlay: Bool = true
     /// TikTok's and YouTube's captions and comments show in Chinese without a tap on each (#1651).

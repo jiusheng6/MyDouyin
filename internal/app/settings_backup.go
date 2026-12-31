@@ -24,6 +24,7 @@ import (
 	"douyin/internal/fq"
 	livepkg "douyin/internal/live"
 	"douyin/internal/plugin"
+	"douyin/internal/securestore"
 	"douyin/internal/tvbox"
 	"douyin/internal/xm"
 )
@@ -74,6 +75,7 @@ func (s *settings) keepLocal(from settings) {
 	s.Mode = from.Mode
 	s.HGSignerToken = from.HGSignerToken
 	s.HGSourceReader = from.HGSourceReader
+	s.HGSoftDecode = from.HGSoftDecode
 	s.HGOneEngine = from.HGOneEngine
 	s.PluginSoftDecode = from.PluginSoftDecode
 	s.FQSidecarURL = from.FQSidecarURL
@@ -81,6 +83,8 @@ func (s *settings) keepLocal(from settings) {
 	s.FQSidecarChapterPath = from.FQSidecarChapterPath
 	s.ExtPlayerPath = from.ExtPlayerPath
 	s.DownloadDir = from.DownloadDir
+	s.LiveRecordDir = from.LiveRecordDir
+	s.WebCacheClearNext = from.WebCacheClearNext
 	s.ProxyURL = from.ProxyURL
 	s.Remote = from.Remote
 	s.Companion = from.Companion
@@ -215,7 +219,7 @@ func webdavFile(settingsFile string) string {
 
 func loadWebDAV(path string) webdavConfig {
 	var cfg webdavConfig
-	if b, err := os.ReadFile(path); err == nil {
+	if b, err := securestore.ReadFile(path); err == nil {
 		json.Unmarshal(b, &cfg) // a damaged file leaves the fields empty
 	}
 	return cfg
@@ -226,17 +230,7 @@ func saveWebDAV(path string, cfg webdavConfig) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
-		return err
-	}
-	if err := os.Chmod(tmp, 0o600); err != nil { // WriteFile keeps a leftover tmp's mode
-		return err
-	}
-	return os.Rename(tmp, path)
+	return securestore.WriteFile(path, b)
 }
 
 // davClient talks to the WebDAV folder of cfg; http nil uses the system proxy.
@@ -720,7 +714,7 @@ func (a *app) pluginSessionBackupPayload(id string) ([]byte, error) {
 	if path == "" || !localFileExists(path) {
 		return nil, nil
 	}
-	raw, err := os.ReadFile(path)
+	raw, err := securestore.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
@@ -739,17 +733,7 @@ func (a *app) restorePluginSessionBackup(id string, payload []byte) error {
 	if path == "" {
 		return errors.New("找不到设置文件夹")
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, payload, 0o600); err != nil {
-		return err
-	}
-	if err := os.Chmod(tmp, 0o600); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, path); err != nil {
+	if err := securestore.WriteFile(path, payload); err != nil {
 		return err
 	}
 	if a.plugins != nil {
@@ -848,7 +832,7 @@ func (a *app) tvboxStateBackupPayload() ([]byte, error) {
 		if dir == "" || !localFileExists(path) {
 			return nil, nil
 		}
-		raw, err := os.ReadFile(path)
+		raw, err := securestore.ReadFile(path)
 		if err != nil {
 			return nil, err
 		}

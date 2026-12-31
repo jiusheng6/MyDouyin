@@ -1,6 +1,7 @@
 package app
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"os"
@@ -684,5 +685,117 @@ func TestCLISecondInstanceNewWindowForwardsToDetachedSplitWindow(t *testing.T) {
 	})
 	if a.mode != modeDouyin {
 		t.Fatalf("main window mode after --secondary bili = %v, want modeDouyin", a.mode)
+	}
+}
+
+func TestCLIPluginVerifyReportsProblems(t *testing.T) {
+	t.Parallel()
+	reg, err := plugin.NewRegistry(plugin.RegistryOptions{PluginsDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = reg.Close() })
+	verify := func(target string) (int, string) {
+		t.Helper()
+		var stdout, stderr bytes.Buffer
+		code, handled := RunCLIWithRegistry([]string{"plugin", "verify", target}, reg, &stdout, &stderr)
+		if !handled {
+			t.Fatalf("plugin verify %s was not handled", target)
+		}
+		return code, stdout.String() + stderr.String()
+	}
+
+	// Every plugin in the repository passes, comic with its Go runtime.
+	dirs, err := filepath.Glob("../plugin/builtin/*/manifest.json")
+	if err != nil || len(dirs) < 14 {
+		t.Fatalf("builtin plugins = %v, %v", dirs, err)
+	}
+	for _, m := range dirs {
+		if code, out := verify(filepath.Dir(m)); code != 0 || !strings.Contains(out, "PASS ") {
+			t.Errorf("%s: code=%d\n%s", m, code, out)
+		}
+	}
+
+	// A package file is examined without being installed.
+	pack := func(manifest string) string {
+		t.Helper()
+		var buf bytes.Buffer
+		zw := zip.NewWriter(&buf)
+		for name, data := range map[string]string{
+			"manifest.json": manifest,
+			"plugin.js":     `export function homeFeed() { return { sections: [] } }`,
+		} {
+			w, err := zw.Create(name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := w.Write([]byte(data)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := zw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		file := filepath.Join(t.TempDir(), "site.mdp")
+		if err := os.WriteFile(file, buf.Bytes(), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return file
+	}
+	code, out := verify(pack(`{"id":"site","name":"Site","label":"站点","capabilities":["home"],"homePreload":true}`))
+	if code != 0 || !strings.Contains(out, "PASS site") || !strings.Contains(out, "[WARN] home_preload.v1") {
+		t.Errorf("good package: code=%d\n%s", code, out)
+	}
+	code, out = verify(pack(`{"id":"site","name":"Site","label":"站点","capabilities":["home","reader"],"card_aspect":"16:9"}`))
+	if code != 1 || !strings.Contains(out, "FAIL site") || !strings.Contains(out, `[FAIL] fields`) || !strings.Contains(out, "card_aspect") || !strings.Contains(out, "readChapter()") {
+		t.Errorf("broken package: code=%d\n%s", code, out)
+	}
+	if _, ok := reg.Manifest("site"); ok {
+		t.Error("verify installed the package")
+	}
+}
+
+func TestCLIPluginInit(t *testing.T) {
+	reg, err := plugin.NewRegistry(plugin.RegistryOptions{PluginsDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = reg.Close() })
+	t.Chdir(t.TempDir())
+	run := func(args ...string) (int, string) {
+		t.Helper()
+		var stdout, stderr bytes.Buffer
+		code, handled := RunCLIWithRegistry(append([]string{"plugin"}, args...), reg, &stdout, &stderr)
+		if !handled {
+			t.Fatalf("plugin %v was not handled", args)
+		}
+		return code, stdout.String() + stderr.String()
+	}
+
+	if code, out := run("init", "my-site"); code != 0 || !strings.Contains(out, "CREATED my-site\tvod\tmy-site") {
+		t.Fatalf("init: code=%d\n%s", code, out)
+	}
+	if code, out := run("verify", "my-site"); code != 0 || !strings.Contains(out, "PASS my-site") {
+		t.Errorf("verify: code=%d\n%s", code, out)
+	}
+	if code, out := run("init", "my-site"); code != 1 || !strings.Contains(out, "不是空的") {
+		t.Errorf("second init: code=%d\n%s", code, out)
+	}
+	if code, out := run("init", "--template", "comic", "manga", "--dir=out/manga"); code != 0 {
+		t.Errorf("init --template --dir: code=%d\n%s", code, out)
+	}
+	if raw, err := os.ReadFile("out/manga/plugin.ts"); err != nil || !strings.Contains(string(raw), "comicChapter") {
+		t.Errorf("comic template: %v\n%s", err, raw)
+	}
+	for _, args := range [][]string{{"init"}, {"init", "a", "b"}, {"init", "a", "--dir"}, {"init", "a", "--template", "--dir", "x"}, {"init", "a", "--force"}} {
+		if code, out := run(args...); code != 2 {
+			t.Errorf("%v: code=%d\n%s", args, code, out)
+		}
+	}
+	_, help := run("init", "--help")
+	for _, tpl := range plugin.ScaffoldTemplates() {
+		if !strings.Contains(help, tpl.Name+" ") || !strings.Contains(help, tpl.Title) {
+			t.Errorf("the help lacks template %s", tpl.Name)
+		}
 	}
 }

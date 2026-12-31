@@ -99,8 +99,7 @@ func (l *liveApp) accountChannels() []livepkg.Channel {
 
 // accountNotes are the lines the sidebar shows about accounts whose
 // followed rooms are missing from the list: a failed request, so it does
-// not pass for an account following nobody, or a platform whose follow
-// list cannot be read.
+// not pass for an account following nobody.
 func (l *liveApp) accountNotes() []liveAccountNote {
 	var notes []liveAccountNote
 	for _, f := range l.account.results {
@@ -115,13 +114,6 @@ func (l *liveApp) accountNotes() []liveAccountNote {
 		case livepkg.FollowFailed:
 			notes = append(notes, liveAccountNote{f.Platform, true,
 				fmt.Sprintf("%s关注读取失败：%s", livePlatformLabel(f.Platform), liveFollowErrText(f.Err))})
-		case livepkg.FollowUnsupported:
-			// A static limitation belongs to that platform, not above every other list.
-			if l.platformFilter == "" {
-				continue
-			}
-			notes = append(notes, liveAccountNote{f.Platform, false,
-				fmt.Sprintf("%s账号的关注暂不能自动读取，请搜索主播或粘贴直播间链接添加订阅", livePlatformLabel(f.Platform))})
 		}
 	}
 	return notes
@@ -221,6 +213,8 @@ func (a *app) liveEmptyFollowsText(l *liveApp) (title, sub string) {
 		return "还没有关注主播", "匿名观看中，可搜索主播或粘贴直播间链接添加本地关注"
 	case a.liveLoggedInCount(l) == 0:
 		return "还没有关注主播", "登录平台账号后，账号里关注的开播主播会自动显示在这里；也可以在上方输入主播/游戏名搜索全网直播，或粘贴直播间链接"
+	case !a.liveHasFollowAccount(l):
+		return "还没有关注主播", "Twitch 和 SOOP 请搜索主播或粘贴直播间链接添加本地关注"
 	case !l.account.synced:
 		return "正在读取账号关注的主播…", "已登录的平台账号里关注的开播主播会自动显示在这里"
 	case synced:

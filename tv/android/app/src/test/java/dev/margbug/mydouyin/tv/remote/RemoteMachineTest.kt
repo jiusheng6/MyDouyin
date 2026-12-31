@@ -106,6 +106,14 @@ class RemoteMachineTest {
     }
 
     @Test
+    fun theChosenStepIsWhatOnePressSeeksInBothPlayers() {
+        fun tapRight(player: RemoteState) =
+            RemoteMachine.onKey(RemoteMachine.onKey(player, KeyInput(RIGHT), seekStepSec = 60).state, KeyInput(RIGHT, KeyPhase.UP), seekStepSec = 60).effects
+        assertEquals(listOf(Effect.SeekBy(60)), tapRight(RemoteState.LongPlayer(false, RemoteState.BrowseContent)))
+        assertEquals(listOf(Effect.SeekBy(60)), tapRight(RemoteState.ShortFeed(RemoteState.BrowseContent)))
+    }
+
+    @Test
     fun seekPreviewBackCancels() {
         val d = Driver(RemoteState.LongPlayer(false, RemoteState.BrowseContent)).down(RIGHT).down(BACK).up(RIGHT)
         assertEquals(LongPhase.Playing, (d.state as RemoteState.LongPlayer).phase)
@@ -184,7 +192,7 @@ class RemoteMachineTest {
     @Test
     fun shortFeedSwitchesItemsAndHoldRightIsDoubleSpeed() {
         val d = Driver(RemoteState.BrowseContent).intent(UiIntent.PlayShort)
-        d.down(DOWN).down(DOWN, repeat = 1).down(UP).down(OK).down(OK, repeat = 1).up(OK)
+        d.down(DOWN).down(DOWN, repeat = 1).down(UP).tap(OK)
         assertEquals(listOf(Effect.FeedStep(1), Effect.FeedStep(-1), Effect.TogglePlayPause), d.effects)
 
         d.effects.clear()
@@ -197,7 +205,7 @@ class RemoteMachineTest {
 
     @Test
     fun shortFeedPlaybackOptionsHandFocusToThePanelAndCloseOnBackOrPick() {
-        val d = Driver(RemoteState.ShortFeed(RemoteState.BrowseContent)).down(LEFT).intent(UiIntent.OpenPlaybackOptions)
+        val d = Driver(RemoteState.ShortFeed(RemoteState.BrowseContent)).down(MENU).intent(UiIntent.OpenPlaybackOptions)
         assertEquals(ShortPhase.OPTIONS, (d.state as RemoteState.ShortFeed).phase)
         listOf(UP, DOWN, LEFT, RIGHT, OK).forEach { d.down(it); assertFalse(it.name, d.lastConsumed) }
         d.down(BACK)
@@ -208,8 +216,21 @@ class RemoteMachineTest {
     }
 
     @Test
-    fun shortFeedTapRightOpensDrawerAndLeftOpensDock() {
-        val d = Driver(RemoteState.ShortFeed(RemoteState.BrowseContent)).tap(RIGHT)
+    fun shortFeedLeftAndRightSeekAndHeldOkOpensThePanel() {
+        val d = Driver(RemoteState.ShortFeed(RemoteState.BrowseContent)).tap(RIGHT).tap(LEFT)
+        assertEquals(listOf(Effect.SeekBy(10), Effect.SeekBy(-10)), d.effects)
+        assertEquals(ShortPhase.FEED_PLAYING, (d.state as RemoteState.ShortFeed).phase)
+
+        d.effects.clear()
+        d.down(OK).down(OK, repeat = 1).up(OK)
+        assertEquals(ShortPhase.ACTION_DOCK, (d.state as RemoteState.ShortFeed).phase)
+        listOf(LEFT, RIGHT, UP, DOWN, OK).forEach { d.down(it); assertFalse("the panel's buttons keep ${it.name}", d.lastConsumed) }
+        assertTrue("a held OK neither pauses nor seeks", d.effects.isEmpty())
+    }
+
+    @Test
+    fun shortFeedDrawerOpensFromThePanelAndClosesAtItsLeftEdge() {
+        val d = Driver(RemoteState.ShortFeed(RemoteState.BrowseContent)).down(MENU).intent(UiIntent.OpenSideDrawer)
         assertEquals(ShortPhase.SIDE_DRAWER, (d.state as RemoteState.ShortFeed).phase)
         d.down(DOWN)
         assertFalse(d.lastConsumed)
@@ -219,11 +240,6 @@ class RemoteMachineTest {
         assertEquals(ShortPhase.SIDE_DRAWER, (d.state as RemoteState.ShortFeed).phase)
         d.intent(UiIntent.LeftDrawerEdge)
         assertEquals(ShortPhase.FEED_PLAYING, (d.state as RemoteState.ShortFeed).phase)
-        d.down(LEFT)
-        assertEquals(ShortPhase.ACTION_DOCK, (d.state as RemoteState.ShortFeed).phase)
-        // → closes the dock without its release opening the drawer (#267).
-        d.tap(RIGHT)
-        assertEquals(ShortPhase.FEED_PLAYING, (d.state as RemoteState.ShortFeed).phase)
         d.down(BACK)
         assertEquals(RemoteState.BrowseContent, d.state)
         assertEquals(listOf(Effect.ClosePlayer), d.effects)
@@ -231,7 +247,7 @@ class RemoteMachineTest {
 
     @Test
     fun shortFeedMenuOpensDockOverTheSideDrawer() {
-        val d = Driver(RemoteState.ShortFeed(RemoteState.BrowseContent)).tap(RIGHT)
+        val d = Driver(RemoteState.ShortFeed(RemoteState.BrowseContent)).intent(UiIntent.OpenSideDrawer)
         assertEquals(ShortPhase.SIDE_DRAWER, (d.state as RemoteState.ShortFeed).phase)
         d.down(MENU).up(MENU)
         assertEquals(ShortPhase.ACTION_DOCK, (d.state as RemoteState.ShortFeed).phase)
@@ -316,7 +332,7 @@ class RemoteMachineTest {
     }
 
     @Test
-    fun longPlayerUpDownRespectsConfigurableBehaviorWithoutAffectingLiveOrShortFeed() {
+    fun longPlayerUpDownRespectsConfigurableBehaviorWithoutAffectingLive() {
         // Default mode preserves Up/Down stepping episodes.
         val defaultPlayer = RemoteState.LongPlayer(live = false, returnTo = RemoteState.DetailSheet)
         val defaultDown = RemoteMachine.onKey(defaultPlayer, KeyInput(DOWN), TvUpDownKeyBehavior.SWITCH_EPISODE)
@@ -360,10 +376,17 @@ class RemoteMachineTest {
         assertEquals(LongPhase.Playing, (liveDown.state as RemoteState.LongPlayer).phase)
         assertEquals(listOf(Effect.ChannelStep(+1)), liveDown.effects)
 
-        // Short-video vertical feed still steps items on Up/Down.
-        val shortFeed = RemoteState.ShortFeed(RemoteState.BrowseContent)
-        val shortDown = RemoteMachine.onKey(shortFeed, KeyInput(DOWN), TvUpDownKeyBehavior.TOGGLE_CONTROL_BAR)
-        assertEquals(ShortPhase.FEED_PLAYING, (shortDown.state as RemoteState.ShortFeed).phase)
-        assertEquals(listOf(Effect.FeedStep(+1)), shortDown.effects)
+        // A broadcast that can be rewound seeks and pauses as a video does (#1863).
+        val dvr = livePlayer.copy(rewinds = true)
+        assertTrue((RemoteMachine.onKey(dvr, KeyInput(RemoteKey.LEFT)).state as RemoteState.LongPlayer).phase is LongPhase.SeekPreview)
+        val okDown = RemoteMachine.onKey(dvr, KeyInput(RemoteKey.OK)).state
+        assertEquals(listOf(Effect.TogglePlayPause), RemoteMachine.onKey(okDown, KeyInput(RemoteKey.OK, KeyPhase.UP)).effects)
+
+        // A drama in the vertical stage opens its panel too; AppViewModel leaves a feed of videos out of it.
+        val drama = RemoteState.ShortFeed(RemoteState.BrowseContent)
+        val panel = RemoteMachine.onKey(drama, KeyInput(DOWN), TvUpDownKeyBehavior.TOGGLE_CONTROL_BAR)
+        assertEquals(ShortPhase.ACTION_DOCK, (panel.state as RemoteState.ShortFeed).phase)
+        assertTrue(panel.effects.isEmpty())
+        assertEquals(ShortPhase.FEED_PLAYING, (RemoteMachine.onIntent(panel.state, UiIntent.BottomDrawerEdge).state as RemoteState.ShortFeed).phase)
     }
 }

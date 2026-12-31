@@ -1,0 +1,75 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="64 64 896 896" width="1024" height="1024">
+  <defs>
+    <clipPath id="sqClip">
+      <rect x="64" y="64" width="896" height="896" rx="206" />
+    </clipPath>
+
+    <!-- Unified MyDouyin cool porcelain silver-white squircle base -->
+    <linearGradient id="bgGrad" x1="0.5" y1="0" x2="0.5" y2="1">
+      <stop offset="0%" stop-color="#D7E0EC" />
+      <stop offset="42%" stop-color="#EEF2F8" />
+      <stop offset="100%" stop-color="#DCE4F0" />
+    </linearGradient>
+
+    <linearGradient id="sqRim" x1="0.2" y1="0" x2="0.8" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.95" />
+      <stop offset="100%" stop-color="#94A3B8" stop-opacity="0.55" />
+    </linearGradient>
+
+    <!-- Elevated sculptural pure-white porcelain cushion -->
+    <linearGradient id="porcelain" x1="0.5" y1="0" x2="0.5" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" />
+      <stop offset="74%" stop-color="#FCFDFE" />
+      <stop offset="100%" stop-color="#F1F5FB" />
+    </linearGradient>
+
+    <!-- Deep sculpted obsidian accent matching MyBili, MyFanqie, MyWXRead & MyCCTV -->
+    <linearGradient id="obsidian" gradientUnits="userSpaceOnUse" x1="300" y1="220" x2="720" y2="780">
+      <stop offset="0%" stop-color="#354361" />
+      <stop offset="54%" stop-color="#161D2E" />
+      <stop offset="100%" stop-color="#070A12" />
+    </linearGradient>
+
+    <filter id="cushionShadow" filterUnits="userSpaceOnUse" x="64" y="64" width="896" height="896">
+      <feDropShadow dx="0" dy="22" stdDeviation="26" flood-color="#0F172A" flood-opacity="0.16" />
+      <feDropShadow dx="0" dy="4" stdDeviation="8" flood-color="#0F172A" flood-opacity="0.08" />
+    </filter>
+
+    <filter id="obsShadow" filterUnits="userSpaceOnUse" x="64" y="64" width="896" height="896">
+      <feDropShadow dx="0" dy="9" stdDeviation="10" flood-color="#0F172A" flood-opacity="0.20" />
+    </filter>
+
+    <!-- 看剧AI gold -->
+    <linearGradient id="kjGold" gradientUnits="userSpaceOnUse" x1="392" y1="470" x2="632" y2="726">
+      <stop offset="0%" stop-color="#FBBF24" />
+      <stop offset="52%" stop-color="#F59E0B" />
+      <stop offset="100%" stop-color="#C2410C" />
+    </linearGradient>
+    <clipPath id="kjPage">
+      <rect x="212" y="248" width="600" height="560" rx="132" />
+    </clipPath>
+    <filter id="kjShadow" filterUnits="userSpaceOnUse" x="64" y="64" width="896" height="896">
+      <feDropShadow dx="0" dy="12" stdDeviation="14" flood-color="#D97706" flood-opacity="0.30" />
+    </filter>
+  </defs>
+
+  <g clip-path="url(#sqClip)">
+    <rect x="64" y="64" width="896" height="896" fill="url(#bgGrad)" />
+
+    <!-- A page of the weekly calendar -->
+    <g filter="url(#cushionShadow)">
+      <rect x="212" y="248" width="600" height="560" rx="132" fill="url(#porcelain)" stroke="#FFFFFF" stroke-width="3" />
+    </g>
+    <rect x="212" y="248" width="600" height="146" fill="url(#obsidian)" clip-path="url(#kjPage)" />
+    <g filter="url(#obsShadow)">
+      <rect x="346" y="196" width="44" height="118" rx="22" fill="#FFFFFF" />
+      <rect x="634" y="196" width="44" height="118" rx="22" fill="#FFFFFF" />
+    </g>
+
+    <g filter="url(#kjShadow)">
+      <path d="M 424 503 C 424 470 460 450 488 467 L 647 562 C 675 579 675 619 647 636 L 488 731 C 460 748 424 728 424 695 Z" fill="url(#kjGold)" />
+    </g>
+  </g>
+
+  <rect x="66.5" y="66.5" width="891" height="891" rx="203.5" fill="none" stroke="url(#sqRim)" stroke-width="5" />
+</svg>

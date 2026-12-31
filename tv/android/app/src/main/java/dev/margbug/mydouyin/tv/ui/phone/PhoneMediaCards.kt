@@ -28,6 +28,10 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
@@ -51,9 +55,11 @@ import dev.margbug.mydouyin.tv.core.MediaCard
 import dev.margbug.mydouyin.tv.core.Mode
 import dev.margbug.mydouyin.tv.core.SourceEntry
 import dev.margbug.mydouyin.tv.core.authorAvatarUrl
+import dev.margbug.mydouyin.tv.core.hongguoUpdateBadge
 import dev.margbug.mydouyin.tv.core.isDynamicPostCard
 import dev.margbug.mydouyin.tv.ui.AppViewModel
 import dev.margbug.mydouyin.tv.ui.CompactTouchWidth
+import dev.margbug.mydouyin.tv.ui.DEPOT_KIND
 import dev.margbug.mydouyin.tv.ui.DynamicTextCardSurface
 import dev.margbug.mydouyin.tv.ui.LocalCoverUrl
 import dev.margbug.mydouyin.tv.ui.designsystem.ArtworkBadge
@@ -71,8 +77,10 @@ import dev.margbug.mydouyin.tv.ui.designsystem.YouTubeProgressRed
 import dev.margbug.mydouyin.tv.ui.designsystem.modeAccentFor
 import dev.margbug.mydouyin.tv.ui.designsystem.rememberPhoneHaptics
 import dev.margbug.mydouyin.tv.ui.formatCountCN
+import dev.margbug.mydouyin.tv.ui.evenLines
 import dev.margbug.mydouyin.tv.ui.formatTime
 import dev.margbug.mydouyin.tv.ui.tabletColumns
+import dev.margbug.mydouyin.tv.ui.titleSeason
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
@@ -315,22 +323,34 @@ private fun PosterMetrics(card: MediaCard) {
     }
 }
 
-/** Hongguo / Renren / MyTV / Dongpian poster: score or episode badge, title, category · year. */
+/**
+ * Hongguo / Renren / MyTV / Dongpian poster: score or episode badge, title, category · year. A Hongguo title takes two
+ * lines, kept free under a short one so the row stays level; one cut even so has its season lead the line below (#1753).
+ */
 @Composable
 internal fun DramaPosterCard(card: MediaCard, cover: String, modifier: Modifier = Modifier) {
     val tokens = MyDouyinColors.current
-    val ratio = if (card.source == Mode.HONGGUO) 3f / 4f else 2f / 3f
+    val hongguo = card.source == Mode.HONGGUO
+    val ratio = if (hongguo) 3f / 4f else 2f / 3f
+    var titleCut by remember(card.title) { mutableStateOf(false) }
     Column(modifier, verticalArrangement = Arrangement.spacedBy(5.dp)) {
         MediaArtworkView(
             url = cover,
             seed = "${card.source.id}/${card.id}",
             title = card.title,
             modifier = Modifier.fillMaxWidth().aspectRatio(ratio),
+            topStart = card.hongguoUpdateBadge.takeIf { it.isNotEmpty() }?.let { { ArtworkBadge(it, fill = tokens.danger) } },
             topEnd = { PosterMetrics(card) },
             bottomEnd = episodeBadge(card)?.let { { ArtworkBadge(it) } },
         )
-        TitleText(card.title, lines = if (card.source.id == "xhs") 3 else 1)
-        val meta = listOf(card.extraText("contentTypeLabel").ifEmpty { card.badge.takeIf { card.score.isNotEmpty() }.orEmpty() }, card.subtitle)
+        PhoneText(
+            card.title,
+            style = if (hongguo) PhoneTypography.cardTitleCompact.evenLines() else PhoneTypography.cardTitleCompact,
+            minLines = if (hongguo) 2 else 1,
+            maxLines = if (card.source.id == "xhs") 3 else if (hongguo) 2 else 1,
+            onTextLayout = { titleCut = it.hasVisualOverflow },
+        )
+        val meta = listOf(if (titleCut) card.titleSeason else "", card.extraText("contentTypeLabel").ifEmpty { card.badge.takeIf { card.score.isNotEmpty() }.orEmpty() }, card.subtitle)
             .filter { it.isNotBlank() }
             .joinToString(" · ")
         if (meta.isNotEmpty()) MetaText(meta, color = tokens.textTertiary)
@@ -368,7 +388,8 @@ internal fun HongguoCompactRow(card: MediaCard, cover: String, modifier: Modifie
                         Box(Modifier.size(5.dp).background(kindColor, CircleShape))
                         PhoneText(if (comic) "漫剧" else "真人剧", style = PhoneTypography.badge, color = kindColor, maxLines = 1)
                     }
-                    episodeBadge(card)?.let { MetaText(it) }
+                    if (card.hongguoUpdateBadge.isNotEmpty()) MetaText(card.hongguoUpdateBadge, color = tokens.danger)
+                    else episodeBadge(card)?.let { MetaText(it) }
                 }
                 val metrics = card.hongguoMetrics("")
                 if (metrics.isNotEmpty()) MetaText(metrics.joinToString(" · "), color = tokens.scoreGold)
@@ -573,17 +594,17 @@ internal fun AudioRow(
 
 /** A MyTV subscription, drive or live source: tap activates it (subscriptions), long press deletes it. */
 @Composable
-internal fun BrowseSourceRow(entry: SourceEntry, kind: String, onClick: () -> Unit, onDelete: () -> Unit) {
+internal fun BrowseSourceRow(entry: SourceEntry, kind: String, onClick: () -> Unit, onDelete: (() -> Unit)?) {
     val tokens = MyDouyinColors.current
     val haptics = rememberPhoneHaptics()
     val icon: ImageVector = when (kind) {
-        "sub" -> PhoneIcons.Tv
+        "sub", DEPOT_KIND -> PhoneIcons.Tv
         "disk" -> PhoneIcons.Globe
         else -> PhoneIcons.Wifi
     }
     Row(
         Modifier.fillMaxWidth()
-            .combinedClickable(role = Role.Button, onClick = onClick, onLongClick = { haptics.longPress(); onDelete() })
+            .combinedClickable(role = Role.Button, onClick = onClick, onLongClick = onDelete?.let { { haptics.longPress(); it() } })
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -596,7 +617,7 @@ internal fun BrowseSourceRow(entry: SourceEntry, kind: String, onClick: () -> Un
             PhoneText(entry.url, style = PhoneTypography.meta, color = tokens.textTertiary, maxLines = 1)
         }
         if (entry.active) Pill("使用中", tokens.positive)
-        Box(
+        if (onDelete != null) Box(
             Modifier.size(32.dp).clip(CircleShape).semantics { contentDescription = "删除${entry.name}" }
                 .clickable(role = Role.Button, onClick = onDelete),
             contentAlignment = Alignment.Center,

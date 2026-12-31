@@ -52,6 +52,23 @@ func (a *app) toggleDouyinLocalBookmark(s *slot) {
 	a.toast = onOff(saved, "未登录账号，已保存到「本地收藏」", "已从「本地收藏」移除")
 }
 
+// localBookmarkOn saves s's video in 本地收藏 without taking it out again,
+// as the double-click action does; one saved already stays saved.
+func (a *app) localBookmarkOn(s *slot) {
+	it, ok := a.shortVideoBookmarkItem(s)
+	if !ok || a.hub == nil {
+		return
+	}
+	if !a.hub.IsBookmarked(it.Source, it.ID) {
+		a.hub.SaveBookmark(it)
+		a.hubRev++
+		if !a.signedIn {
+			s.v.Saved = true
+		}
+	}
+	a.toast = "已加入本地收藏"
+}
+
 // openHubBookmarks opens the cross-mode Hub dialog directly on 本地收藏.
 func (a *app) openHubBookmarks() {
 	a.hubCheckpointActive()

@@ -16,7 +16,7 @@ import (
 	"sync"
 	"time"
 
-	"douyin/internal/atomicfile"
+	"douyin/internal/securestore"
 )
 
 // Writes (likes, saves, 稍后再看, bullet comments, shares) go through Web,
@@ -118,7 +118,7 @@ func (c *Client) Logout() error {
 
 // writePrivate writes a file only the user reads, whole or not at all.
 func writePrivate(path string, b []byte) error {
-	return atomicfile.Write(path, b, 0o600)
+	return securestore.WriteFile(path, b)
 }
 
 // writeGate serializes page-backed requests while giving interactive user actions
@@ -410,7 +410,7 @@ return { http: r.status, code, text: code === 0 ? t : t.slice(0, 300), passport:
 	if endpoint == followEndpoint && r.HTTP == 403 && r.Text == "" {
 		return nil, errors.New("抖音拒绝了关注操作（HTTP 403），请在抖音网页确认登录和验证状态后重试")
 	}
-	return nil, fmt.Errorf("抖音没接受（HTTP %d）：%.200s", r.HTTP, r.Text)
+	return nil, &refusedError{r.HTTP, r.Text}
 }
 
 // waitForPageJS waits for a page that can read. Android and iOS run a script as
@@ -448,9 +448,17 @@ func (c *Client) pageFetch(method, path, query string) ([]byte, error) {
 		return nil, ErrVerify
 	}
 	args, _ := json.Marshal("https://www.douyin.com" + pagePath(path, query))
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	// A login's replies are answered only when signed, which the page does
+	// from 0.25-2 s after waitForPageJS lets a read go (measured 2026-12-29).
+	// Asked in between, they came back empty and passed for a login without
+	// keys (#1762).
+	wait, timeout := waitForPageJS+"const signingReady = true;\n", 20*time.Second
+	if path == repliesPath && imSession(c.cookies()) != "" {
+		wait, timeout = waitForPageJS+waitForSigningJS, 30*time.Second
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	b, err := c.web.Eval(ctx, "const url = "+string(args)+";\n"+waitForPageJS+pageGuardJS(c.pageGuard(path))+`
+	b, err := c.web.Eval(ctx, "const url = "+string(args)+";\n"+wait+pageGuardJS(c.pageGuard(path))+`
 const capEl = document.getElementById("captcha_container");
 const capBefore = capEl ? capEl.childElementCount : 0;
 const bodyBefore = document.body ? document.body.childElementCount : 0;
@@ -483,7 +491,7 @@ return await new Promise((resolve, reject) => {
   const to = setTimeout(() => finish({ http: 200, text: "", verify: true }), 10000);
   fetch(url, { method: "`+method+`", credentials: "include", headers: guardHeaders }).then(async (r) => {
     const text = await r.text();
-    finish({ http: r.status, text, verifyHeader: r.headers.get("x-vc-bdturing-parameters") || "", unsigned: !pageKeys });
+    finish({ http: r.status, text, verifyHeader: r.headers.get("x-vc-bdturing-parameters") || "", unsigned: signingReady && !signed });
   }).catch((e) => {
     if (!done) {
       done = true;

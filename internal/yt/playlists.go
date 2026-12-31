@@ -22,7 +22,7 @@ type OwnPlaylist struct {
 // Playlists lists the account's own playlists, 稍后观看 first, each saying
 // whether it holds videoID.
 func (c *Client) Playlists(ctx context.Context, videoID string) ([]OwnPlaylist, error) {
-	if !c.HasSession() {
+	if !c.hasAuth() {
 		return nil, ErrNeedLogin
 	}
 	doc, err := c.postAuthInnerTube(ctx, "playlist/get_add_to_playlist", map[string]any{"videoIds": []string{videoID}})
@@ -46,7 +46,7 @@ func (c *Client) Playlists(ctx context.Context, videoID string) ([]OwnPlaylist, 
 
 // SetInPlaylist adds videoID to playlistID, or takes it out.
 func (c *Client) SetInPlaylist(ctx context.Context, playlistID, videoID string, in bool) error {
-	if !c.HasSession() {
+	if !c.hasAuth() {
 		return ErrNeedLogin
 	}
 	action := map[string]any{"addedVideoId": videoID, "action": "ACTION_ADD_VIDEO"}
@@ -76,7 +76,7 @@ func (c *Client) CreatePlaylist(ctx context.Context, title string, private bool,
 	if title == "" {
 		return OwnPlaylist{}, errors.New("yt: 播放列表需要名称")
 	}
-	if !c.HasSession() {
+	if !c.hasAuth() {
 		return OwnPlaylist{}, ErrNeedLogin
 	}
 	privacy := "PUBLIC"

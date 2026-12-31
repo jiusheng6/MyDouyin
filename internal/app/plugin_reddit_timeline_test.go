@@ -81,6 +81,7 @@ func newFakeRedditManifest(t *testing.T) plugin.Manifest {
 		Group:       plugin.GroupVideoCommunity,
 		AccentColor: "#FF4500",
 		Layout:      plugin.LayoutTimeline,
+		Timeline:    builtinManifest("reddit").Timeline,
 		HomePreload: true,
 		SearchHint:  "搜索帖子、r/社区、u/用户 或粘贴 reddit.com 链接直开…",
 		PNGBytes:    testGradientPNG(t, 64, 64, color.RGBA{255, 69, 0, 255}, color.RGBA{255, 112, 52, 255}),
@@ -1057,7 +1058,7 @@ func TestPluginRedditSearchTabsTokensURLsAndTranslateGuard(t *testing.T) {
 	if pluginTimelineDockIcon(p, "saved") != iconBookmark {
 		t.Fatal("saved dock icon should be iconBookmark")
 	}
-	twApp := &pluginApp{id: "twitter", manifest: plugin.Manifest{ID: "twitter", Layout: plugin.LayoutTimeline}}
+	twApp := &pluginApp{id: "twitter", manifest: builtinManifest("twitter")}
 	if pluginTimelineDockIcon(twApp, "explore") != iconSearch {
 		t.Fatal("twitter explore dock icon must stay iconSearch")
 	}

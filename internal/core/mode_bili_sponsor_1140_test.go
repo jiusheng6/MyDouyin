@@ -1,6 +1,7 @@
 package core
 
 import (
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -85,6 +86,19 @@ func TestBiliSponsorSegmentsFollowTheSettings(t *testing.T) {
 	var bad struct{ Error Error }
 	if code := call(t, c, "PUT", "/api/v1/settings", map[string]any{"biliSponsorServer": "bsbsb.top"}, &bad); code != http.StatusBadRequest || !strings.Contains(bad.Error.Message, "http") {
 		t.Fatalf("an address without a scheme: %d %+v", code, bad)
+	}
+
+	// #1716: a type's action joins those picked before; an unknown one is refused.
+	for _, pick := range []map[string]string{{"intro": "manual"}, {"sponsor": "off"}} {
+		if code := call(t, c, "PUT", "/api/v1/settings", map[string]any{"biliSponsorPolicy": pick}, &saved); code != http.StatusOK {
+			t.Fatalf("policy %v: %d", pick, code)
+		}
+	}
+	if want := map[string]string{"intro": "manual", "sponsor": "off"}; !maps.Equal(saved.BiliSponsorPolicy, want) {
+		t.Fatalf("policy = %v, want %v", saved.BiliSponsorPolicy, want)
+	}
+	if code := call(t, c, "PUT", "/api/v1/settings", map[string]any{"biliSponsorPolicy": map[string]string{"intro": "skip"}}, &bad); code != http.StatusBadRequest {
+		t.Fatalf("an unknown action = %d", code)
 	}
 
 	if code := call(t, c, "PUT", "/api/v1/settings", map[string]any{"biliSponsor": false}, &saved); code != http.StatusOK {

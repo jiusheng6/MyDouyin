@@ -29,6 +29,7 @@ import (
 	"time"
 
 	"douyin/internal/media"
+	"douyin/internal/securestore"
 	"douyin/internal/sign"
 )
 
@@ -846,10 +847,18 @@ func NewGuest(tr *http.Transport) *Client {
 func NewAt(configDir string, tr *http.Transport) (*Client, error) {
 	tr.MaxIdleConns = 32
 	tr.MaxIdleConnsPerHost = 16
+	// The feed, the comments and the rest of www.douyin.com share one HTTP/2
+	// connection. Without a ping, one that goes quiet without closing is used
+	// again and again, and holds each read for the client's whole 60 s (#1882).
+	tr.HTTP2 = &http.HTTP2Config{SendPingTimeout: 5 * time.Second, PingTimeout: 5 * time.Second}
+	return newAt(configDir, tr), nil
+}
+
+func newAt(configDir string, tr http.RoundTripper) *Client {
 	c := &Client{http: &http.Client{Timeout: 60 * time.Second, Transport: tr}, signer: sign.New(ua), configDir: configDir}
 	err := c.ReloadCookies()
 	if err == nil {
-		return c, nil
+		return c
 	}
 	if errors.Is(err, os.ErrNotExist) {
 		log.Print("dy: startup cookies.json missing")
@@ -859,7 +868,7 @@ func NewAt(configDir string, tr *http.Transport) (*Client, error) {
 	if !c.loadCachedDevice() {
 		c.needAnon.Store(true)
 	}
-	return c, nil
+	return c
 }
 
 func defaultConfigDir() (string, error) {
@@ -904,7 +913,7 @@ func (c *Client) SavedCookies() ([]Cookie, error) {
 	if err != nil {
 		return nil, err
 	}
-	raw, err := os.ReadFile(path)
+	raw, err := securestore.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
@@ -1126,6 +1135,9 @@ func (c *Client) callWithLoginContext(ctx context.Context, l login, method, path
 		}
 	}
 	resp, err := c.http.Do(req)
+	if method == http.MethodGet && connectionLost(err) {
+		resp, err = c.http.Do(req)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -1153,6 +1165,14 @@ func (c *Client) callWithLoginContext(ctx context.Context, l login, method, path
 		err = notJSON(path, resp.Header, b)
 	}
 	return b, err
+}
+
+// connectionLost reports whether err is an HTTP/2 connection closed for an
+// unanswered ping (NewAt), which net/http neither has an error value for nor
+// sends the request again after. Only a GET is sent again: a write may have
+// arrived.
+func connectionLost(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "http2: client connection lost")
 }
 
 // NotJSONError is an answer of status 200 with something else than JSON in it:
@@ -2212,6 +2232,32 @@ func searchVideos(es []searchEntry) []Video {
 	return videos(list)
 }
 
+const postsSearchPath = "/aweme/v1/web/home/search/item/"
+
+func postsSearchQuery(uid, keyword string, offset int) string {
+	return fmt.Sprintf("search_channel=aweme_personal_home_video&search_source=normal_search&search_scene=douyin_search&sort_type=0&publish_time=0&is_filter_search=0&query_correct_type=1&keyword=%s&enable_history=1&offset=%d&count=10&from_user=%s", url.QueryEscape(keyword), offset, url.QueryEscape(uid))
+}
+
+// SearchPostsVerifyPath is SearchPosts's first page as the app's page asks it.
+func SearchPostsVerifyPath(uid, keyword string) string {
+	return pagePath(postsSearchPath, postsSearchQuery(uid, keyword, 0))
+}
+
+// SearchPosts pages through the works found for keyword among those of the
+// user uid (User.UID, not the sec_uid), as the search on their page does.
+func (c *Client) SearchPosts(uid, keyword string) Pager[Video] {
+	type entry struct {
+		Item aweme `json:"item"`
+	}
+	return searchPager(c, postsSearchPath, func(offset int) string { return postsSearchQuery(uid, keyword, offset) }, func(es []entry) []Video {
+		list := make([]aweme, len(es))
+		for i, e := range es {
+			list[i] = e.Item
+		}
+		return videos(list)
+	})
+}
+
 const liveSearchPath = "/aweme/v1/web/live/search/"
 
 func liveSearchQuery(keyword string, offset int) string {
@@ -2308,6 +2354,7 @@ func searchPager[T any](c *Client, path string, query func(offset int) string, k
 		var r struct {
 			searchStatus
 			Data    []T
+			List    []T `json:"aweme_list"` // where an author's page's search has its entries
 			HasMore int `json:"has_more"`
 			Cursor  int `json:"cursor"`
 			Extra   struct {
@@ -2324,7 +2371,7 @@ func searchPager[T any](c *Client, path string, query func(offset int) string, k
 		if r.heldBack() {
 			return nil, false, ErrVerify
 		}
-		out := keep(r.Data)
+		out := keep(append(r.Data, r.List...))
 		if len(out) == 0 {
 			empty++
 		} else {
@@ -2946,6 +2993,7 @@ type Comment struct {
 	Avatar                  string // the author's picture
 	ReplyTo                 string // in a reply to a reply, whom it answers
 	ReplyToID               string // the answered user's sec_uid, when Douyin includes it
+	ReplyToReplyID          string // the comment/reply this reply answers (reply_to_reply_id), for nesting
 	Likes, Replies          int
 	Time                    time.Time
 	Liked                   bool         // the user logged in has liked it
@@ -2967,14 +3015,15 @@ type comment struct {
 		SecUID   string `json:"sec_uid"`
 		Avatar   addr   `json:"avatar_thumb"`
 	}
-	Likes         int    `json:"digg_count"`
-	Replies       int    `json:"reply_comment_total"`
-	Time          int64  `json:"create_time"`
-	Place         string `json:"ip_label"`
-	ReplyTo       string `json:"reply_to_username"`
-	ReplyToSecUID string `json:"reply_to_user_sec_id"`
-	Digged        int    `json:"user_digged"`
-	Images        []struct {
+	Likes          int    `json:"digg_count"`
+	Replies        int    `json:"reply_comment_total"`
+	Time           int64  `json:"create_time"`
+	Place          string `json:"ip_label"`
+	ReplyTo        string `json:"reply_to_username"`
+	ReplyToSecUID  string `json:"reply_to_user_sec_id"`
+	ReplyToReplyID flexID `json:"reply_to_reply_id"`
+	Digged         int    `json:"user_digged"`
+	Images         []struct {
 		Medium addr `json:"medium_url"`
 		Thumb  addr `json:"thumb_url"`
 		Origin addr `json:"origin_url"`
@@ -2984,8 +3033,11 @@ type comment struct {
 }
 
 func (x comment) comment() Comment {
+	if x.ReplyToReplyID == "0" { // a reply to the thread's own comment
+		x.ReplyToReplyID = ""
+	}
 	cm := Comment{ID: string(x.CID), Author: x.User.Nickname, AuthorID: x.User.SecUID, Avatar: x.User.Avatar.first(), Text: x.Text, Place: x.Place,
-		ReplyTo: x.ReplyTo, ReplyToID: x.ReplyToSecUID,
+		ReplyTo: x.ReplyTo, ReplyToID: x.ReplyToSecUID, ReplyToReplyID: string(x.ReplyToReplyID),
 		Likes: x.Likes, Replies: x.Replies, Time: time.Unix(x.Time, 0), Liked: x.Digged != 0, Links: x.links()}
 	for _, r := range x.Shown {
 		cm.Shown = append(cm.Shown, string(r.CID))
@@ -4096,11 +4148,38 @@ func (e *liveRefusedError) Error() string { return "dy: " + e.path + " " + e.sta
 // through at once (#947), so either is retried once with one.
 func (c *Client) liveWebGet(ctx context.Context, path, encoded, referer string) ([]byte, error) {
 	get := func(ttwid string) ([]byte, error) {
+		sig := ""
+		if c.signer != nil {
+			sig = c.signer.Sign(encoded, "")
+		}
+		address := "https://live.douyin.com" + path + "?" + encoded
+		if sig != "" {
+			address += "&a_bogus=" + url.QueryEscape(sig)
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("User-Agent", ua)
+		req.Header.Set("Referer", "https://live.douyin.com/"+referer)
 		cookie := liveACNonce
 		if ttwid != "" {
 			cookie = ttwid + "; " + liveACNonce
 		}
-		return c.liveWebGetAs(ctx, cookie, path, encoded, referer)
+		req.Header.Set("Cookie", cookie)
+		resp, err := c.http.Do(req)
+		if err != nil {
+			return nil, err
+		}
+		defer resp.Body.Close()
+		b, err := io.ReadAll(resp.Body)
+		if err != nil {
+			return nil, err
+		}
+		if resp.StatusCode != http.StatusOK {
+			return nil, &liveRefusedError{path, resp.Status}
+		}
+		return bytes.TrimSpace(b), nil
 	}
 
 	ttwid := c.liveAnonTTWID(ctx, "")
@@ -4115,44 +4194,6 @@ func (c *Client) liveWebGet(ctx context.Context, path, encoded, referer string) 
 	return b, err
 }
 
-// liveWebGetAs reads path of live.douyin.com once, with cookie as it is.
-func (c *Client) liveWebGetAs(ctx context.Context, cookie, path, encoded, referer string) ([]byte, error) {
-	sig := ""
-	if c.signer != nil {
-		sig = c.signer.Sign(encoded, "")
-	}
-	address := "https://live.douyin.com" + path + "?" + encoded
-	if sig != "" {
-		address += "&a_bogus=" + url.QueryEscape(sig)
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("User-Agent", ua)
-	req.Header.Set("Referer", "https://live.douyin.com/"+referer)
-	req.Header.Set("Cookie", cookie)
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	b, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
-	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, &liveRefusedError{path, resp.Status}
-	}
-	return bytes.TrimSpace(b), nil
-}
-
-const liveEnterPath = "/webcast/room/web/enter/"
-
-func liveEnterQuery(webRID string) string {
-	return liveWebQuery + "&enter_from=web_live&cookie_enabled=true&screen_width=1920&screen_height=1080&browser_language=zh-CN&browser_platform=Win32&browser_name=Chrome&browser_version=130.0.0.0&web_rid=" + url.QueryEscape(webRID)
-}
-
 // LiveRoom fetches fresh live room details and H.264 HLS streams for webRID
 // from live.douyin.com/webcast/room/web/enter/. A room the web will not show
 // (viewers on mic, a mode only the app plays) comes back on air with no
@@ -4161,7 +4202,8 @@ func (c *Client) LiveRoom(ctx context.Context, webRID string) (Video, error) {
 	if webRID == "" {
 		return Video{}, errors.New("dy: empty live web_rid")
 	}
-	b, err := c.liveWebGet(ctx, liveEnterPath, liveEnterQuery(webRID), webRID)
+	encoded := liveWebQuery + "&enter_from=web_live&cookie_enabled=true&screen_width=1920&screen_height=1080&browser_language=zh-CN&browser_platform=Win32&browser_name=Chrome&browser_version=130.0.0.0&web_rid=" + url.QueryEscape(webRID)
+	b, err := c.liveWebGet(ctx, "/webcast/room/web/enter/", encoded, webRID)
 	if err != nil {
 		return Video{}, err
 	}

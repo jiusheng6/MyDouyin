@@ -51,13 +51,13 @@ type TVImportFailure struct {
 // tvboxAPI is what MyTV answers beyond the shared adapter: its sources,
 // disks and live channels (contract §6, /api/v1/tvbox/*).
 type tvboxAPI interface {
-	// Sources is {subscriptions, disks, lives, activeSubId, tmdbKey}.
+	// Sources is {subscriptions, disks, lives, depots, activeSubId, tmdbKey}.
 	Sources(ctx context.Context) (any, error)
 	AddSource(ctx context.Context, in TVSourceInput) (TVSourceAdded, error)
 	ImportSources(ctx context.Context, in TVImportInput) (TVImportResult, error)
 	RemoveSource(ctx context.Context, id, kind string) error
 	ActivateSource(ctx context.Context, id string) error
-	SetSkip(in TVSkipRule) error
+	ActivateDepot(ctx context.Context, id string) error
 	// DiskList is {entries:[{name,path,isDir,size,isVideo,url}]}.
 	DiskList(ctx context.Context, sourceID, path string) (any, error)
 	// LiveGroups is {groups:[{name,channels:[{id,name,logo,urls,group}]}]}.
@@ -149,32 +149,22 @@ func (c *Core) tvActivate(r *http.Request) (any, error) {
 	return map[string]bool{"ok": true}, nil
 }
 
-// TVSkipRule is POST /api/v1/tvbox/skip: the seconds left out at either end of
-// each episode of the MyTV title ID, both 0 for none. The desktop shares it.
-type TVSkipRule struct {
-	ID       string `json:"id"`
-	IntroSec int    `json:"introSec"`
-	OutroSec int    `json:"outroSec"`
-}
-
-func (c *Core) tvSetSkip(r *http.Request) (any, error) {
-	var in TVSkipRule
+// tvActivateDepot takes the 仓 in the body, as its id is an address.
+func (c *Core) tvActivateDepot(r *http.Request) (any, error) {
+	var in struct {
+		ID string `json:"id"`
+	}
 	if err := decodeBody(r, &in); err != nil {
 		return nil, err
 	}
-	in.IntroSec, in.OutroSec = max(in.IntroSec, 0), max(in.OutroSec, 0)
 	t, err := c.tvbox()
 	if err != nil {
 		return nil, err
 	}
-	if err := t.SetSkip(in); err != nil {
+	if err := t.ActivateDepot(r.Context(), in.ID); err != nil {
 		return nil, err
 	}
-	c.downloads.update(ModeTVBox, in.ID, func(it *DownloadItem) bool {
-		it.SkipIntroSec, it.SkipOutroSec = in.IntroSec, in.OutroSec
-		return true
-	})
-	return in, nil
+	return map[string]bool{"ok": true}, nil
 }
 
 func (c *Core) tvDiskList(r *http.Request) (any, error) {

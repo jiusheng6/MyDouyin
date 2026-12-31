@@ -131,3 +131,34 @@ func TestLiveCloseDoesNotWaitButShutdownDoes(t *testing.T) {
 		t.Fatal("ShutdownPlayback timed out")
 	}
 }
+
+func TestLiveVolumeBoostAppliedVol(t *testing.T) {
+	vp, err := ui.NewVideoPlayer(&oneFrameDecoder{})
+	if err != nil {
+		t.Fatalf("NewVideoPlayer: %v", err)
+	}
+	defer vp.Close()
+	vp.Pause()
+
+	l := newLive(vp, nil, true, StreamOptions{})
+	defer l.Close()
+
+	l.SetVolume(3.5)
+	if vp.Volume() != 0 {
+		t.Fatalf("muted vp.Volume() = %v, want 0", vp.Volume())
+	}
+
+	l.SetMuted(false)
+	l.SetVolume(3.5)
+	if l.appliedVol != 3.5 {
+		t.Fatalf("appliedVol = %v, want 3.5", l.appliedVol)
+	}
+	l.SetVolume(MaxVolumeBoost + 1)
+	if l.appliedVol != MaxVolumeBoost {
+		t.Fatalf("appliedVol = %v, want %v", l.appliedVol, MaxVolumeBoost)
+	}
+	l.SetVolume(0.5)
+	if l.appliedVol != 0.5 || vp.Volume() != 0.5 {
+		t.Fatalf("appliedVol=%v vp.Volume=%v, want 0.5", l.appliedVol, vp.Volume())
+	}
+}

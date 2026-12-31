@@ -794,8 +794,23 @@ func TestPhoneRemoteLiveFollowAndPlayAndCookieImport(t *testing.T) {
 	if code != http.StatusOK || ckRes["signedIn"] != true {
 		t.Fatalf("remote live:huya cookie import: HTTP %d %+v", code, ckRes)
 	}
-	if got := readLiveCookieHeader(filepath.Join(c.env.profileDir, "huya-cookies.json")); !strings.Contains(got, "yyuid=12345") {
+	if got := liveCredential(c.env.profileDir, live.PlatformHuya); !strings.Contains(got, "yyuid=12345") {
 		t.Fatalf("saved huya-cookies.json header = %q", got)
+	}
+}
+
+func TestLiveOverseasCookieImport1771(t *testing.T) {
+	m := &liveMode{e: &env{profileDir: t.TempDir()}}
+	for _, raw := range []string{`{"platform":"twitch","cookie":"auth-token=test"}`, `AuthTicket=test`} {
+		if _, err := m.ImportAuth(t.Context(), []byte(raw)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if m.Auth(t.Context()).Account != "Twitch / SOOP" || !hasLiveCookieFiles(m.e.profileDir) {
+		t.Fatal("live accounts missing after import")
+	}
+	if err := m.Logout(t.Context()); err != nil || hasLiveCookieFiles(m.e.profileDir) {
+		t.Fatal("logout did not clear live accounts")
 	}
 }
 

@@ -40,15 +40,21 @@ var downloadsDir = func() (string, error) {
 // pickDownloadDir is 更改目录: the system's folder picker, off the UI
 // thread, its pick the new 下载位置.
 func (a *app) pickDownloadDir() {
+	a.pickDirectory("选择下载位置", customDownloadDir(), func(path string) {
+		setDownloadDir(path)
+		a.toast = "下载位置已改为 " + path
+	})
+}
+
+func (a *app) pickDirectory(title, start string, picked func(string)) {
 	if a.dls().pickingDir {
 		return
 	}
 	a.dls().pickingDir = true
-	start := customDownloadDir()
 	if start == "" {
 		start, _ = systemDownloadsDir()
 	}
-	opts := mygo.OpenDialogOptions{Parent: a.win, Title: tl("选择下载位置"), DefaultPath: start, Directory: true, CreateDirectories: true}
+	opts := mygo.OpenDialogOptions{Parent: a.win, Title: tl(title), DefaultPath: start, Directory: true, CreateDirectories: true}
 	go func() {
 		paths, err := mygo.Dialog.Open(opts)
 		a.post(func() {
@@ -56,8 +62,7 @@ func (a *app) pickDownloadDir() {
 			if err != nil || len(paths) == 0 {
 				return
 			}
-			setDownloadDir(paths[0])
-			a.toast = "下载位置已改为 " + paths[0]
+			picked(paths[0])
 		})
 	}()
 }

@@ -3,6 +3,8 @@ package app
 import (
 	"context"
 	"errors"
+	"io"
+	"net/http"
 	"os"
 	"strings"
 	"testing"
@@ -51,6 +53,42 @@ func TestAwaitLivePage1564(t *testing.T) {
 	}
 	if err := awaitLivePage(t.Context(), gifts, "123", livePostGift); !errors.Is(err, errLivePageGifts) {
 		t.Errorf("no gift bar: %v", err)
+	}
+}
+
+// #1835: a send goes through the room page of the tab it is from. The tabs share
+// one livehub, whose sender looked at the page of a MyLive no tab shows.
+func TestMyLiveTabSendsThroughItsOwnRoomPage1835(t *testing.T) {
+	t.Parallel()
+	env := newMyLiveTestEnv(t)
+	a := env.a
+	tr := &http.Transport{}
+	tr.RegisterProtocol("https", embedTransport(func(r *http.Request) (*http.Response, error) {
+		body := `{"status_code":0,"data":{"room_status":0,"data":[{"id_str":"99","status":2,"title":"t","owner":{"nickname":"n"},"stream_url":{"flv_pull_url":{"HD1":"http://live.test/a.flv"},"hls_pull_url_map":{"HD1":"http://live.test/a.m3u8"}}}]}}`
+		return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+	}))
+	c, err := dy.NewAt(t.TempDir(), tr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.SaveCookies([]dy.Cookie{{Name: "sessionid", Value: "s", Domain: ".douyin.com", Path: "/"}}); err != nil {
+		t.Fatal(err)
+	}
+	a.c = c
+	a.newLiveService = nil // the real hub, which every tab shares
+	a.ml = a.browserNewLiveInstance()
+	if a.ml == a.browser.sharedML {
+		t.Fatal("the tab is the shared MyLive itself")
+	}
+	cell := a.ml.cells[0]
+	cell.platform, cell.roomID, cell.chatDraft = livepkg.PlatformDouyin, "123", "你好"
+	a.liveSendDanmakuForCell(cell)
+	// The page itself takes a window; the send asking this tab for it is enough.
+	for cell.chatSending && a.ml.dyChat == nil {
+		(<-a.posted)()
+	}
+	if a.ml.dyChat == nil || a.ml.dyChat.webRID != "123" {
+		t.Fatalf("the tab has no room page; toast %q", a.toast)
 	}
 }
 

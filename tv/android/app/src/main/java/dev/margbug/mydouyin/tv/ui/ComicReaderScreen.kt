@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -37,6 +38,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -47,11 +49,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
@@ -78,6 +81,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -108,6 +112,7 @@ import dev.margbug.mydouyin.tv.ui.designsystem.PhoneSegmentedControl
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneSlider
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneText
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneTypography
+import dev.margbug.mydouyin.tv.ui.phone.SheetField
 import dev.margbug.mydouyin.tv.ui.theme.LocalAccent
 import dev.margbug.mydouyin.tv.ui.theme.TvColors
 import kotlin.math.abs
@@ -319,13 +324,20 @@ private fun PhoneComicReader(vm: AppViewModel, state: ComicReaderState) {
                     onBack = vm::closeComicReader,
                 )
             } else if (state.readingMode == ComicReadingMode.WEBTOON) {
-                PhoneWebtoonReader(vm, state, ch)
+                // Each chapter loaded gets a reader of its own, which starts at the page the state holds.
+                key(state.gen) { PhoneWebtoonReader(vm, state, ch) }
             } else {
-                PhonePagedComicReader(vm, state, ch)
+                key(state.gen) { PhonePagedComicReader(vm, state, ch) }
             }
         }
     }
 }
+
+/** The page a strip of [total] pages shows, under [header] items: at its very end the last, however short. */
+private fun LazyListState.comicPage(header: Int, total: Int): Int =
+    if (canScrollBackward && !canScrollForward) total - 1 else (firstVisibleItemIndex - header).coerceIn(0, total - 1)
+
+private fun comicFraction(page: Int, total: Int): Double = if (total <= 1) 0.0 else page.toDouble() / (total - 1)
 
 @Composable
 private fun PhoneWebtoonReader(
@@ -333,36 +345,22 @@ private fun PhoneWebtoonReader(
     state: ComicReaderState,
     ch: ComicChapter,
 ) {
-    val listState = rememberLazyListState()
     val hasPrevHeader = ch.prevId.isNotEmpty()
     val headerOffset = if (hasPrevHeader) 1 else 0
+    val listState = rememberLazyListState(state.currentPageIndex + headerOffset)
     var scale by remember(ch.chapterId) { mutableFloatStateOf(1f) }
     var offsetX by remember(ch.chapterId) { mutableFloatStateOf(0f) }
     var offsetY by remember(ch.chapterId) { mutableFloatStateOf(0f) }
 
-    // Scroll to initial/resume page when chapter changes.
-    LaunchedEffect(ch.chapterId, state.gen) {
-        val targetIdx = (state.currentPageIndex.coerceIn(0, (ch.pages.size - 1).coerceAtLeast(0))) + headerOffset
-        listState.scrollToItem(targetIdx)
-    }
-
-    // Respond to HUD page slider jumps.
-    LaunchedEffect(vm.comicPageJumpSeq) {
-        val target = vm.comicPageJumpTarget ?: return@LaunchedEffect
-        if (target in ch.pages.indices) {
-            listState.scrollToItem(target + headerOffset)
-        }
+    // Respond to HUD page jumps.
+    LaunchedEffect(listState) {
+        vm.comicPageJumps.collect { listState.scrollToItem(it + headerOffset) }
     }
 
     // Track current visible page & scroll fraction.
     LaunchedEffect(listState, ch.chapterId, headerOffset) {
-        snapshotFlow {
-            val first = listState.firstVisibleItemIndex
-            val pageIdx = (first - headerOffset).coerceIn(0, (ch.pages.size - 1).coerceAtLeast(0))
-            val frac = if (ch.pages.size <= 1) 0.0 else pageIdx.toDouble() / (ch.pages.size - 1).toDouble()
-            pageIdx to frac
-        }.distinctUntilChanged().collect { (pageIdx, frac) ->
-            vm.onComicPageChanged(pageIdx, frac)
+        snapshotFlow { listState.comicPage(headerOffset, ch.pages.size) }.distinctUntilChanged().collect { page ->
+            vm.onComicPageChanged(page, comicFraction(page, ch.pages.size))
         }
     }
 
@@ -498,22 +496,13 @@ private fun PhonePagedComicReader(
     var zoom by remember(ch.chapterId, pagerState.currentPage) { mutableFloatStateOf(1f) }
     var pan by remember(ch.chapterId, pagerState.currentPage) { mutableStateOf(Offset.Zero) }
 
-    LaunchedEffect(ch.chapterId, state.gen) {
-        val target = state.currentPageIndex.coerceIn(0, (ch.pages.size - 1).coerceAtLeast(0))
-        if (pagerState.currentPage != target) pagerState.scrollToPage(target)
-    }
-
-    LaunchedEffect(vm.comicPageJumpSeq) {
-        val target = vm.comicPageJumpTarget ?: return@LaunchedEffect
-        if (target in ch.pages.indices && target != pagerState.currentPage) {
-            pagerState.scrollToPage(target)
-        }
+    LaunchedEffect(pagerState) {
+        vm.comicPageJumps.collect { pagerState.scrollToPage(it) }
     }
 
     LaunchedEffect(pagerState, ch.chapterId) {
         snapshotFlow { pagerState.currentPage }.distinctUntilChanged().collect { page ->
-            val frac = if (ch.pages.size <= 1) 0.0 else page.toDouble() / (ch.pages.size - 1).toDouble()
-            vm.onComicPageChanged(page, frac)
+            vm.onComicPageChanged(page, comicFraction(page, ch.pages.size))
         }
     }
 
@@ -686,6 +675,7 @@ private fun PhoneComicHudOverlay(vm: AppViewModel, state: ComicReaderState) {
     val totalPages = ch?.pages?.size ?: 0
     val currentPage = if (totalPages > 0) state.currentPageIndex.coerceIn(0, totalPages - 1) else 0
     val accent = LocalAccent.current
+    var jumping by rememberSaveable { mutableStateOf(false) }
 
     Box(Modifier.fillMaxSize()) {
         // Top HUD bar
@@ -756,6 +746,15 @@ private fun PhoneComicHudOverlay(vm: AppViewModel, state: ComicReaderState) {
                     .padding(horizontal = 16.dp, vertical = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
+                if (totalPages > 1) {
+                    PhoneChip(
+                        label = "${currentPage + 1} / $totalPages 页 · 跳转",
+                        selected = false,
+                        onClick = { jumping = true },
+                        modifier = Modifier.align(Alignment.CenterHorizontally),
+                    )
+                }
+
                 // Page scrubber + prev/next chapter buttons
                 Row(
                     Modifier.fillMaxWidth(),
@@ -826,6 +825,46 @@ private fun PhoneComicHudOverlay(vm: AppViewModel, state: ComicReaderState) {
                 }
             }
         }
+        if (jumping && totalPages > 0) {
+            PhoneComicJumpSheet(currentPage + 1, totalPages, onJump = vm::jumpComicPage) { jumping = false }
+        }
+    }
+}
+
+/** The 0-based page [typed] asks for, the nearest there is; null when nothing was typed. */
+internal fun comicTypedPage(typed: String, total: Int): Int? = typed.toIntOrNull()?.coerceIn(1, total)?.minus(1)
+
+private const val COMIC_PAGE_DIGITS = 6
+
+@Composable
+private fun PhoneComicJumpSheet(current: Int, total: Int, onJump: (Int) -> Unit, onDismiss: () -> Unit) {
+    var typed by rememberSaveable { mutableStateOf("") }
+    val focus = remember { FocusRequester() }
+    PhoneBottomSheet(onDismiss = onDismiss) {
+        val sheet = this
+        fun submit() {
+            val page = comicTypedPage(typed, total) ?: return
+            sheet.dismiss { onJump(page) }
+        }
+        Column(
+            Modifier.fillMaxWidth().imePadding().navigationBarsPadding().padding(horizontal = 20.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            PhoneText("跳转到第几页", style = PhoneTypography.sheetTitle)
+            SheetField(
+                typed,
+                { typed = it.filter(Char::isDigit).take(COMIC_PAGE_DIGITS) },
+                "1 - $total，当前第 $current 页",
+                keyboard = KeyboardType.Number,
+                modifier = Modifier.focusRequester(focus),
+                onDone = ::submit,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                PhoneSecondaryButton(label = "取消", onClick = { sheet.dismiss() }, modifier = Modifier.weight(1f))
+                PhonePrimaryButton(label = "跳转", onClick = ::submit, modifier = Modifier.weight(1f))
+            }
+        }
+        LaunchedEffect(Unit) { focus.requestFocus() }
     }
 }
 
@@ -937,9 +976,9 @@ private fun PhoneComicTocSheet(vm: AppViewModel, state: ComicReaderState) {
 private fun TvComicReader(vm: AppViewModel, state: ComicReaderState) {
     val readerFocus = remember { FocusRequester() }
     val scope = rememberCoroutineScope()
-    val webtoonListState = rememberLazyListState()
     val overlayOpen = state.hudVisible || state.tocVisible
     val ch = state.chapter.valueOrNull
+    val webtoonListState = remember(state.gen, ch == null, state.readingMode) { LazyListState(state.currentPageIndex) }
     val density = LocalDensity.current
     var viewportPx by remember { mutableFloatStateOf(720f) }
 
@@ -950,20 +989,11 @@ private fun TvComicReader(vm: AppViewModel, state: ComicReaderState) {
         }
     }
 
-    LaunchedEffect(ch?.chapterId, state.gen, state.readingMode) {
-        if (ch != null && state.readingMode == ComicReadingMode.WEBTOON && ch.pages.isNotEmpty()) {
-            webtoonListState.scrollToItem(state.currentPageIndex.coerceIn(0, ch.pages.lastIndex))
-        }
-    }
-
-    LaunchedEffect(webtoonListState, ch?.chapterId, state.readingMode) {
+    LaunchedEffect(webtoonListState) {
         if (ch == null || state.readingMode != ComicReadingMode.WEBTOON || ch.pages.isEmpty()) return@LaunchedEffect
-        snapshotFlow {
-            val idx = webtoonListState.firstVisibleItemIndex.coerceIn(0, ch.pages.lastIndex)
-            val frac = if (ch.pages.size <= 1) 0.0 else idx.toDouble() / (ch.pages.size - 1).toDouble()
-            idx to frac
-        }.distinctUntilChanged().collect { (idx, frac) ->
-            vm.onComicPageChanged(idx, frac)
+        launch { vm.comicPageJumps.collect { webtoonListState.scrollToItem(it) } }
+        snapshotFlow { webtoonListState.comicPage(0, ch.pages.size) }.distinctUntilChanged().collect { page ->
+            vm.onComicPageChanged(page, comicFraction(page, ch.pages.size))
         }
     }
 
@@ -971,8 +1001,7 @@ private fun TvComicReader(vm: AppViewModel, state: ComicReaderState) {
         when (outcome) {
             is ComicNavOutcome.GoToPage -> {
                 val total = ch?.pages?.size ?: 0
-                val frac = if (total <= 1) 0.0 else outcome.index.toDouble() / (total - 1).toDouble()
-                vm.onComicPageChanged(outcome.index, frac)
+                vm.onComicPageChanged(outcome.index, comicFraction(outcome.index, total))
                 if (state.readingMode == ComicReadingMode.WEBTOON) {
                     scope.launch { webtoonListState.animateScrollToItem(outcome.index) }
                 }
@@ -1165,6 +1194,7 @@ private fun TvComicHudOverlay(vm: AppViewModel, state: ComicReaderState) {
     val firstFocus = remember { FocusRequester() }
     val ch = state.chapter.valueOrNull
     val dimPct = ((state.nightDimmer / COMIC_MAX_NIGHT_DIMMER) * 100f).roundToInt()
+    val total = ch?.pages?.size ?: 0
 
     OverlayFrame(Color(0xB8000000), onClose = { vm.setComicHudVisible(false) }) {
         Column(
@@ -1184,7 +1214,6 @@ private fun TvComicHudOverlay(vm: AppViewModel, state: ComicReaderState) {
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                val total = ch?.pages?.size ?: 0
                 val pageInfo = if (total > 0) "第 ${state.currentPageIndex.coerceIn(0, total - 1) + 1} / $total 页" else ""
                 Text(
                     text = listOfNotNull(ch?.title?.takeIf { it.isNotBlank() }, pageInfo.takeIf { it.isNotEmpty() }).joinToString(" · "),
@@ -1203,6 +1232,11 @@ private fun TvComicHudOverlay(vm: AppViewModel, state: ComicReaderState) {
                         selected = state.readingMode == mode,
                     )
                 }
+            }
+
+            if (total > 1) TvComicJumpRows(total) { page ->
+                vm.setComicHudVisible(false)
+                vm.jumpComicPage(page)
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1230,6 +1264,44 @@ private fun TvComicHudOverlay(vm: AppViewModel, state: ComicReaderState) {
         repeat(3) {
             withFrameNanos { }
             if (runCatching { firstFocus.requestFocus() }.getOrDefault(false)) return@LaunchedEffect
+        }
+    }
+}
+
+/** 页码: the digits of a page to go to, on screen for a remote without number keys, then 跳转. */
+@Composable
+private fun TvComicJumpRows(total: Int, onJump: (Int) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    var typed by remember { mutableStateOf("") }
+    val firstDigit = remember { FocusRequester() }
+    fun type(digit: String) { typed = (typed + digit).take(COMIC_PAGE_DIGITS) }
+    fun submit() { comicTypedPage(typed, total)?.let(onJump) }
+    Column(
+        Modifier.onPreviewKeyEvent { e ->
+            val digit = e.nativeKeyEvent.keyCode - android.view.KeyEvent.KEYCODE_0
+            if (!open || e.type != KeyEventType.KeyDown || digit !in 0..9) return@onPreviewKeyEvent false
+            type("$digit")
+            true
+        },
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("页码", style = MaterialTheme.typography.labelLarge, color = TvColors.textDim, modifier = Modifier.width(72.dp))
+            if (!open) {
+                PillButton("跳转到指定页", { open = true })
+            } else {
+                Text("${typed.ifEmpty { "—" }} / $total", style = MaterialTheme.typography.titleSmall, color = TvColors.text, modifier = Modifier.width(120.dp))
+                PillButton("跳转", ::submit, selected = true)
+                PillButton("删除", { typed = typed.dropLast(1) })
+            }
+        }
+        if (open) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                "1234567890".forEachIndexed { i, digit ->
+                    PillButton("$digit", { type("$digit") }, if (i == 0) Modifier.focusRequester(firstDigit) else Modifier)
+                }
+            }
+            LaunchedEffect(Unit) { firstDigit.requestFocus() }
         }
     }
 }

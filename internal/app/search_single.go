@@ -197,6 +197,7 @@ func (a *app) searchPicture(c *ui.Context, p *page, i int, viewport ui.Element) 
 			liveBadge(c)
 		} else {
 			ui.Text(c, tl(lengthLabel(v))).Absolute().Right(12).Bottom(10).Padding(3, 6).Radius(5).Background(ui.RGBA(0, 0, 0, 0.55)).TextColor(white).FontSize(12)
+			a.watchBar(c, a.dyWatched(p, v), pal.accent)
 		}
 	})
 }

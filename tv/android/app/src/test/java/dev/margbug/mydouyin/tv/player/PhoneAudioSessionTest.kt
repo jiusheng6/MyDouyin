@@ -280,6 +280,27 @@ class PhoneAudioSessionTest {
         assertEquals(1, vm.playbackQueue?.index)
     }
 
+    /** #1820: 播完暂停 stops at every end, the one of a replay too, not only the first. */
+    @Test fun pauseAtEndStopsAgainAfterAReplay() {
+        val vm = feedVm()
+        core.setState(vm, "settings", vm.settings.copy(douyinPauseAtEnd = true))
+        val fake = FakePlayer(playWhenReady = true)
+        val listener = PlaybackController::class.java.getDeclaredField("listener").apply { isAccessible = true }.get(vm.playback) as Player.Listener
+        compose.runMain {
+            attach(vm.playback, fake.proxy)
+            fake.proxy.addListener(listener)
+            vm.playback.applyOpenedState(douyin("d0"), PlayRequest(Mode.DOUYIN, "d0"))
+        }
+        repeat(2) {
+            compose.runMain { fake.emitState(Player.STATE_ENDED) }
+            assertFalse(fake.playWhenReady)
+            assertEquals(0, vm.playbackQueue?.index)
+            compose.runMain { vm.playback.togglePlayPause() }
+            assertTrue(fake.playWhenReady)
+            assertEquals("played again from its start", List(it + 1) { 0L }, fake.seeks)
+        }
+    }
+
     @Test fun listeningHandsTheFeedToTheLaneAndBackToTheVideoAtTheTrackItReached() {
         val vm = feedVm()
         val fake = FakePlayer(playWhenReady = true)
@@ -422,13 +443,17 @@ class PhoneAudioSessionTest {
         var prepared = false
         var released = false
         var repeatMode = Player.REPEAT_MODE_OFF
+        var playbackState = Player.STATE_READY
         var startPositionMs = -1L
         var metadata: MediaMetadata = MediaMetadata.EMPTY
         val seeks = mutableListOf<Long>()
         private val listeners = mutableListOf<Player.Listener>()
 
         fun emitPlaying(playing: Boolean) = listeners.toList().forEach { it.onIsPlayingChanged(playing) }
-        fun emitState(state: Int) = listeners.toList().forEach { it.onPlaybackStateChanged(state) }
+        fun emitState(state: Int) {
+            playbackState = state
+            listeners.toList().forEach { it.onPlaybackStateChanged(state) }
+        }
 
         val proxy: ExoPlayer = Proxy.newProxyInstance(ExoPlayer::class.java.classLoader, arrayOf(ExoPlayer::class.java)) { _, method, args ->
             when (method.name) {
@@ -448,7 +473,7 @@ class PhoneAudioSessionTest {
                 "seekTo" -> { seeks += args!!.last() as Long; Unit }
                 "getCurrentPosition", "getContentPosition", "getBufferedPosition" -> 12_000L
                 "getDuration", "getContentDuration" -> 30_000L
-                "getPlaybackState" -> Player.STATE_READY
+                "getPlaybackState" -> playbackState
                 "getApplicationLooper" -> Looper.getMainLooper()
                 "getAvailableCommands" -> Player.Commands.EMPTY
                 "getVideoSize" -> VideoSize.UNKNOWN

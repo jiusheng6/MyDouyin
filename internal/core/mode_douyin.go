@@ -22,6 +22,7 @@ import (
 	"douyin/internal/dy"
 	"douyin/internal/hub"
 	"douyin/internal/media"
+	"douyin/internal/securestore"
 	"douyin/internal/tiktok"
 	"unicode/utf8"
 
@@ -40,6 +41,8 @@ var (
 type dyAPI interface {
 	Feed() ([]dy.Video, error)
 	AppRecommend() dy.Pager[dy.Video]
+	Nearby(city string) dy.Pager[dy.Video]
+	Cities() (dy.Cities, error)
 	Picks(tab int) dy.Pager[dy.Video]
 	FollowFeed() dy.Pager[dy.Video]
 	FollowLive() ([]dy.Video, error)
@@ -61,6 +64,7 @@ type dyAPI interface {
 	PostsFrom(secUID string, cursor int64) dy.Pager[dy.Video]
 	PostsNewer(secUID string, afterMs, ceilMs, hintSpanMs int64) func() ([]dy.Video, bool, error)
 	SetFollowed(uid, secUID string, on bool) (int, error)
+	Watched(id, authorUID string, awemeType int) error
 	PublishComment(req dy.PublishCommentReq) (dy.Comment, error)
 	Chats() ([]dy.Chat, error)
 	ShareFriends() ([]dy.Sharee, error)
@@ -145,13 +149,20 @@ type dyMode struct {
 	dm             dyDMState
 
 	seenMu   sync.Mutex
-	feedSeen []string // what 推荐 and App 推荐 showed, oldest first
+	feedSeen []string // what 推荐, App 推荐 and 同城 showed, oldest first
+
+	cityMu     sync.Mutex
+	cityFilter []FilterGroup // 同城's, once Douyin listed its cities
 
 	emojiMu        sync.Mutex
 	emojiList      []dy.Emoji
 	emojiMap       map[string]string
 	emojiFetchedAt time.Time
 
+	watchedMu   sync.Mutex
+	watchedPlay string // the play last told to Douyin, its session and video
+
+	searchTurn       sync.Mutex // held by a search's requests after its first
 	usersVerifyUntil atomic.Int64
 	liveVerifyUntil  atomic.Int64
 	nowFunc          func() time.Time
@@ -228,7 +239,7 @@ func (m *dyMode) signedIn() bool {
 		return m.cookieSignedIn
 	}
 	m.cookieFileInfo = nil
-	raw, err := os.ReadFile(path)
+	raw, err := securestore.ReadFile(path)
 	if err != nil {
 		return false
 	}
@@ -269,6 +280,7 @@ func dyErr(err error) error {
 var dyChannels = []ChannelTab{
 	{ID: "recommend", Title: "推荐", Kind: "short_feed"},
 	{ID: "app", Title: "App 推荐", Kind: "short_feed"},
+	{ID: "nearby", Title: "同城", Kind: "grid"},
 	{ID: "picks", Title: "精选", Kind: "grid"},
 	{ID: "follow", Title: "关注", Kind: "grid"},
 	{ID: "follow_live", Title: "关注直播", Kind: "live"},
@@ -314,6 +326,35 @@ func (m *dyMode) Channels(context.Context) ([]ChannelTab, error) {
 	return slices.DeleteFunc(slices.Clone(dyChannels), func(ch ChannelTab) bool { return slices.Contains(hidden, ch.ID) }), nil
 }
 
+// nearbyFilter is 同城's cities (#1860): the one of the IP address, the popular
+// ones, then the rest by pinyin. Without a list 同城 still shows the city asked for.
+func (m *dyMode) nearbyFilter() []FilterGroup {
+	m.cityMu.Lock()
+	defer m.cityMu.Unlock()
+	if m.cityFilter != nil {
+		return m.cityFilter
+	}
+	cities, err := m.api().Cities()
+	if err != nil {
+		log.Printf("dy: 同城's cities: %v", err)
+		return nil
+	}
+	auto := "自动定位"
+	if cities.Here.Name != "" {
+		auto = "自动定位（" + cities.Here.Name + "）"
+	}
+	opts := []FilterOption{{Label: auto}}
+	listed := map[string]bool{}
+	for _, city := range slices.Concat(cities.Hot, cities.All) {
+		if !listed[city.Code] {
+			listed[city.Code] = true
+			opts = append(opts, FilterOption{Value: city.Code, Label: city.Name})
+		}
+	}
+	m.cityFilter = []FilterGroup{{Key: "city", Label: "城市", Options: opts}}
+	return m.cityFilter
+}
+
 func dyPicksFilter(tabs []dy.Tab) FilterGroup {
 	opts := make([]FilterOption, 0, len(tabs))
 	for _, t := range tabs {
@@ -344,6 +385,11 @@ func (m *dyMode) Feed(ctx context.Context, q FeedQuery) (FeedPage, error) {
 	if q.Channel == "mine" {
 		return m.mineFeed(ctx, q)
 	}
+	if tab, ok := strings.CutPrefix(q.Channel, "me:"); ok { // the phone's own page (#1702)
+		page, err := m.mineFeed(ctx, FeedQuery{Cursor: q.Cursor, Filter: url.Values{"tab": {tab}}})
+		page.Filters = nil
+		return page, err
+	}
 	if q.Channel == "follow_live" {
 		if !m.signedIn() {
 			return FeedPage{}, ErrNeedLogin("登录抖音后查看关注直播")
@@ -368,6 +414,11 @@ func (m *dyMode) Feed(ctx context.Context, q FeedQuery) (FeedPage, error) {
 		}
 	case "app":
 		start = m.api().AppRecommend
+	case "nearby":
+		city := q.Filter.Get("city")
+		pageKey = "nearby:" + city
+		filters = m.nearbyFilter()
+		start = func() dy.Pager[dy.Video] { return m.api().Nearby(city) }
 	case "picks":
 		tabs := dy.VisibleTabs(m.settings().HiddenDouyinPickTabs)
 		tabID := dyPicksTab(tabs, q.Filter.Get("tab"))
@@ -477,9 +528,9 @@ func dyPortraitFeed(app, web dy.Pager[dy.Video]) dy.Pager[dy.Video] {
 	}
 }
 
-// dyRecommends reports whether channel is 推荐 or App 推荐, which follow the same rules.
+// dyRecommends reports whether channel is 推荐, App 推荐 or 同城, which follow the same rules.
 func dyRecommends(channel string) bool {
-	return channel == "" || channel == "recommend" || channel == "app"
+	return channel == "" || channel == "recommend" || channel == "app" || channel == "nearby"
 }
 
 // takeUnseen parts cards into those 推荐 has not shown before, in this run or
@@ -522,11 +573,11 @@ func (m *dyMode) takeUnseen(cards []MediaCard) (fresh, shown []MediaCard) {
 	return fresh, shown
 }
 
-// feedCards is vs as channel's cards. 推荐, App 推荐 and 精选 leave out 不感兴趣's
+// feedCards is vs as channel's cards. 推荐, App 推荐, 同城 and 精选 leave out 不感兴趣's
 // videos, one by one, and live rooms where 跳过直播 is on. As on the desktop
-// (#908, #909), the first two also leave out 已屏蔽作者's and, where 跳过广告带货
+// (#908, #909), the first three also leave out 已屏蔽作者's and, where 跳过广告带货
 // is on, ads, which 精选 does only when asked to (#1373). 屏蔽关键词 work in all
-// three (#1479); what the viewer asked for (搜索, 作者主页, 历史...) keeps them.
+// four (#1479); what the viewer asked for (搜索, 作者主页, 历史...) keeps them.
 func (m *dyMode) feedCards(ctx context.Context, channel string, vs []dy.Video) []MediaCard {
 	feed := dyRecommends(channel)
 	if !feed && channel != "picks" {
@@ -803,7 +854,10 @@ func prependUniqueCards(head, tail []MediaCard) []MediaCard {
 }
 
 const (
-	dySearchInitialMinVideos = 12
+	// A page has 10 entries: a minimum above that cost every search a second
+	// request before it showed anything (#1690). Lists load on by themselves.
+	dySearchInitialMinVideos = 6
+	dySearchRest             = "search-rest"
 	dySearchAuxTimeout       = 6 * time.Second
 	dySearchAuxCooldown      = 10 * time.Minute
 )
@@ -838,6 +892,13 @@ func (m *dyMode) Search(ctx context.Context, q, cursor string) (SearchSection, e
 
 func (m *dyMode) SearchMulti(ctx context.Context, q, cursor string) ([]SearchSection, error) {
 	if cursor != "" {
+		// A list loads on while the rest of its search is fetched: one after the other, as below.
+		m.searchTurn.Lock()
+		defer m.searchTurn.Unlock()
+		if cursor == dySearchRest {
+			sections, _, _ := m.searchRest(ctx, q)
+			return sections, nil
+		}
 		if strings.HasPrefix(cursor, "search-live:") {
 			vs, next, err := m.pages.page(ctx, "search-live:"+q, cursor, nil)
 			if err != nil {
@@ -876,17 +937,48 @@ func (m *dyMode) SearchMulti(ctx context.Context, q, cursor string) ([]SearchSec
 			Error: failure.Message, ErrorCode: failure.Code,
 		}}, nil
 	}
+	// If SearchGeneral just tripped ErrVerify on this search and fell back to
+	// Search, skip auxiliary endpoints for this search so we don't trigger a
+	// second verification immediately (#575).
 	trippedGeneralVerify := !wasGeneralBlocked && m.generalVerifyBlocked()
+	videos := SearchSection{Source: ModeDouyin, Kind: "video", Label: "视频", Items: videoCards, NextCursor: videoNext}
+	if stagedSearch(ctx) && len(videoCards) > 0 {
+		if !trippedGeneralVerify {
+			videos.RestCursor = dySearchRest
+		}
+		return []SearchSection{videos}, nil
+	}
 
+	var (
+		sections          []SearchSection
+		usersErr, liveErr error
+	)
+	if !trippedGeneralVerify {
+		sections, usersErr, liveErr = m.searchRest(ctx, q)
+	}
+	if videoErr == nil && (len(videoCards) > 0 || len(sections) == 0) {
+		sections = append(sections, videos)
+	}
+	if len(sections) == 0 {
+		for _, err := range []error{videoErr, liveErr, usersErr} {
+			if err != nil {
+				return nil, dyErr(err)
+			}
+		}
+		sections = append(sections, SearchSection{Source: ModeDouyin, Kind: "video", Label: "视频", Items: []MediaCard{}})
+	}
+	return sections, nil
+}
+
+// searchRest is what a search finds besides videos: accounts, then rooms on air.
+func (m *dyMode) searchRest(ctx context.Context, q string) (sections []SearchSection, usersErr, liveErr error) {
 	auxCtx, auxCancel := context.WithTimeout(ctx, dySearchAuxTimeout)
 	defer auxCancel()
 
 	var (
 		userCards   []MediaCard
-		usersErr    error
 		liveCards   []MediaCard
 		liveNext    string
-		liveErr     error
 		seenLiveIDs = map[string]bool{}
 	)
 	appendLive := func(cards []MediaCard) {
@@ -898,12 +990,9 @@ func (m *dyMode) SearchMulti(ctx context.Context, q, cursor string) ([]SearchSec
 		}
 	}
 
-	// If SearchGeneral just tripped ErrVerify on this search and fell back to
-	// Search, skip auxiliary endpoints for this search so we don't trigger a
-	// second verification immediately; also skip SearchLive when signed out on
-	// the real client since SearchLive requires login (#575).
-	skipLiveThisSearch := trippedGeneralVerify || (m.testAPI == nil && !m.signedIn())
-	if !trippedGeneralVerify && !m.auxBlocked(&m.usersVerifyUntil) && auxCtx.Err() == nil {
+	// SearchLive requires a login, which the real client is asked for (#575).
+	skipLiveThisSearch := m.testAPI == nil && !m.signedIn()
+	if !m.auxBlocked(&m.usersVerifyUntil) && auxCtx.Err() == nil {
 		us, err := m.fetchUsers(auxCtx, q)
 		if err != nil {
 			usersErr = err
@@ -940,25 +1029,13 @@ func (m *dyMode) SearchMulti(ctx context.Context, q, cursor string) ([]SearchSec
 		}
 	}
 
-	var sections []SearchSection
 	if len(userCards) > 0 {
 		sections = append(sections, SearchSection{Source: ModeDouyin, Kind: "user", Label: "用户", Items: userCards})
 	}
 	if len(liveCards) > 0 {
 		sections = append(sections, SearchSection{Source: ModeDouyin, Kind: "live", Label: "直播", Items: liveCards, NextCursor: liveNext})
 	}
-	if videoErr == nil && (len(videoCards) > 0 || len(sections) == 0) {
-		sections = append(sections, SearchSection{Source: ModeDouyin, Kind: "video", Label: "视频", Items: videoCards, NextCursor: videoNext})
-	}
-	if len(sections) == 0 {
-		for _, err := range []error{videoErr, liveErr, usersErr} {
-			if err != nil {
-				return nil, dyErr(err)
-			}
-		}
-		sections = append(sections, SearchSection{Source: ModeDouyin, Kind: "video", Label: "视频", Items: []MediaCard{}})
-	}
-	return sections, nil
+	return sections, usersErr, liveErr
 }
 
 func (m *dyMode) fetchUsers(ctx context.Context, q string) ([]dy.User, error) {
@@ -1440,7 +1517,7 @@ func (m *dyMode) readErr(err error) error {
 	if ve, ok := errors.AsType[*dy.VerifyError](err); ok && m.e != nil && m.e.dyPageHere() {
 		msg := "抖音要求先完成验证：在本机打开抖音页面完成验证后会自动重试，也可以在配对的电脑上打开 MyDouyin 刷一下抖音再试"
 		if ve.Unsigned {
-			msg = "这个抖音登录是从其他设备同步来的，没有本机签名，抖音不返回内容：在本机重新登录后会自动重试"
+			msg = "这个抖音登录没有本机签名（多半是从其他设备同步来的），抖音不返回内容：在本机重新登录后会自动重试"
 		}
 		return &Error{
 			Status:  http.StatusServiceUnavailable,
@@ -1448,6 +1525,24 @@ func (m *dyMode) readErr(err error) error {
 			Message: msg,
 			Action:  ActionCompanion,
 			Verify:  &VerifyChallenge{PageURL: dy.LoginURL, ProbeURL: ve.URL, ProbeHeaders: ve.Headers, Unsigned: ve.Unsigned},
+		}
+	}
+	return dyErr(err)
+}
+
+// writeErr is dyErr, except that a write Douyin holds back for a verification
+// says where to pass it.
+func (m *dyMode) writeErr(err error) error {
+	if errors.Is(err, dy.ErrVerifyPassport) {
+		return &Error{Status: http.StatusForbidden, Code: "need_verify", Message: err.Error(), Action: ActionNone}
+	}
+	if errors.Is(err, dy.ErrVerify) && m.e != nil && m.e.dyPageHere() {
+		return &Error{
+			Status:  http.StatusServiceUnavailable,
+			Code:    "need_verify",
+			Message: "抖音要求先完成验证：请在本机打开抖音页面完成验证后重试",
+			Action:  ActionCompanion,
+			Verify:  &VerifyChallenge{PageURL: dy.LoginURL},
 		}
 	}
 	return dyErr(err)
@@ -1526,19 +1621,10 @@ func (m *dyMode) PostComment(_ context.Context, req CommentPostRequest) (Comment
 	}
 	c, err := m.api().PublishComment(dy.PublishCommentReq{VideoID: req.ID, Text: req.Text, ReplyID: req.ReplyID, ReplyToReplyID: req.ReplyToReplyID})
 	if err != nil {
-		if errors.Is(err, dy.ErrVerifyPassport) {
-			return Comment{}, &Error{Status: http.StatusForbidden, Code: "need_verify", Message: err.Error(), Action: ActionNone}
-		}
-		if errors.Is(err, dy.ErrVerify) && m.e != nil && m.e.dyPageHere() {
-			return Comment{}, &Error{
-				Status:  http.StatusServiceUnavailable,
-				Code:    "need_verify",
-				Message: "抖音要求先完成验证：请在本机打开抖音页面完成验证后重试",
-				Action:  ActionCompanion,
-				Verify:  &VerifyChallenge{PageURL: dy.LoginURL},
-			}
-		}
-		return Comment{}, dyErr(err)
+		return Comment{}, m.writeErr(err)
+	}
+	if c.ReplyToReplyID == "" {
+		c.ReplyToReplyID = req.ReplyToReplyID
 	}
 	cm := shortComment(m.e, ModeDouyin, c)
 	_, emojiMap := m.loadEmojis()
@@ -1690,7 +1776,15 @@ func (m *dyMode) playPhotos(ctx context.Context, scope *PlayScope, v dy.Video, c
 	s.DurationSec = 0
 	for _, p := range v.Album.Photos {
 		// The JPEG: App 推荐's first address is often a VVIC, which no phone decodes.
-		s.Photos = append(s.Photos, SessionPhoto{URL: m.e.ImageURL(ModeDouyin, cmp.Or(p.FallbackURL, p.URL)), Width: p.W, Height: p.H})
+		photo := SessionPhoto{URL: m.e.ImageURL(ModeDouyin, cmp.Or(p.FallbackURL, p.URL)), Width: p.W, Height: p.H}
+		if p.IsLive() {
+			if u, err := scope.Stream(ctx, p.LiveVideoURL, media.StreamOptions{Headers: dyVideoHeaders}, true); err == nil {
+				photo.LiveURL, photo.LiveMs = u, int(p.LiveDuration.Milliseconds())
+			} else {
+				log.Printf("core: douyin photo post %s: live clip: %v", v.ID, err) // the picture shows still
+			}
+		}
+		s.Photos = append(s.Photos, photo)
 	}
 	if first := v.Album.Photos[0]; first.W > 0 && first.H > 0 {
 		s.AspectRatio, s.IsVertical = float64(first.W)/float64(first.H), first.H >= first.W
@@ -1878,8 +1972,14 @@ func (m *dyMode) Interact(_ context.Context, in Interaction) (PlayActions, error
 }
 
 // Report tells Douyin the video was watched, which its 观看历史 keeps.
+// dyWatchedAfterSec is how far played a video counts as watched, as on the desktop.
+const dyWatchedAfterSec = 2
+
+// Report tells Douyin a video was watched, once a play. One swiped past says
+// nothing: told as watched too, it taught 推荐 what the viewer had passed over
+// just as what they had seen through (#1713). Reports come one at a time.
 func (m *dyMode) Report(_ context.Context, r ProgressReport) error {
-	if !m.signedIn() || strings.HasPrefix(r.ID, "live:") {
+	if !m.signedIn() || strings.HasPrefix(r.ID, "live:") || (r.PositionSec < dyWatchedAfterSec && !r.Finished) {
 		return nil
 	}
 	id := r.ID
@@ -1890,7 +1990,17 @@ func (m *dyMode) Report(_ context.Context, r ProgressReport) error {
 	if !ok {
 		return nil
 	}
-	return m.c.Watched(v.ID, v.AuthorUID, v.AwemeType)
+	play := r.SessionID + "|" + v.ID
+	m.watchedMu.Lock()
+	defer m.watchedMu.Unlock()
+	if play == m.watchedPlay {
+		return nil
+	}
+	if err := m.api().Watched(v.ID, v.AuthorUID, v.AwemeType); err != nil {
+		return err // the play's next report tells it again
+	}
+	m.watchedPlay = play
+	return nil
 }
 
 func (m *dyMode) Auth(context.Context) AuthState {
@@ -2841,7 +2951,8 @@ func shortComment(e *env, mode Mode, c dy.Comment) Comment {
 	}
 	item := Comment{
 		ID: c.ID, Author: c.Author, Avatar: e.ImageURL(mode, c.Avatar), Text: c.Text, Images: images,
-		TimeText: when, Location: c.Place, ReplyTo: c.ReplyTo, LikeCount: int64(c.Likes), Liked: c.Liked, ReplyCount: int64(c.Replies),
+		TimeText: when, Location: c.Place, ReplyTo: c.ReplyTo, ReplyToReplyID: c.ReplyToReplyID,
+		LikeCount: int64(c.Likes), Liked: c.Liked, ReplyCount: int64(c.Replies),
 		Translatable: mode == ModeTikTok && needsTranslation(c.Text),
 	}
 	if mode == ModeTikTok {
@@ -2925,6 +3036,9 @@ func shortSession(e *env, mode Mode, v dy.Video, signed bool) PlaySession {
 		IsLive: v.Live != nil, IsVertical: v.W == 0 || v.H >= v.W, DurationSec: int(v.Duration.Seconds()),
 		Actions: shortActions(v, signed), Qualities: []Quality{}, Routes: []RouteRef{}, Episodes: []Episode{},
 		Subtitles: []Subtitle{}, PubTime: pubDay(v), IPLabel: v.Place, AINotice: v.AINotice,
+	}
+	if s.PubTime != "" {
+		s.PublishedAt = v.Created.Unix()
 	}
 	if v.W > 0 && v.H > 0 {
 		s.AspectRatio = float64(v.W) / float64(v.H)

@@ -269,6 +269,7 @@ func (a *app) pluginReloadContent(p *pluginApp) {
 	if p.catalog != nil {
 		p.catalog.reset()
 	}
+	p.video.lists = nil
 
 	p.dynChannels = nil
 	p.dynChannelsLoaded = false

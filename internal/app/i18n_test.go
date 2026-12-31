@@ -66,7 +66,7 @@ func TestEnglishLanguageSetting(t *testing.T) {
 	if !tt.HasText("Settings") || !tt.HasText("Appearance") || tt.HasText("外观与窗口") {
 		t.Fatalf("English did not take at once: %q", tt.Texts())
 	}
-	keep := []string{"Language · 界面语言", "Language / 界面语言", "简体中文", "@作者", "作"} // the picker, and the video behind
+	keep := []string{"Language · 界面语言", "Language / 界面语言", "简体中文", "繁體中文", "@作者", "作"} // the picker, and the video behind
 	for _, name := range settingsPageNames {
 		if err := tt.Click(tl(name)); err != nil {
 			t.Fatalf("page %s: %v; %q", tl(name), err, tt.Texts())
@@ -125,6 +125,43 @@ func TestEnglishLanguageSetting(t *testing.T) {
 	flushTestSettings(t, next)
 	if b, _ := os.ReadFile(file); strings.Contains(string(b), `"lang"`) {
 		t.Fatalf("Chinese still saved as another language: %s", b)
+	}
+}
+
+// #1866: 繁體中文 shows the window in Traditional characters, is kept for the
+// next launch and in a backup, and its choices still save the same values.
+func TestTraditionalLanguageSetting1866(t *testing.T) {
+	defer setUILang("")
+	file := filepath.Join(t.TempDir(), "settings.json")
+	a := withRoots(&app{pages: []*page{stub("推荐", 1)}})
+	a.loadSettings(file)
+	tt := newTester(a)
+	tt.Frame()
+	if err := tt.Click("设置"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	chooseLang(t, tt, "繁體中文")
+	if !tt.HasText("外觀與窗口") || !tt.HasText("界面語言 · Language") || tt.HasText("外观与窗口") {
+		t.Fatalf("繁體中文 did not take at once: %q", tt.Texts())
+	}
+	if err := tt.Click("播放與彈幕"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	tvClickScrolled(t, a, tt, "下方")
+	if !a.commentsBelow {
+		t.Fatal("下方 did nothing in Traditional Chinese")
+	}
+	flushTestSettings(t, a)
+	backup, err := a.settingsBackupJSON(time.Now())
+	if err != nil || !strings.Contains(string(backup), `"lang": "zh-Hant"`) {
+		t.Fatalf("not in the backup: %v", err)
+	}
+	setUILang("")
+	withRoots(&app{pages: []*page{stub("推荐", 1)}}).loadSettings(file)
+	if uiLang() != langTraditional {
+		t.Fatal("the next launch did not read 繁體中文 back")
 	}
 }
 

@@ -243,6 +243,22 @@ class XhsPhotoNoteTest {
         composeRule.runMain { vm.playback.close() }
     }
 
+    /** #1776: beside 离线下载, a video note saves to the album, playing it anew for that as a 抖音 one does. */
+    @Test
+    fun aVideoNoteSavesToTheAlbumFromTheShareSheet() {
+        val vm = showXhs()
+        composeRule.runMain { vm.openCard(MediaCard(source = xhs, id = "v1", title = "跳舞日常")) }
+        waitFor { vm.playback.session?.id == "v1" }
+        pumpFrames()
+        composeRule.onNodeWithContentDescription("分享和更多").performClick()
+        waitFor { composeRule.onAllNodesWithText("保存视频").fetchSemanticsNodes().isNotEmpty() }
+        composeRule.onNodeWithText("离线下载").assertExists()
+        val plays = paths.count { it == "/api/v1/play" }
+        composeRule.onNodeWithText("保存视频").performClick()
+        waitFor { paths.count { it == "/api/v1/play" } == plays + 1 }
+        composeRule.runMain { vm.playback.close() }
+    }
+
     /** 查看详情 and 立即播放 lead to the same player: a note has no film page. */
     @Test
     fun everyWayToAVideoNoteEndsInTheSwipePlayer() {

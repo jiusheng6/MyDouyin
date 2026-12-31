@@ -1,0 +1,107 @@
+{
+  "id": "kanju",
+  "version": "0.1.0",
+  "requires": ["kit.v1"],
+  "name": "MyKanju",
+  "label": "看剧AI",
+  "aliases": ["kj", "kanju", "mykanju", "看剧", "看剧AI"],
+  "group": "vod_drama",
+  "accentColor": "#D97706",
+  "entry": "plugin.ts",
+  "icon": "icon.svg",
+  "iconPng": "icon.png",
+  "searchHint": "搜索电影、剧集、动漫、综艺和短剧…",
+  "network": {
+    "baseUrl": "https://kanju.ai",
+    "proxyPolicy": "system",
+    "forbidsRegions": true,
+    "allowedHosts": ["kanju.ai", "*.kanju.ai", "kanju43.com", "kanju93.com", "kanju1.com", "kanju42.com", "kanju45.com", "kanju50.com", "kanju90.com", "*.wikjdd.cn"]
+  },
+  "capabilities": ["home", "catalog", "short_drama", "calendar", "detail", "search", "suggest", "danmaku"],
+  "channels": [
+    { "id": "home", "title": "推荐", "kind": "shelves" },
+    { "id": "calendar", "title": "追剧表", "kind": "calendar" },
+    { "id": "series", "title": "剧集", "kind": "grid" },
+    { "id": "movie", "title": "电影", "kind": "grid" },
+    { "id": "anime", "title": "动漫", "kind": "grid" },
+    { "id": "variety", "title": "综艺", "kind": "grid" },
+    { "id": "short", "title": "短剧", "kind": "short_feed" }
+  ],
+  "routes": [
+    { "id": "auto", "name": "智能优选", "providerId": "" },
+    { "id": "bytevod-lv3", "name": "1080P-官方S", "providerId": "bytevod-lv3" },
+    { "id": "bytevod-lv2", "name": "1080P-官方Z", "providerId": "bytevod-lv2" },
+    { "id": "bytevod-lv5", "name": "专享4K-Y", "providerId": "bytevod-lv5" },
+    { "id": "bytevod-cloudflare", "name": "海外-官方C", "providerId": "bytevod-cloudflare" },
+    { "id": "direct", "name": "备用直连", "providerId": "direct" }
+  ],
+  "catalogFilters": [
+    {
+      "key": "kind",
+      "label": "分类",
+      "options": [
+        { "value": "", "label": "全部" },
+        { "value": "series", "label": "剧集" },
+        { "value": "movie", "label": "电影" },
+        { "value": "anime", "label": "动漫" },
+        { "value": "variety", "label": "综艺" },
+        { "value": "short_drama", "label": "短剧" }
+      ]
+    },
+    {
+      "key": "area",
+      "label": "地区",
+      "options": [
+        { "value": "", "label": "全部地区" },
+        { "value": "中国大陆", "label": "中国大陆" },
+        { "value": "中国香港", "label": "中国香港" },
+        { "value": "中国台湾", "label": "中国台湾" },
+        { "value": "美国", "label": "美国" },
+        { "value": "韩国", "label": "韩国" },
+        { "value": "日本", "label": "日本" },
+        { "value": "英国", "label": "英国" },
+        { "value": "泰国", "label": "泰国" }
+      ]
+    },
+    {
+      "key": "year",
+      "label": "年份",
+      "options": [
+        { "value": "", "label": "全部年份" },
+        { "value": "2026", "label": "2026" },
+        { "value": "2025", "label": "2025" },
+        { "value": "2024", "label": "2024" },
+        { "value": "2023", "label": "2023" },
+        { "value": "2022", "label": "2022" },
+        { "value": "2021", "label": "2021" },
+        { "value": "2020", "label": "2020" }
+      ]
+    },
+    {
+      "key": "sort",
+      "label": "排序",
+      "options": [
+        { "value": "heat_desc", "label": "最热" },
+        { "value": "trending", "label": "热播" },
+        { "value": "updated_desc", "label": "最新更新" },
+        { "value": "year_desc", "label": "年份" }
+      ]
+    }
+  ],
+  "shortSortOptions": [
+    { "value": "latest", "label": "最新短剧" },
+    { "value": "hot", "label": "热播短剧" }
+  ],
+  "calendarKinds": [
+    { "value": "series", "label": "剧集" },
+    { "value": "anime", "label": "动漫" },
+    { "value": "variety", "label": "综艺" },
+    { "value": "movie", "label": "电影" },
+    { "value": "all", "label": "热门" }
+  ],
+  "open": {
+    "urlHosts": ["kanju.ai", "kanju1.com", "kanju3.com", "kanju4.com", "kanju9.com", "kanju10.com", "kanju11.com", "kanju12.com", "kanju13.com", "kanju14.com", "kanju15.com", "kanju16.com", "kanju17.com", "kanju18.com", "kanju19.com", "kanju20.com", "kanju21.com", "kanju23.com", "kanju24.com", "kanju25.com", "kanju26.com", "kanju27.com", "kanju28.com", "kanju29.com", "kanju30.com", "kanju32.com", "kanju33.com", "kanju35.com", "kanju36.com", "kanju40.com", "kanju41.com", "kanju42.com", "kanju43.com", "kanju44.com", "kanju45.com", "kanju46.com", "kanju47.com", "kanju48.com", "kanju49.com", "kanju50.com", "kanju51.com", "kanju52.com", "kanju53.com", "kanju54.com", "kanju57.com", "kanju58.com", "kanju61.com", "kanju64.com", "kanju65.com", "kanju69.com", "kanju70.com", "kanju72.com", "kanju73.com", "kanju76.com", "kanju78.com", "kanju82.com", "kanju83.com", "kanju84.com", "kanju87.com", "kanju90.com", "kanju91.com", "kanju93.com", "kanju97.com", "kanju99.com", "kanju100.com"],
+    "idPattern": "/(?:player|short-drama)/(av_[A-Za-z0-9_-]{8,})",
+    "searchQueryParams": ["q", "query"]
+  }
+}

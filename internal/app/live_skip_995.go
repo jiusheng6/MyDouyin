@@ -79,6 +79,9 @@ func (a *app) liveSkipHint(c *ui.Context, left time.Duration) {
 			ui.Text(c, tl(fmt.Sprintf("%d 秒后跳过直播间…", secs))).FontSize(13).FontWeight(boldWeight(600)).TextColor(white)
 			if chip(c.Key("live-skip-enter"), "进入直播间", false).Clicked() {
 				a.keepLiveRoom()
+				if a.liveChat != nil {
+					a.joinLiveRoom(a.liveChat, 0)
+				}
 			}
 		})
 	})

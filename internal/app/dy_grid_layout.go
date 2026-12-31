@@ -176,11 +176,13 @@ func (a *app) eachDouyinFeedPage(fn func(p *page)) {
 	}
 	visit(a.feed)
 	visit(a.appFeed)
+	visit(a.nearby)
 	for _, list := range [][]*browserTab{a.browser.tabs, a.browser.closed} {
 		for _, t := range list {
 			if t != nil && t.mode == modeDouyin && t.short != nil {
 				visit(t.short.feed)
 				visit(t.short.appFeed)
+				visit(t.short.nearby)
 			}
 		}
 	}

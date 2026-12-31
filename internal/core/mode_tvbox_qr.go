@@ -50,7 +50,7 @@ func (r *qrRelay) stop() {
 func (t *tvboxMode) relayQR(site tvbox.Site, login string) *qrRelay {
 	ctx, cancel := context.WithCancel(context.Background())
 	r := &qrRelay{cancel: cancel, done: make(chan struct{})}
-	if site.Type != tvbox.SiteSpider {
+	if site.Type != tvbox.SiteSpider || site.IsJSSpider() {
 		close(r.done)
 		return r
 	}

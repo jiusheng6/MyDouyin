@@ -521,6 +521,16 @@ func parseLockupViewModel(m map[string]any) (Video, bool) {
 		v.ChannelID = bid
 	}
 
+	// A 联合创作 has a stack of avatars that opens the list of its channels,
+	// the one it was uploaded to first, in place of that channel's own.
+	for _, li := range findAll(getPath(md, "image", "avatarStackViewModel"), "listItemViewModel") {
+		if bid := asString(getPath(li, "rendererContext", "commandContext", "onTap", "innertubeCommand", "browseEndpoint", "browseId")); strings.HasPrefix(bid, "UC") {
+			v.ChannelID, v.Author = bid, textOf(li["title"])
+			v.AuthorAvatar = bestThumbnail(getPath(li, "leadingAccessory", "avatarViewModel", "image"))
+			break
+		}
+	}
+
 	// Metadata rows: row 0 = channel name, row 1 = views + publish time
 	rows := asSlice(getPath(md, "metadata", "contentMetadataViewModel", "metadataRows"))
 	for i, r := range rows {
@@ -530,8 +540,8 @@ func parseLockupViewModel(m map[string]any) (Video, bool) {
 			if txt == "" {
 				continue
 			}
-			if i == 0 && j == 0 && v.Author == "" {
-				v.Author = txt
+			if i == 0 && j == 0 {
+				v.Author = cmp.Or(v.Author, txt)
 			} else if v.ViewText == "" {
 				v.ViewText = txt
 			} else if v.PublishText == "" {

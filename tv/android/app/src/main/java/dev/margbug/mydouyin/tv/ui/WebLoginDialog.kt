@@ -38,12 +38,14 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
-import dev.margbug.mydouyin.tv.core.WebLoginSite
-import dev.margbug.mydouyin.tv.core.collectCookiesForUrl
+import dev.margbug.mydouyin.tv.core.CoreJson
+import dev.margbug.mydouyin.tv.core.Mode
+import dev.margbug.mydouyin.tv.core.WebSession
 import dev.margbug.mydouyin.tv.core.configureReverseWebView
 import dev.margbug.mydouyin.tv.core.keepCodecsUnprobed
 import dev.margbug.mydouyin.tv.ui.phone.PhoneWebLoginSheet
 import dev.margbug.mydouyin.tv.ui.theme.TvColors
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Shown when the page leaves the site. Google/Facebook/Apple/LINE sign-in opens a popup that answers through
@@ -66,17 +68,32 @@ internal fun openDouyinApp(context: Context, uri: Uri, onUnavailable: () -> Unit
     return true
 }
 
+/** How long a page has to answer its token: an old WebView never does to a script it cannot parse. */
+private const val TOKEN_READ_MS = 3_000L
+
+/** The login the page of [login] holds, last seen at [pageUrl] in [view], or null while signed out. */
+internal suspend fun readWebLogin(login: WebLoginUi, view: WebView?, pageUrl: String): WebSession? {
+    val page = login.page
+    if (page.tokenJs.isEmpty()) return page.cookieLogin(login.mode, pageUrl)
+    // Another site's page may keep a token of its own.
+    val own = view?.takeIf { page.ownsUrl(it.url.orEmpty()) } ?: return null
+    val answer = withTimeoutOrNull(TOKEN_READ_MS) { own.eval(page.tokenJs) } ?: return null
+    val token = runCatching { CoreJson.decodeFromString<String?>(answer) }.getOrNull().orEmpty()
+    return if (token.isEmpty()) null else WebSession(token, token = token)
+}
+
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun WebLoginDialog(vm: AppViewModel) {
     if (!LocalIsTv.current) return PhoneWebLoginSheet(vm)
     val login = vm.webLogin ?: return
-    val site = login.site
+    val site = login.page
     key(site, login.startUrl) {
         var pageError by remember { mutableStateOf("") }
         var imported by remember { mutableStateOf(false) }
         var retainLogin by remember { mutableStateOf<(() -> Boolean)?>(null) }
         var currentUrl by remember { mutableStateOf(login.startUrl) }
+        var webView by remember { mutableStateOf<WebView?>(null) }
         Dialog(onDismissRequest = vm::closeWebLogin, properties = DialogProperties(usePlatformDefaultWidth = false)) {
             Column(
                 Modifier.widthIn(max = 1000.dp).fillMaxWidth(0.95f).fillMaxHeight(0.94f)
@@ -84,9 +101,9 @@ fun WebLoginDialog(vm: AppViewModel) {
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("登录 ${vm.modeInfo(site.mode).label}", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, color = TvColors.text)
-                    if (!LocalIsTv.current && site == WebLoginSite.DOUYIN && login.searchQuery == null && !login.importing) {
-                        PillButton("扫码 / App 登录", { vm.startLogin(site.mode) })
+                    Text(site.title.ifEmpty { "登录 ${vm.modeInfo(login.mode).label}" }, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, color = TvColors.text)
+                    if (!LocalIsTv.current && login.mode == Mode.DOUYIN && login.searchQuery == null && !login.importing) {
+                        PillButton("扫码 / App 登录", { vm.startLogin(login.mode) })
                     }
                 }
                 Text(
@@ -94,7 +111,7 @@ fun WebLoginDialog(vm: AppViewModel) {
                         // Android 5.1's system WebView is too old for some login pages (#144).
                         "这台电视的系统较老，网页可能打不开；打不开时请改用扫码或「桌面伴侣」登录。"
                     } else {
-                        "请在网页中登录并完成验证，然后点「完成登录」。"
+                        site.hint.ifEmpty { "请在网页中登录并完成验证" } + "，然后点「完成登录」。"
                     },
                     style = MaterialTheme.typography.bodyMedium,
                     color = TvColors.textDim,
@@ -102,7 +119,7 @@ fun WebLoginDialog(vm: AppViewModel) {
                 AndroidView<View>(
                     factory = { context ->
                         val view = try {
-                            if (site == WebLoginSite.DOUYIN) {
+                            if (login.mode == Mode.DOUYIN) {
                                 WebView(MutableContextWrapper(context)).also { retainLogin = vm.prepareDouyinLogin(it) }
                             } else WebView(context)
                         } catch (_: RuntimeException) {
@@ -114,7 +131,7 @@ fun WebLoginDialog(vm: AppViewModel) {
                             // viewport height (100vh = 0), which pushed Douyin's centered login panel off the top.
                             layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
                             configureReverseWebView(this)
-                            settings.userAgentString = site.desktopUserAgent(settings.userAgentString)
+                            settings.userAgentString = site.userAgentFor(login.mode, settings.userAgentString)
                             settings.setSupportZoom(true)
                             settings.builtInZoomControls = true
                             settings.displayZoomControls = false
@@ -132,7 +149,7 @@ fun WebLoginDialog(vm: AppViewModel) {
 
                                 private fun handleNavigation(uri: Uri): Boolean {
                                     if (site.allowsNavigation(uri.toString())) return false
-                                    if (site == WebLoginSite.DOUYIN && openDouyinApp(context, uri) { pageError = DOUYIN_APP_UNAVAILABLE }) return true
+                                    if (login.mode == Mode.DOUYIN && openDouyinApp(context, uri) { pageError = DOUYIN_APP_UNAVAILABLE }) return true
                                     pageError = OFF_SITE_LOGIN
                                     return true
                                 }
@@ -161,6 +178,7 @@ fun WebLoginDialog(vm: AppViewModel) {
                                 }
                             }
                             loadUrl(login.startUrl)
+                            webView = this
                         } ?: View(context)
                     },
                     modifier = Modifier.fillMaxWidth().weight(1f),
@@ -185,11 +203,7 @@ fun WebLoginDialog(vm: AppViewModel) {
                     } else {
                         PillButton("关闭", vm::closeWebLogin)
                         PillButton("完成登录", {
-                            val merged = buildSet {
-                                addAll(collectCookiesForUrl(site.cookieUrl))
-                                if (site.ownsUrl(currentUrl)) addAll(collectCookiesForUrl(currentUrl))
-                            }
-                            vm.finishWebLogin(merged.joinToString("; ")) { imported = true }
+                            vm.finishWebLogin(onImported = { imported = true }) { readWebLogin(login, webView, currentUrl) }
                         }, selected = true)
                     }
                 }

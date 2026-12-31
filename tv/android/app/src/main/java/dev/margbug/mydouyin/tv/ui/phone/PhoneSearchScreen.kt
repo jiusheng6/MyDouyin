@@ -1420,6 +1420,12 @@ private fun PhoneSectionErrorCard(
                         onClick = { vm.startLogin(Mode.DOUYIN, preferWeb = true, searchQuery = submission.query) },
                         height = 34.dp,
                     )
+                } else if (section.verify != null) {
+                    PhonePrimaryButton(
+                        label = section.verify.actionLabel,
+                        onClick = { vm.startVerification(section.source, section.verify) { vm.retrySearch(section) } },
+                        height = 34.dp,
+                    )
                 } else if (section.errorCode == "need_login") {
                     PhonePrimaryButton(
                         label = "登录",
@@ -1442,13 +1448,7 @@ private fun PhoneSectionErrorCard(
                 } else {
                     PhoneSecondaryButton(
                         label = "重试加载",
-                        onClick = {
-                            if (section.nextCursor.isEmpty() || section.errorCode == "cursor_expired") {
-                                vm.retrySearch()
-                            } else {
-                                vm.loadMoreSearch(section, retry = true)
-                            }
-                        },
+                        onClick = { vm.retrySearch(section) },
                         height = 34.dp,
                     )
                 }

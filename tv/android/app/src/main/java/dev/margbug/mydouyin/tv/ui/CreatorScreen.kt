@@ -42,6 +42,7 @@ import androidx.tv.material3.Text
 import dev.margbug.mydouyin.tv.core.Aspect
 import dev.margbug.mydouyin.tv.core.MediaCard
 import dev.margbug.mydouyin.tv.core.Mode
+import dev.margbug.mydouyin.tv.core.VerifyChallenge
 import dev.margbug.mydouyin.tv.remote.KeyInput
 import dev.margbug.mydouyin.tv.remote.KeyPhase
 import dev.margbug.mydouyin.tv.remote.RemoteKey
@@ -59,7 +60,7 @@ import kotlinx.serialization.json.jsonPrimitive
 
 /** Creator profile header and paginated works grid (e.g. Douyin author page). */
 /** What stands under an author's works, and the button beside it, if any. */
-internal data class WorksFooter(val text: String, val action: String? = null, val reloads: Boolean = false)
+internal data class WorksFooter(val text: String, val action: String? = null, val reloads: Boolean = false, val verify: VerifyChallenge? = null)
 
 /**
  * How far an author's works have loaded (#1459), so the list never just stops: 抖音 can end it before the
@@ -72,7 +73,10 @@ internal fun worksFooter(source: Mode, state: FeedState, signedIn: Boolean): Wor
     val progress = if (total != null) "已加载 $shown/$total" else "已加载 $shown 个"
     return when {
         state.loadingMore -> WorksFooter("正在加载更多作品…（$progress）")
-        page.hasMore && state.loadMoreError != null -> WorksFooter("加载失败：${state.loadMoreError}（$progress）", "点击重试")
+        page.hasMore && state.loadMoreError != null -> {
+            val verify = state.loadMoreError.verify
+            WorksFooter("加载失败：${state.loadMoreError.message}（$progress）", verify?.actionLabel ?: "点击重试", verify = verify)
+        }
         page.hasMore -> WorksFooter(progress, "加载更多作品")
         // Works newer than the first shown still wait above, so the count says nothing yet.
         total != null && total > shown && page.prevCursor.isEmpty() -> WorksFooter(
@@ -204,13 +208,13 @@ private fun WideCreatorScreen(vm: AppViewModel, ui: CreatorUi, blocked: Boolean,
                             StatusMessage("正在加载创作者作品…")
                         }
                         is Load.Failed -> item(key = "creator-error", span = { GridItemSpan(maxLineSpan) }) {
-                            ErrorPane(vm, load.error, autoFocus = isTv, retry = vm::reloadCreator)
+                            ErrorPane(vm, load.error, autoFocus = isTv, mode = ui.source, retry = vm::reloadCreator)
                         }
                         is Load.Ready -> {
                             val itemsError = load.value.itemsError
                             if (items.isEmpty() && itemsError != null) {
                                 item(key = "creator-error", span = { GridItemSpan(maxLineSpan) }) {
-                                    ErrorPane(vm, itemsError, autoFocus = isTv, retry = vm::reloadCreator)
+                                    ErrorPane(vm, itemsError, autoFocus = isTv, mode = ui.source, retry = vm::reloadCreator)
                                 }
                             } else if (items.isEmpty()) {
                                 item(key = "creator-empty", span = { GridItemSpan(maxLineSpan) }) {
@@ -246,7 +250,7 @@ private fun WideCreatorScreen(vm: AppViewModel, ui: CreatorUi, blocked: Boolean,
                                     ) {
                                         Text(footer.text, style = MaterialTheme.typography.bodyMedium, color = TvColors.textDim)
                                         footer.action?.let {
-                                            PillButton(it, { if (footer.reloads) vm.reloadCreator() else vm.loadMore(ui.source, ui.channel) })
+                                            PillButton(it, { vm.onWorksFooter(ui, footer) })
                                         }
                                     }
                                 }

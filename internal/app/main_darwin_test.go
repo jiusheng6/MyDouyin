@@ -29,6 +29,25 @@ func TestMain(m *testing.M) {
 	}
 	var run func()
 	purego.RegisterLibFunc(&run, h, "CFRunLoopRun")
-	go func() { os.Exit(m.Run()) }()
+	// The tests keep out of the developer's own logins (#1743). One that
+	// relaunches this binary shares its folder, to read what the child left.
+	home := ""
+	if os.Getenv("MYDOUYIN_APP_TEST_PROFILE") == "" {
+		if home, err = os.MkdirTemp("", "mydouyin-app-test-"); err != nil {
+			panic(err)
+		}
+		for _, k := range []string{"HOME", "MYDOUYIN_APP_TEST_PROFILE"} {
+			if err := os.Setenv(k, home); err != nil {
+				panic(err)
+			}
+		}
+	}
+	go func() {
+		code := m.Run()
+		if home != "" {
+			_ = os.RemoveAll(home)
+		}
+		os.Exit(code)
+	}()
 	run()
 }

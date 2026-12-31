@@ -49,7 +49,7 @@ class AppUpdateXiaomi1320Test {
         ApkInstall.onAppForeground(RuntimeEnvironment.getApplication())
     }
 
-    private fun registerMiuiInstaller(pkg: String = "com.miui.packageinstaller") {
+    private fun registerInstaller(pkg: String = "com.miui.packageinstaller") {
         val base = RuntimeEnvironment.getApplication()
         val shadowPm = Shadows.shadowOf(base.packageManager)
         val component = ComponentName(pkg, "$pkg.InstallStart")
@@ -84,7 +84,7 @@ class AppUpdateXiaomi1320Test {
     @Config(sdk = [33, 34])
     fun miuiDeviceStartsActionViewDirectlyWithoutCommittingPackageInstallerSession() {
         val base = RuntimeEnvironment.getApplication()
-        registerMiuiInstaller()
+        registerInstaller()
         val apk = createDummyApk()
 
         val launched = mutableListOf<Intent>()
@@ -135,11 +135,41 @@ class AppUpdateXiaomi1320Test {
         )
     }
 
+    /**
+     * #1739: for a session Android's installer shows no progress and no 完成 page, and the update
+     * kills this app, so a Shield TV went back to its home screen at 安装.
+     */
+    @Test
+    @Config(sdk = [28])
+    fun googleInstallerOpensTheApkItselfSoItShowsProgressAndResult() {
+        val base = RuntimeEnvironment.getApplication()
+        registerInstaller("com.google.android.packageinstaller")
+        val launched = mutableListOf<Intent>()
+        val pm = validArchivePm(base.packageManager, base.packageName)
+        val ctx = object : ContextWrapper(base) {
+            override fun getPackageManager(): PackageManager = pm
+            override fun startActivity(intent: Intent) {
+                launched += intent
+            }
+        }
+
+        assertEquals(ApkInstallResult.StartedFallback, ApkInstall.start(ctx, createDummyApk(subDir = "core/update/1739")))
+        assertEquals(Intent.ACTION_VIEW, launched.single().action)
+        assertTrue(base.packageManager.packageInstaller.mySessions.isEmpty())
+    }
+
+    @Test
+    @Config(sdk = [28])
+    fun otherMakersInstallersKeepTheSession() {
+        registerInstaller("com.android.packageinstaller")
+        assertFalse(ApkInstall.prefersActionViewInstall(RuntimeEnvironment.getApplication(), manufacturer = "Hisense", brand = "Hisense"))
+    }
+
     @Test
     @Config(sdk = [33])
     fun miuiDeviceLaunchesActionViewViaForegroundActivityWhenAvailable() {
         val base = RuntimeEnvironment.getApplication()
-        registerMiuiInstaller()
+        registerInstaller()
         val apk = createDummyApk(subDir = "core/update/1321")
 
         val controller = Robolectric.buildActivity(Activity::class.java).setup()
@@ -168,7 +198,7 @@ class AppUpdateXiaomi1320Test {
     @Config(sdk = [33])
     fun miuiActionViewFailureFallsBackToSessionAndSurfacesErrorWhenBothFail() {
         val base = RuntimeEnvironment.getApplication()
-        registerMiuiInstaller()
+        registerInstaller()
         val apk = createDummyApk(subDir = "core/update/1322")
 
         // When ACTION_VIEW throws ActivityNotFoundException, PackageInstaller.Session takes over.

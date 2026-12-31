@@ -27,6 +27,10 @@ var SponsorCategories = []string{
 	"padding", "music_offtopic", "poi_highlight", "filler", "exclusive_access", "jumpscare",
 }
 
+// SponsorPolicies are what 空降助手 does with a kind of segment: skip it as it
+// comes, offer to, only color it on the progress bar, or leave it out.
+var SponsorPolicies = []string{"auto", "manual", "mark", "off"}
+
 // SponsorSegment is a stretch of a video the community marked: Action is
 // skip or mute over Start..End, poi for a moment at Start, full for the
 // whole video.

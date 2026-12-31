@@ -36,9 +36,9 @@ MyDouyin organizes its ten built-in modes into six content groups (installed plu
 
 - **Stealth mode**: Available via the eye icon in Douyin/TikTok, Hongguo, bilibili, and PiP player bars, or bound to a system-wide hotkey under **Settings > Shortcuts > Window**. Moving the pointer outside the window makes it fully transparent, click-through to underlying apps, shadow-free, and **automatically pauses playback**; moving the pointer back restores visibility (session-only, off on next launch).
 - **Boss key**: Optional system-wide hotkey under **Settings > Shortcuts > Window** to hide the app immediately.
-- **Always on top and opacity**: Toggle pin via the top-right pin icon or `Cmd+Shift+T` / `Ctrl+Shift+T` (works in both main and secondary windows). Adjust pinned or PiP opacity with `Cmd+Shift+[` / `Cmd+Shift+]` (`Ctrl+Shift+[` / `]`).
+- **Always on top and opacity**: Toggle pin via the top-right pin icon or `Cmd+Shift+T` / `Ctrl+Shift+T` (works in both main and secondary windows). Adjust the focused window's opacity with `Cmd+Shift+[` / `Cmd+Shift+]` (`Ctrl+Shift+[` / `]`). PiP keeps its own transparency (0–70%), also under Settings → Appearance and by right-clicking its pin.
 - **PiP orientation lock**: Lock floating PiP windows to **Auto / Portrait 9:16 / Landscape 16:9** so switching videos never flips window geometry; scroll wheel and navigation keys work inside PiP.
-- Configure **Minimize to tray** and **Continue playback in tray** under **Settings > Appearance & Window**. The Windows system engine stops GPU video decoding after the window has been hidden or minimized for 2 seconds. Audio and auto-advance continue, and the video catches up when you restore the window.
+- Configure **Minimize to tray** and **Continue playback in tray** under **Settings > Appearance & Window**. Closing the main window while PiP is open sends it to the tray, off the taskbar, and PiP keeps playing; the tray icon or PiP's return button brings it back, and **Quit** in the tray menu closes everything. The Windows system engine stops GPU video decoding after the window has been hidden or minimized for 2 seconds. Audio and auto-advance continue, and the video catches up when you restore the window.
 
 ### Loudness normalization, global speed, AI subtitles, and downloads
 
@@ -91,7 +91,7 @@ All bindings except fixed window/system keys can be customized under **Settings 
 | Cycle visible modes in order | `M` | `M` |
 | Open, pin, or close split screen | `T` | `T` |
 | Toggle Always on Top (main and secondary windows) | `Cmd+Shift+T` (fixed) | `Ctrl+Shift+T` (fixed) |
-| Adjust pinned / PiP window opacity | `Cmd+Shift+[` / `Cmd+Shift+]` (fixed) | `Ctrl+Shift+[` / `]` (fixed) |
+| Adjust main window opacity (in PiP, only PiP's) | `Cmd+Shift+[` / `Cmd+Shift+]` (fixed) | `Ctrl+Shift+[` / `]` (fixed) |
 | Zoom UI in / out / reset | `Cmd+=` / `Cmd+-` / `Cmd+0` (fixed) | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` (fixed) |
 | Boss key / Stealth mode (global hotkeys) | Unbound by default | Unbound by default |
 | Play or pause | `Space` | `Space` |
@@ -183,8 +183,8 @@ All personal data stays in standard local OS application config directories (`~/
 | --- | --- |
 | `Douyin/`, `TikTok/`, `mydouyin/` | Core settings, mode state, and installed plugins |
 | `hub.json` | Unified cross-mode watch, reading, and listening history |
-| `bilibili-session.json`, `youtube-session.json`, `renren-session.json` (`0600`) | Isolated bilibili, YouTube, and Renren Video sessions |
-| `TikTok/cookies.dpapi` (Windows) / `cookies.json` (macOS & Linux `0600`) | Isolated TikTok session (Windows DPAPI encrypted per user) |
+| `cookies.json`, `*-session.json`, `*-cookies.json`, `*-secrets.json` | Logins of each platform and plugin, encrypted on disk: DPAPI on Windows, a login keychain key on macOS, the Keystore on Android 6+, the Keychain on iOS, and on Linux or Docker once `MYDOUYIN_SECRET_KEY_FILE` is set. This stops copied folders and file scanners, not malware running as you. Portable mode keeps them unencrypted so they move between computers |
+| `TikTok/cookies.dpapi` (Windows) / `cookies.json` (macOS & Linux `0600`) | Isolated TikTok session, encrypted the same way |
 | `live-follows.json`, `huya-cookies.json`, `douyu-cookies.json` | MyLive subscriptions and Huya/Douyu sessions |
 | `Douyin/ximalaya/` | Ximalaya subscriptions, history, and session |
 | `Douyin/tvbox/` | `tvbox-state.json`, `tvbox-favorites.json`, `tvbox-history.json`, and optional `engine/` |

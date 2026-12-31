@@ -6,10 +6,10 @@ const (
 	AppID                 = "1128"
 	AppName               = "aweme"
 	PackageName           = "com.ss.android.ugc.aweme"
-	VersionName           = "41.6.0"
-	VersionCode           = "410600"
-	ManifestVersionCode   = "410601"
-	UpdateVersionCode     = "41060100"
+	VersionName           = "41.7.0"
+	VersionCode           = "410700"
+	ManifestVersionCode   = "410701"
+	UpdateVersionCode     = "41070100"
 )
 
 type Response struct {

@@ -75,6 +75,16 @@ internal fun biliCollectionEpisodes(s: PlaySession, route: RouteOption): List<Ep
 internal fun biliCollectionPosition(s: PlaySession, route: RouteOption): Int =
     biliCollectionEpisodes(s, route).indexOfFirst { if (route.active) it.index == s.currentEpisodeIndex else it.id == s.id }
 
+/** The video [delta] away in the 合集 beside the 分P playing, with its route; null when the 合集 itself plays or ends there. */
+internal fun collectionStep(s: PlaySession, delta: Int): Pair<String, Episode>? {
+    val route = biliCollectionRoute(s)?.takeIf { !it.active } ?: return null
+    val at = biliCollectionPosition(s, route)
+    return if (at < 0) null else route.episodes.getOrNull(at + delta)?.let { route.id to it }
+}
+
+/** Whether 上一集 and 下一集 have a list to step through: the one playing, or the 合集 beside it. */
+internal fun stepsEpisodes(s: PlaySession): Boolean = s.episodes.size > 1 || biliCollectionRoute(s) != null
+
 /** The B站 分P route stays independently selectable while the 合集 route is active. */
 internal data class BiliPartsPicker(val routeId: String?, val episodes: List<Episode>, val currentIndex: Int)
 

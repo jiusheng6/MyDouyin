@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"douyin/internal/securestore"
 )
 
 const (
@@ -615,6 +617,9 @@ func (s *Store) write(name string, v any) error {
 	if err != nil {
 		return err
 	}
+	if path := filepath.Join(s.dir, name); securestore.IsLogin(path) {
+		return securestore.WriteFileNoSync(path, data)
+	}
 	if err := os.MkdirAll(s.dir, 0o755); err != nil {
 		return err
 	}
@@ -636,7 +641,7 @@ func (s *Store) write(name string, v any) error {
 }
 
 func readJSON(path string, v any) {
-	if data, err := os.ReadFile(path); err == nil {
+	if data, err := securestore.ReadFile(path); err == nil {
 		_ = json.Unmarshal(data, v)
 	}
 }

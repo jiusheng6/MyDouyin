@@ -68,6 +68,27 @@ Use a 16, 24 or 32 byte key and a 16 byte IV. Prefix each value independently wi
 
 ---
 
+## Home banner and ranked rail
+
+A section returned by `homeFeed` can name how it shows with `type`. Third-party plugins have the same choices as official ones:
+
+- `"hero"`: the large banner at the top of the home page on phones and tablets, up to 8 cards. It applies to the plugin's first channel that is not a swipe feed. Other channels show a plain rail.
+- `"top10"`: a rail with ranks, the first 10 cards.
+
+A client that does not know these values shows a plain section.
+
+## Your own plugin market
+
+Host an `index.json` at any `http(s)` address. Users add the link under Plugin Market → 插件订阅 on Android, and can then install, update and remove its plugins in one tap:
+
+```json
+{ "plugins": [
+  { "id": "my-plugin", "label": "My plugin", "version": "1.0.0", "description": "...", "downloadUrl": "https://example.com/my-plugin.mdp", "sha256": "optional" }
+] }
+```
+
+The `official` field is ignored in a subscription. An entry with the id of an official plugin is marked as replacing it and is left out of the one-tap actions.
+
 ## Preload the next page on desktop
 
 Set `"homePreload": true` at the top level of the plugin's `manifest.json`. When the user scrolls down to within one viewport of the end of the home feed, the desktop app calls `homeFeed(cursor)` early. Preloading is off by default. The usual automatic loading near the footer still works. Catalog, search and short drama lists are unchanged.

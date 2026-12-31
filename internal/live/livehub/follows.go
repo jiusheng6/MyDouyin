@@ -4,7 +4,6 @@ import (
 	"context"
 	"sort"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
@@ -64,14 +63,12 @@ func (h *Hub) AccountFollows(ctx context.Context) []live.AccountFollows {
 	return out
 }
 
-// huyaFollows: Huya's follow list (huyauserui.getUserSubscribeToInfoList)
-// is only served over its binary Tars protocol, which this client does not
-// speak, so a signed-in Huya account is reported as unsupported.
-func (h *Hub) huyaFollows(context.Context) live.AccountFollows {
-	if h.huyaCookies == nil || strings.TrimSpace(h.huyaCookies()) == "" {
+func (h *Hub) huyaFollows(ctx context.Context) live.AccountFollows {
+	if !h.huya.CanChat() {
 		return live.AccountFollows{Sync: live.FollowSignedOut}
 	}
-	return live.AccountFollows{Sync: live.FollowUnsupported}
+	rooms, err := h.huya.FollowedLive(ctx)
+	return live.AccountFollows{Sync: live.FollowSynced, Rooms: rooms, Err: err}
 }
 
 func (h *Hub) douyuFollows(ctx context.Context) live.AccountFollows {

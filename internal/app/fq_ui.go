@@ -819,6 +819,9 @@ func (a *app) fqMallCategoryView(c *ui.Context, f *fqApp, inset float32) {
 			}
 			if len(cat.categories) > 0 {
 				ui.ScrollHorizontal(c.Key("fq-cat-main:" + cat.activeTab)).FillWidth().Height(32).Gap(6).AlignItems(ui.Center).Children(func() {
+					if fqFilterChip(c, "fq-cm:"+fq.AllCategoriesID, "全部", cat.catID == fq.AllCategoriesID, false).Clicked() {
+						a.fqSelectMallCategory(fq.AllCategoriesID)
+					}
 					for _, opt := range cat.categories {
 						if fqFilterChip(c, "fq-cm:"+opt.Value, opt.Name, cat.catID == opt.Value, true).Clicked() {
 							a.fqSelectMallCategory(opt.Value)
@@ -1894,6 +1897,9 @@ func (a *app) fqSettingsSection(
 		})
 		row("点击翻页", "翻页或双页模式下点击正文与左右滑动翻页（开启时停用正文划词）", func() {
 			choose("fqTapTurn", "点击翻页选择", a.fqTapTurnValue(), fqTapTurnModes, a.fqSetTapTurn)
+		})
+		row("正文转为繁体", "番茄小说、微信读书等的章节标题与正文以繁体字显示", func() {
+			ui.Switch(c.Key("fqTraditional"), &a.fqTraditional).Label(tl("正文转为繁体开关"))
 		})
 		cacheNote := "目录与已解锁章节的本地 LRU 缓存上限，设为关闭则不写入磁盘"
 		if a.fq != nil && a.fq.svc != nil {

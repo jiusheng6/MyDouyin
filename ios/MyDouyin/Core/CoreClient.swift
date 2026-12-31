@@ -20,6 +20,14 @@ enum CoreClientError: Error, Sendable, Equatable, LocalizedError {
     }
 }
 
+extension Error {
+    /// The verification this failure asks for, which this device can show itself (#761, #1748).
+    var verifyChallenge: CoreVerifyChallenge? {
+        guard case .server(_, let detail)? = self as? CoreClientError else { return nil }
+        return detail.verify
+    }
+}
+
 /// The files the desktop and the phones carry MyLive's follows and 红果's 追剧 in (#1110): the core
 /// writes and reads the desktop's own format, so a file from one opens on the other.
 enum BackupFile: CaseIterable, Sendable {
@@ -227,8 +235,9 @@ final class CoreClient: Sendable {
     // MARK: - Search
 
     /// `mode` nil searches every mode.
+    /// A new search takes the first sections as soon as they are there, the others by `restCursor` (#1690).
     func search(query: String, mode: ModeID?, cursor: String = "") async throws -> CoreSearchResponse {
-        try await get(["search"], query: ["q": query, "mode": mode?.rawValue ?? "all", "cursor": cursor])
+        try await get(["search"], query: ["q": query, "mode": mode?.rawValue ?? "all", "cursor": cursor, "staged": "1"])
     }
 
     func suggest(query: String, mode: ModeID) async throws -> CoreSuggestResponse {
@@ -674,8 +683,9 @@ final class CoreClient: Sendable {
         try await get(["auth", "status"])
     }
 
-    func qrStart(mode: ModeID) async throws -> CoreQRStart {
-        try await send("POST", ["auth", mode.rawValue, "qr", "start"], body: [String: String]())
+    /// `site` is one of the mode's `qrLogins`, nil for a mode with a single QR login.
+    func qrStart(mode: ModeID, site: String? = nil) async throws -> CoreQRStart {
+        try await send("POST", ["auth", mode.rawValue, "qr", "start"], body: site.map { ["site": $0] } ?? [:])
     }
 
     func qrPoll(mode: ModeID, sessionId: String) async throws -> CoreQRPoll {
@@ -689,6 +699,11 @@ final class CoreClient: Sendable {
 
     func logout(mode: ModeID) async throws {
         try await send("POST", ["auth", mode.rawValue, "logout"], body: [String: String]())
+    }
+
+    /// Keeps how much of each episode of a title is skipped (#1745).
+    func setSkip(mode: ModeID, rule: CoreSkipRule) async throws -> CoreSkipRule {
+        try await send("POST", ["modes", mode.rawValue, "skip"], body: rule)
     }
 
     /// Tells the core the user passed a local verification challenge (`POST /api/v1/auth/{mode}/verified`).

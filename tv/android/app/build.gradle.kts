@@ -150,6 +150,8 @@ dependencies {
     implementation("androidx.media3:media3-ui:$media3")
     implementation("androidx.media3:media3-datasource-okhttp:$media3")
     implementation("androidx.media3:media3-session:$media3")
+    // Puts a 图文 post's music, often MP3, under a 实况 clip as the AAC a Motion Photo takes (#1837).
+    implementation("androidx.media3:media3-transformer:$media3")
 
     implementation("androidx.camera:camera-core:$camerax")
     implementation("androidx.camera:camera-camera2:$camerax")

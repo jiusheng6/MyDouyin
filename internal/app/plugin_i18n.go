@@ -207,6 +207,14 @@ func init() {
 	enText["正在搜索片库…"] = "Searching catalog…"
 	enText["没有找到匹配的影视，可点击右上角「改用 AI 智能找片」试试剧情检索"] = "No exact matches found. Click 'Try AI Finder' to search by plot"
 	enText["没有找到匹配的影视"] = "No matching titles found"
+	enText["正在加载视频…"] = "Loading videos…"
+	enText["该分区暂无视频"] = "No videos in this category"
+	enText["投稿视频"] = "Videos"
+	enText["还没有投稿视频"] = "No videos yet"
+	enText["%s 投稿"] = "%s videos"
+	enText["共找到 %d 个相关视频"] = "Found %d matching videos"
+	enText["正在搜索视频…"] = "Searching videos…"
+	enText["没有找到相关视频"] = "No matching videos found"
 	enText["加载更多"] = "Load More"
 
 	enText["描述剧情片段、人物设定、经典台词或此刻的观影心情，AI 将实时为你检索并推荐可直接播放的影视与短剧。"] = "Describe a plot scene, character setup, quote, or mood, and AI will stream recommendations you can play immediately."
@@ -326,6 +334,19 @@ func init() {
 	enText["共找到 %d 本相关书籍"] = "Found %d matching books"
 	enText["正在搜索书籍…"] = "Searching books…"
 	enText["没有找到相关书籍"] = "No matching books found"
+
+	// A reader plugin's highlights in the 书签 drawer (plugin_notes.go).
+	enText["本章的划线与想法"] = "Highlights and thoughts in this chapter"
+	enText["划线这一段"] = "Highlight paragraph"
+	enText["写想法（仅自己可见）"] = "Add thought (only me)"
+	enText["先在上面的备注里写下想法"] = "Write your thought in the note box above first"
+	enText["已划线"] = "Highlighted"
+	enText["想法已保存"] = "Thought saved"
+	enText["正在同步…"] = "Syncing…"
+	enText["这一章还没有划线或想法"] = "No highlights or thoughts in this chapter yet"
+	enText["已删除"] = "Deleted"
+	enText["删除划线"] = "Delete highlight"
+	enText["删除想法"] = "Delete thought"
 
 	// 扫码登录 for qr_login plugins (plugin_qr.go) and their poll messages.
 	enText["正在生成…"] = "Generating…"

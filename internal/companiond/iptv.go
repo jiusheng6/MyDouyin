@@ -24,6 +24,7 @@ import (
 	"douyin/internal/dy"
 	"douyin/internal/live"
 	"douyin/internal/live/livehub"
+	"douyin/internal/securestore"
 )
 
 var roomPattern = regexp.MustCompile("^[a-zA-Z0-9_-]{1,64}$")
@@ -367,7 +368,7 @@ func hotGroup(group string) bool {
 
 func (v *iptv) cookies(platform string) func() string {
 	return func() string {
-		data, err := os.ReadFile(filepath.Join(v.dir, platform+"-cookies.json"))
+		data, err := securestore.ReadFile(filepath.Join(v.dir, platform+"-cookies.json"))
 		var cookies []dy.Cookie
 		if err != nil || json.Unmarshal(data, &cookies) != nil {
 			return ""

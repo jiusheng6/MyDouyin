@@ -151,7 +151,7 @@ func (a *app) rotationVideo() (rotationTarget, videoPlayer) {
 	case a.pluginPlaying():
 		if p := a.activePlugin(); p != nil && p.player != nil {
 			pl := p.player
-			if pl.isAudioStage() {
+			if pl.isAudioStage() || a.pipOn {
 				return rotationTarget{}, nil
 			}
 			return rotationTarget{pl, pl.epIdx}, pl.pl.vp
@@ -205,12 +205,21 @@ func (a *app) canShowRotateButton() bool {
 }
 
 func (a *app) rotateVideoButton(c *ui.Context) {
-	a.videoRotation.button(c, a.canShowRotateButton())
+	a.videoRotation.button(c, rotateBarButton{key: "rotate-video"}, a.canShowRotateButton())
+}
+
+// rotateBarButton describes one bar's rotate button: key must be unique among
+// the bars drawn in one frame, hint adds a shortcut to its tooltip, and
+// onChange, when set, runs after a direction change (MyLive focuses its cell).
+type rotateBarButton struct {
+	key      string
+	hint     string
+	onChange func()
 }
 
 // button is the bar's 旋转画面 for the video r turns, the main window's or
 // that of a window of its own (#1566); shown says whether there is one to turn.
-func (r *videoRotation) button(c *ui.Context, shown bool) {
+func (r *videoRotation) button(c *ui.Context, cfg rotateBarButton, shown bool) {
 	if !shown {
 		r.pressSince = time.Time{}
 		r.pressFired = false
@@ -226,18 +235,24 @@ func (r *videoRotation) button(c *ui.Context, shown bool) {
 	if mirrored {
 		tip += " · 已镜像"
 	}
-	b := iconButton(c.Key("rotate-video"), onOff(r.keep, iconRotationLock, iconRotateVideo), rotationButtonSize-16, color, "旋转画面").
-		Tooltip(tl(tip + " · 右键：镜像与旋转"))
+	b := iconButton(c.Key(cfg.key), onOff(r.keep, iconRotationLock, iconRotateVideo), rotationButtonSize-16, color, "旋转画面").
+		Tooltip(tl(tip + " · 右键：镜像与旋转" + cfg.hint))
 	if disabled {
 		b.Disabled(true)
 		r.pressSince = time.Time{}
 		r.pressFired = false
 		return
 	}
+	apply := func(do func(o *orientation)) {
+		r.change(do)
+		if cfg.onChange != nil {
+			cfg.onChange()
+		}
+	}
 	b.ContextMenu(func(m *ui.Menu) { // 镜像与旋转, the bar left as it was (#923)
 		for _, o := range orientChoices {
 			if m.Item(tl(o.label)).Chosen() {
-				r.change(o.do)
+				apply(o.do)
 			}
 		}
 		m.Separator()
@@ -269,7 +284,7 @@ func (r *videoRotation) button(c *ui.Context, shown bool) {
 		return
 	}
 	if clicked && !r.pressFired {
-		r.change(func(o *orientation) { o.turn(1) })
+		apply(func(o *orientation) { o.turn(1) })
 	}
 	r.pressSince = time.Time{}
 	r.pressFired = false

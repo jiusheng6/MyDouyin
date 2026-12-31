@@ -647,9 +647,15 @@ func (s *AccountService) SetCloudFavorite(ctx context.Context, seriesID string, 
 	if !add {
 		op = 1
 	}
+	bookType := BookTypeSeries
+	if s.client != nil {
+		if bt := BookTypeForContent(s.client.contentType(seriesID)); bt > 0 {
+			bookType = bt
+		}
+	}
 	entry := map[string]any{
 		"book_id":                  seriesID,
-		"book_type":                2,
+		"book_type":                bookType,
 		"modify_time":              s.now().UnixMilli(),
 		"video_shelf_operate_type": op,
 	}

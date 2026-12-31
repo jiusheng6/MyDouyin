@@ -150,3 +150,68 @@ func TestLiveSidebarGroups(t *testing.T) {
 		t.Fatalf("searching a folded group: %q", env.tt.Texts())
 	}
 }
+
+// A group moves by its menu or by dragging its heading onto another's, stays
+// there over a restart and a rename, and 未分组 stays last (#1680).
+func TestLiveSidebarGroupOrder(t *testing.T) {
+	t.Parallel()
+	env := newMyLiveTestEnv(t)
+	env.a.switchMode(modeLive)
+	env.settle()
+	l := env.a.ml
+	ch, _, err := l.follows.Add(livepkg.Channel{Platform: livepkg.PlatformHuya, RoomID: "7", Name: "散户"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := l.follows.Update(ch.ID, func(ch *livepkg.Channel) { ch.Group = "" }); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.follows.AddGroup("FPS"); err != nil {
+		t.Fatal(err)
+	}
+	env.settle()
+	listed := func(want ...string) {
+		t.Helper()
+		again, err := livepkg.NewFollowStore(env.a.liveFollowsPath())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := again.Groups()[1:]; !slices.Equal(got, want) {
+			t.Fatalf("groups %q, want %q", got, want)
+		}
+		y := float32(0)
+		for _, g := range want { // no 未分组: a channel without a group is in 综合
+			at, ok := env.tt.Find(g)
+			if !ok || at.Y <= y {
+				t.Fatalf("%s at %v under %v", g, at, y)
+			}
+			y = at.Y
+		}
+	}
+	listed("LOL", "王者", "户外", "娱乐", "综合", "FPS")
+
+	if err := env.tt.RightClick("FPS"); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.tt.ChooseMenuItem("上移"); err != nil {
+		t.Fatal(err)
+	}
+	env.settle()
+	listed("LOL", "王者", "户外", "娱乐", "FPS", "综合")
+
+	from, _ := env.tt.Find("FPS")
+	to, _ := env.tt.Find("LOL")
+	env.tt.Press(from.X+5, from.Y+5)
+	env.tt.Move(to.X+20, to.Y+20)
+	env.tt.Move(to.X+5, to.Y+5)
+	env.tt.Release(to.X+5, to.Y+5)
+	env.settle()
+	listed("FPS", "LOL", "王者", "户外", "娱乐", "综合")
+
+	env.a.liveRenameGroup("FPS", "射击")
+	env.a.liveDeleteGroup("王者")
+	env.a.liveAddCustomGroup("新的")
+	env.settle()
+	listed("射击", "LOL", "户外", "娱乐", "综合", "新的")
+	shotTo(t, env.tt, "group-order")
+}

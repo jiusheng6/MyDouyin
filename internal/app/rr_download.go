@@ -360,7 +360,11 @@ type hlsSegment struct {
 // .ts; fragmented MP4 ones, after their init section, to dst. It says the
 // file it wrote.
 func saveHLS(ctx context.Context, client *http.Client, headers map[string]string, u, dst string, show func(string)) (string, error) {
-	segs, err := hlsMediaSegments(ctx, client, headers, u)
+	text, base, err := hlsPlaylist(ctx, client, headers, u)
+	if err != nil {
+		return "", err
+	}
+	segs, err := hlsParseMedia(text, base)
 	if err != nil {
 		return "", err
 	}
@@ -434,28 +438,27 @@ func saveHLS(ctx context.Context, client *http.Client, headers map[string]string
 	return dst, nil
 }
 
-// hlsMediaSegments reads the playlist at u, following a master playlist to
-// its highest-bandwidth variant, into its segments.
-func hlsMediaSegments(ctx context.Context, client *http.Client, headers map[string]string, u string) ([]hlsSegment, error) {
+// hlsPlaylist follows a master playlist to its highest-bandwidth variant.
+func hlsPlaylist(ctx context.Context, client *http.Client, headers map[string]string, u string) ([]byte, *url.URL, error) {
 	for range hlsMaxDepth {
 		body, err := hlsFetch(ctx, client, headers, u, hlsMaxPlaylist)
 		if err != nil {
-			return nil, fmt.Errorf("播放列表：%w", err)
+			return nil, nil, fmt.Errorf("播放列表：%w", err)
 		}
 		if !bytes.HasPrefix(bytes.TrimLeft(body, "\uFEFF \r\n\t"), []byte("#EXTM3U")) {
-			return nil, errors.New("播放地址返回的不是 HLS 播放列表")
+			return nil, nil, errors.New("播放地址返回的不是 HLS 播放列表")
 		}
 		base, err := url.Parse(u)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if variant := hlsBestVariant(body, base); variant != "" {
 			u = variant
 			continue
 		}
-		return hlsParseMedia(body, base)
+		return body, base, nil
 	}
-	return nil, errors.New("播放列表嵌套过深")
+	return nil, nil, errors.New("播放列表嵌套过深")
 }
 
 // hlsBestVariant is the URL of a master playlist's highest-bandwidth
@@ -485,13 +488,21 @@ func hlsBestVariant(body []byte, base *url.URL) string {
 // saved as one file: a live playlist, byte ranges, or encryption other
 // than AES-128.
 func hlsParseMedia(body []byte, base *url.URL) ([]hlsSegment, error) {
+	segs, ended, err := hlsParseSegments(body, base)
+	if err == nil && !ended {
+		return nil, errors.New("直播流不能下载")
+	}
+	return segs, err
+}
+
+func hlsParseSegments(body []byte, base *url.URL) ([]hlsSegment, bool, error) {
+	var ended bool
 	var (
 		segs   []hlsSegment
 		seq    int64
 		key    string
 		iv     []byte
 		init   string
-		ended  bool
 		sc     = bufio.NewScanner(bytes.NewReader(body))
 		inSegs bool
 	)
@@ -509,27 +520,27 @@ func hlsParseMedia(body []byte, base *url.URL) ([]hlsSegment, error) {
 				key, iv = "", nil
 			case "AES-128":
 				if attrs["URI"] == "" {
-					return nil, errors.New("加密分片缺少密钥地址")
+					return nil, false, errors.New("加密分片缺少密钥地址")
 				}
 				key, iv = hlsResolve(base, attrs["URI"]), nil
 				if s := attrs["IV"]; s != "" {
 					b, err := hex.DecodeString(strings.TrimPrefix(strings.TrimPrefix(s, "0x"), "0X"))
 					if err != nil || len(b) != aes.BlockSize {
-						return nil, fmt.Errorf("加密分片的 IV 无效：%s", s)
+						return nil, false, fmt.Errorf("加密分片的 IV 无效：%s", s)
 					}
 					iv = b
 				}
 			default:
-				return nil, fmt.Errorf("不支持 %s 加密的视频", method)
+				return nil, false, fmt.Errorf("不支持 %s 加密的视频", method)
 			}
 		case strings.HasPrefix(line, "#EXT-X-MAP:"):
 			attrs := hlsAttrs(line)
 			if attrs["BYTERANGE"] != "" {
-				return nil, errors.New("不支持按字节范围分段的视频")
+				return nil, false, errors.New("不支持按字节范围分段的视频")
 			}
 			init = hlsResolve(base, attrs["URI"])
 		case strings.HasPrefix(line, "#EXT-X-BYTERANGE:"):
-			return nil, errors.New("不支持按字节范围分段的视频")
+			return nil, false, errors.New("不支持按字节范围分段的视频")
 		case line == "#EXT-X-ENDLIST":
 			ended = true
 		case strings.HasPrefix(line, "#"):
@@ -539,13 +550,7 @@ func hlsParseMedia(body []byte, base *url.URL) ([]hlsSegment, error) {
 			seq++
 		}
 	}
-	if err := sc.Err(); err != nil {
-		return nil, err
-	}
-	if !ended {
-		return nil, errors.New("直播流不能下载")
-	}
-	return segs, nil
+	return segs, ended, sc.Err()
 }
 
 // hlsAttrs is the attribute list of a playlist tag.

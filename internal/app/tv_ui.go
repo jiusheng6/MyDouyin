@@ -442,7 +442,7 @@ func (a *app) tvSitePill(c *ui.Context, t *tvApp) {
 	name := "选择站点"
 	var badge string
 	if s, ok := t.activeSite(); ok {
-		name, badge = s.Name, s.Type.Label()
+		name, badge = s.Name, s.TypeLabel()
 	}
 	b := ui.ButtonBase(c.Key("tv-site-pill")).Row().Height(30).Padding(0, 8, 0, 11).Gap(6).Radius(15).
 		AlignItems(ui.Center).FocusRing(false).Shrink(1).MinWidth(0).Label(tl("切换站点：" + name))
@@ -576,7 +576,7 @@ func (a *app) tvSiteMenu(c *ui.Context, t *tvApp) {
 					ui.Text(c, tl("不可搜")).FontSize(10.5).TextColor(pal.faint).SingleLine()
 				}
 				tvLatencyBadge(c, t, s.Key)
-				tvProtoBadge(c, s.Type.Label())
+				tvProtoBadge(c, s.TypeLabel())
 				ui.Box(c).Size(14, 14).Center().Children(func() {
 					if active {
 						ui.Icon(c, iconCheck).Size(14, 14).TextColor(pal.accent)
@@ -634,7 +634,7 @@ func (a *app) tvFormats(c *ui.Context, t *tvApp, key string) {
 			return
 		}
 		ui.Row(c).Wrap().Gap(6).Children(func() {
-			for _, s := range []string{"TVBox 订阅链接（JSON）", "alist-tvbox 的 /t4/{token} 地址", "CMS 接口（JSON / XML）", "M3U / TXT 直播源", "名称|接口地址，一行一个"} {
+			for _, s := range []string{"TVBox 订阅链接（JSON）", "alist-tvbox 的 /t4/{token} 地址", "CMS 接口（JSON / XML）", "M3U / TXT 直播源", "纯 JS 站点（type 3，不带 JAR）", "名称|接口地址，一行一个"} {
 				tvTag(c, s, pal.text)
 			}
 		})
@@ -984,6 +984,7 @@ func (a *app) tvVodCardBody(c *ui.Context, t *tvApp, v tvbox.Vod, siteBadge bool
 	a.tvPosterButton(c, t, tvPoster{
 		preview: v, title: v.Title, cover: v.CoverURL, badge: onOff(siteBadge, v.SiteName, ""),
 		remarks: v.Remarks, score: v.Score, meta: tvJoin(v.Year, v.Area, v.TypeName, onOff(siteBadge, "", v.SiteName)),
+		watched:   a.watchedOn(hub.TVBox, tvHubEncodeID(v.SiteKey, v.ID), 0),
 		openInTab: func(bg bool) { a.browserOpenTVVodTab(v, bg) },
 	}, func() { a.tvOpenVod(v) })
 }
@@ -1107,11 +1108,17 @@ func (a *app) tvMergedCard(c *ui.Context, t *tvApp, m tvbox.MergedVod) ui.Elemen
 	if len(m.Hits) == 1 {
 		badge = m.Hits[0].SiteName
 	}
+	watched := float32(0) // on the source tvOpenMergedVod goes back to
+	for _, v := range m.Hits {
+		if watched = a.watchedOn(hub.TVBox, tvHubEncodeID(v.SiteKey, v.ID), 0); watched > 0 {
+			break
+		}
+	}
 	wrap := ui.Column(c).AlignItems(ui.Stretch)
 	wrap.Children(func() {
 		a.tvPosterButton(c, t, tvPoster{
 			preview: preview, title: m.Title, cover: m.CoverURL, badge: badge, multi: len(m.Hits) > 1,
-			remarks: m.Remarks, score: m.Score, meta: tvJoin(m.Year, m.Area),
+			remarks: m.Remarks, score: m.Score, meta: tvJoin(m.Year, m.Area), watched: watched,
 			openInTab: func(bg bool) { a.browserOpenTVMergedVodTab(m, bg) },
 		}, func() { a.tvOpenMergedVod(m) })
 	})
@@ -1126,6 +1133,7 @@ type tvPoster struct {
 	multi          bool   // badge counts sources: violet
 	remarks, score string
 	meta           string
+	watched        float32
 	openInTab      func(background bool)
 }
 
@@ -1172,6 +1180,7 @@ func (a *app) tvPosterButton(c *ui.Context, t *tvApp, p tvPoster, onClick func()
 				})
 			}
 			a.tvCoverPreview(c, t, cover, p.preview)
+			a.watchBar(c, p.watched, pal.accent)
 		})
 		ui.Box(c).MinHeight(38).Children(func() {
 			ui.Text(c, tl(p.title)).FontSize(13.5).FontWeight(boldWeight(600)).LineHeight(1.38).TextColor(onOff(hovered, pal.accent, pal.text)).MaxLines(2)
@@ -2140,13 +2149,10 @@ func (a *app) tvHistoryCard(c *ui.Context, t *tvApp, h tvbox.HistoryEntry) ui.El
 				ui.Column(c).Absolute().Left(0).Right(0).Bottom(0).Padding(24, 8, 8, 8).Gap(6).
 					Gradient(ui.RGBA(0, 0, 0, 0), ui.RGBA(0, 0, 0, 0.8), 180).Children(func() {
 					ui.Text(c, tl(tvFirst(h.EpisodeName, fmt.Sprintf("第%d集", h.EpisodeIdx+1)))).FontSize(11).FontWeight(boldWeight(600)).TextColor(white).SingleLine()
-					if h.Duration > 0 {
-						f := min(1, float32(h.Position)/float32(h.Duration))
-						ui.Box(c).Height(3).Radius(2).Background(ui.RGBA(255, 255, 255, 0.3)).Children(func() {
-							ui.Box(c).Absolute().Top(0).Left(0).Bottom(0).WidthPercent(f * 100).Radius(2).Background(pal.accent)
-						})
-					}
 				})
+				if h.Duration > 0 && h.Position > 0 {
+					a.watchBar(c, watchedFrac(hub.Item{Progress: h.Position, Duration: h.Duration}, 0), pal.accent)
+				}
 				if hovered {
 					ui.Column(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Center().Background(ui.RGBA(0, 0, 0, 0.18)).PassThrough().Children(func() {
 						ui.Icon(c, iconPlay).Size(36, 36).TextColor(white)
@@ -2220,6 +2226,9 @@ func (a *app) tvSubsPanel(c *ui.Context, t *tvApp) {
 				if t.loaded != nil {
 					d := t.loaded.Diag
 					summary := fmt.Sprintf("支持 %d 个站源 · %d 个直播源", len(t.sites()), len(t.loaded.Lives))
+					if d.EnabledJS > 0 {
+						summary += fmt.Sprintf(" · %d 个 JS 源", d.EnabledJS)
+					}
 					if d.EnabledType3 > 0 {
 						summary += fmt.Sprintf(" · 已启用 %d 个 T3 源", d.EnabledType3)
 					}

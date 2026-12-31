@@ -257,16 +257,16 @@ func (a *app) followFilterSelect(c *ui.Context) {
 }
 
 func (a *app) followLivePager() dy.Pager[dy.Video] {
-	done := false
+	done, c := false, a.c
 	return func() ([]dy.Video, error) {
 		if done {
 			return nil, nil
 		}
 		done = true
 		var rooms []dy.Video
-		if a.c != nil {
+		if c != nil {
 			var err error
-			rooms, err = a.c.FollowLive()
+			rooms, err = c.FollowLive()
 			if err != nil {
 				if len(a.followLive) > 0 {
 					rooms = a.followLive

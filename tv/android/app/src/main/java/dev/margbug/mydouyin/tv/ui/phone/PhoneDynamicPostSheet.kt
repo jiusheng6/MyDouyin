@@ -71,6 +71,7 @@ import dev.margbug.mydouyin.tv.core.PostBlock
 import dev.margbug.mydouyin.tv.core.authorToken
 import dev.margbug.mydouyin.tv.core.isPhotoNote
 import dev.margbug.mydouyin.tv.image.downloadImages
+import dev.margbug.mydouyin.tv.image.saveImagesLabel
 import dev.margbug.mydouyin.tv.ui.AppViewModel
 import dev.margbug.mydouyin.tv.ui.DynamicPostContent
 import dev.margbug.mydouyin.tv.ui.LocalImageLoader
@@ -206,10 +207,10 @@ internal fun PhoneDynamicPostSheet(vm: AppViewModel) {
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 item("author") { AuthorRow(vm, post) }
-                if (images.size > 1) {
+                if (images.isNotEmpty()) {
                     item("save-all") {
                         PhoneSecondaryButton(
-                            "保存全部 ${images.size} 张图片",
+                            saveImagesLabel(images.size),
                             { vm.downloadImages(images) },
                             leadingIcon = PhoneIcons.Download,
                         )

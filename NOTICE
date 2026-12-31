@@ -567,3 +567,27 @@ this LICENSE file) are in the public domain.
 
 If the files date.c, newstrftime.3, and strftime.c are present, they
 contain material derived from BSD and use the BSD 3-clause license.
+
+================================================================================
+
+FFmpeg 8.1.4 (Android app only)
+https://ffmpeg.org/
+
+lib/<abi>/libmydouyin_audio.so in the Android APKs contains code of FFmpeg's
+libavcodec and libavutil, configured without any GPL or nonfree part and
+licensed under the GNU Lesser General Public License, version 2.1 or later
+(https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html). FFmpeg is unmodified:
+its source is https://ffmpeg.org/releases/ffmpeg-8.1.4.tar.xz, and
+scripts/build-android-tv-audio.sh with tv/android/audio/mydouyin_audio.c
+rebuilds the library, also against a modified FFmpeg.
+
+================================================================================
+
+OpenCC 1.1.9 (Open Chinese Convert)
+https://github.com/BYVoid/OpenCC
+Copyright 2010-2014 Carbo Kuo <byvoid@byvoid.com>
+
+internal/hant/chars.txt and internal/hant/phrases.txt are made from its
+dictionaries STCharacters, STPhrases and TWVariants, cut down and changed by
+internal/hant/gen.go. Licensed under the Apache License, Version 2.0
+(http://www.apache.org/licenses/LICENSE-2.0).

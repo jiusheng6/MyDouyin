@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"sync"
@@ -14,11 +15,32 @@ import (
 // stubYTPlaylists is a signed-in account with playlists of its own.
 type stubYTPlaylists struct {
 	*stubYTService
-	lists []yt.OwnPlaylist
+	lists   []yt.OwnPlaylist
+	mu      sync.Mutex
+	changes []string // what SetInPlaylist and CreatePlaylist were asked
+	setErr  error
 }
 
 func (s *stubYTPlaylists) Playlists(context.Context, string) ([]yt.OwnPlaylist, error) {
-	return s.lists, nil
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.lists), nil
+}
+
+func (s *stubYTPlaylists) SetInPlaylist(_ context.Context, id, vid string, in bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.changes = append(s.changes, fmt.Sprintf("%s %s %v", id, vid, in))
+	return s.setErr
+}
+
+func (s *stubYTPlaylists) CreatePlaylist(_ context.Context, title string, private bool, vid string) (yt.OwnPlaylist, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.changes = append(s.changes, fmt.Sprintf("new %s %s %v", title, vid, private))
+	p := yt.OwnPlaylist{ID: "PLnew", Title: title, Private: private, Contains: true}
+	s.lists = append(s.lists, p)
+	return p, nil
 }
 
 func newYT758App(t *testing.T, svc yt.Service) *app {
@@ -121,29 +143,40 @@ func TestYTMineListsOwnPlaylists(t *testing.T) {
 	}
 }
 
-func TestYTSubsHideShortsAndPickAChannel(t *testing.T) {
+func TestYTSubsHideShortsAndCreatorRows(t *testing.T) {
 	t.Parallel()
 	svc := &stubYTService{
 		hasSession: true,
 		subsFn: func(_ context.Context, cont string) (yt.FeedPage, error) {
 			if cont == "" {
 				return yt.FeedPage{
-					Items:        []yt.Video{{ID: "shortshort1", Title: "A Short", IsShort: true}},
+					Items: []yt.Video{
+						{ID: "shortshort1", Title: "A Short", IsShort: true, ChannelID: "UCkyle0000001", Author: "KyleX"},
+						{ID: "otherlong01", Title: "Other upload", ChannelID: "UCother000001", Author: "Other Up"},
+					},
 					Continuation: "older", HasMore: true,
-					Channels: []yt.SubChannel{{ID: "UCNs0aV5i7TRwQzOyUseS_ww", Name: "KyleX"}},
 				}, nil
 			}
-			return yt.FeedPage{Items: []yt.Video{{ID: "longlong001", Title: "A long one"}}}, nil
-		},
-		channelFn: func(_ context.Context, id, _ string) (yt.ChannelInfo, error) {
-			return yt.ChannelInfo{ID: id, Videos: []yt.Video{{ID: "kylexvideo1", Title: "Kyle's upload"}}}, nil
+			return yt.FeedPage{Items: []yt.Video{{ID: "longlong001", Title: "A long one", ChannelID: "UCkyle0000001", Author: "KyleX"}}}, nil
 		},
 	}
 	a := newYT758App(t, svc)
 	tt := newTester(a)
 	a.switchMode(modeYouTube)
 	a.ytSelectRoot(ytRootSubs)
-	waitYTPost(t, a, tt, func() bool { return tt.HasText("A Short") && tt.HasText("KyleX") })
+	waitYTPost(t, a, tt, func() bool {
+		return !a.yt.subs.loading && tt.HasText("A Short") && tt.HasText("A long one") && tt.HasText("Other upload") &&
+			tt.HasText("KyleX") && tt.HasText("Other Up")
+	})
+	// KyleX's two uploads sit in one row; Other Up's upload is in its own row.
+	groups := ytGroupSubsByCreator(a.yt.subs.items, nil)
+	if len(groups) != 2 || len(groups[0].videos) != 2 || len(groups[1].videos) != 1 {
+		t.Fatalf("creator rows = %+v, want Kyle row of 2 and Other row of 1", groups)
+	}
+	if _, ok := tt.Find("全部频道"); ok {
+		t.Fatal("channel filter pill bar should be gone")
+	}
+
 	if err := tt.Click("隐藏 Shorts"); err != nil {
 		t.Fatal(err)
 	}
@@ -151,12 +184,8 @@ func TestYTSubsHideShortsAndPickAChannel(t *testing.T) {
 	if tt.HasText("A Short") {
 		t.Fatal("a Short shows with Shorts hidden")
 	}
-	if err := tt.Click("KyleX"); err != nil {
-		t.Fatal(err)
-	}
-	waitYTPost(t, a, tt, func() bool { return tt.HasText("Kyle's upload") })
-	if tt.HasText("A long one") {
-		t.Fatal("another channel's video shows with KyleX picked")
+	if !tt.HasText("Other upload") {
+		t.Fatal("hiding Shorts also removed Other Up's long video")
 	}
 }
 

@@ -48,6 +48,23 @@ func gstInspectHas(out string) func(string) bool {
 	return func(element string) bool { return strings.Contains(out, element+":") }
 }
 
+// gstInspectHEVCSink checks the input pad templates in gst-inspect-1.0 output.
+func gstInspectHEVCSink(out string) bool {
+	var sink, caps bool
+	for line := range strings.Lines(out) {
+		switch {
+		case !strings.HasPrefix(line, "    "):
+			sink = strings.HasPrefix(line, "  SINK template:")
+			caps = false
+		case !strings.HasPrefix(line, "      "):
+			caps = sink && strings.TrimSpace(line) == "Capabilities:"
+		case caps && strings.TrimSpace(line) == "video/x-h265":
+			return true
+		}
+	}
+	return false
+}
+
 // gstRegistryMagic opens every GStreamer registry cache (gstregistrybinary.h).
 const gstRegistryMagic = "\xc0\xde\xf0\x0d"
 

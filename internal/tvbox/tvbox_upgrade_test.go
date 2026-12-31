@@ -178,6 +178,10 @@ func TestDiscoverDoubanAndTMDB(t *testing.T) {
 func TestFetchImageDoubanReferer(t *testing.T) {
 	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/redirect" {
+			http.Redirect(w, r, "http://img9.doubanio.com/p.jpg", http.StatusFound)
+			return
+		}
 		fmt.Fprint(w, r.Host+" "+r.Header.Get("Referer"))
 	}))
 	defer srv.Close()
@@ -192,11 +196,46 @@ func TestFetchImageDoubanReferer(t *testing.T) {
 		{"http://img1.doubanio.com/p.jpg", nil, "img1.doubanio.com " + doubanReferer},
 		{"http://img1.doubanio.com/p.jpg", map[string]string{"referer": "https://x/"}, "img1.doubanio.com https://x/"},
 		{"http://other.example/p.jpg", nil, "other.example "},
+		{"http://other.example/redirect?id=1", nil, "img9.doubanio.com " + doubanReferer},
+		{"http://other.example/redirect@Referer=https://x/", nil, "img9.doubanio.com https://x/"},
 	} {
 		data, err := c.FetchImage(ctx, tc.url, tc.headers)
 		if err != nil || string(data) != tc.want {
 			t.Errorf("FetchImage(%s, %v) = %q, %v; want %q", tc.url, tc.headers, data, err, tc.want)
 		}
+	}
+}
+
+func TestFetchImageDoubanPosterVariant(t *testing.T) {
+	t.Parallel()
+	const poster = "/view/photo/s_ratio_poster/public/p2934074566"
+	webp, _ := base64.StdEncoding.DecodeString("UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA==")
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		if r.Referer() != doubanReferer || r.URL.Query().Get("size") != "1" {
+			t.Errorf("lost Referer or query on %s", r.URL)
+		}
+		switch r.URL.Path {
+		case poster + ".jpg":
+			io.WriteString(w, "<script>challenge()</script>")
+		case poster + ".webp":
+			w.Write(webp)
+		default:
+			w.WriteHeader(http.StatusTooManyRequests)
+		}
+	}))
+	defer srv.Close()
+	c := newTestClient()
+	routeTo(c, srv)
+	base := "http://img9.doubanio.com" + poster
+	data, err := c.FetchImage(context.Background(), base+".jpg?size=1", nil)
+	if err != nil || !bytes.Equal(data, webp) {
+		t.Fatalf("poster = %q, %v", data, err)
+	}
+	_, err = c.FetchImage(context.Background(), base+"1.jpg?size=1", nil)
+	if HTTPStatus(err) != 429 || hits.Load() != 3 {
+		t.Fatalf("rate limit: %v, total requests = %d", err, hits.Load())
 	}
 }
 

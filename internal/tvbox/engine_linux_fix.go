@@ -22,7 +22,7 @@ import (
 // mavenJar is a jar's path in a Maven repository and its SHA-256.
 type mavenJar struct{ path, sha256 string }
 
-// Engine 1.3.3 unpacks shelled spiders in unidbg 0.9.9 on unicorn 1.0.15,
+// Engine 1.3.3 as released unpacks shelled spiders in unidbg 0.9.9 on unicorn 1.0.15,
 // whose Linux libraries, x86-64 and arm64 alike, were published without some
 // of their object files: loading one fails with "undefined symbol:
 // helper_div_i32", so every shelled source fails on Linux while Windows and

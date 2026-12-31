@@ -2,7 +2,10 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"image/color"
+	"net/http"
 	"strings"
 	"sync"
 	"testing"
@@ -32,6 +35,8 @@ type fakeTimelinePlugin struct {
 	videoLines   []plugin.LineOption
 	translations map[string]plugin.PostTranslation
 	transCalls   []string
+	detailGate   chan struct{} // when set, Detail waits for it
+	asked        []string      // the details and comments asked for, in order
 }
 
 func newFakeTimelineManifest() plugin.Manifest {
@@ -42,6 +47,8 @@ func newFakeTimelineManifest() plugin.Manifest {
 		Version:     "0.1.0",
 		AccentColor: "#1D9BF0",
 		Layout:      plugin.LayoutTimeline,
+		Timeline:    builtinManifest("twitter").Timeline,
+		Open:        plugin.OpenMatcher{URLHosts: []string{"x.com", "twitter.com"}, IDPattern: `/status/(\d+)`},
 		Capabilities: []string{
 			plugin.CapHome,
 			plugin.CapCatalog,
@@ -142,6 +149,13 @@ func (f *fakeTimelinePlugin) BrowseCatalog(_ context.Context, q plugin.BrowseQue
 
 func (f *fakeTimelinePlugin) Detail(_ context.Context, id string) (plugin.WorkDetail, error) {
 	f.mu.Lock()
+	f.asked = append(f.asked, "detail "+id)
+	gate := f.detailGate
+	f.mu.Unlock()
+	if gate != nil {
+		<-gate
+	}
+	f.mu.Lock()
 	defer f.mu.Unlock()
 	if d, ok := f.details[id]; ok {
 		return d, nil
@@ -199,6 +213,7 @@ func (f *fakeTimelinePlugin) Comments(_ context.Context, workID, _ string, rootC
 		}
 		return plugin.CommentsPage{RootID: rootCommentID}, nil
 	}
+	f.asked = append(f.asked, "comments "+workID)
 	if pg, ok := f.comments[workID]; ok {
 		return pg, nil
 	}
@@ -738,6 +753,9 @@ func TestTimelineVideoDetailInlineStage(t *testing.T) {
 			t.Fatalf("video thread detail missing %q: %q", want, env.tt.Texts())
 		}
 	}
+	if _, ok := env.tt.Access("切换侧栏"); ok { // no panel beside it to close (#1767)
+		t.Fatal("a post's video has 收起栏")
+	}
 }
 
 func TestTimelineCoordinateClickOpensDetailCommentsAndChildrenWin(t *testing.T) {
@@ -1114,7 +1132,7 @@ func TestTimelineScaleSelectorPersistenceAndRetinaPhotoURL(t *testing.T) {
 	t.Parallel()
 
 	// 1. timelinePhotoDisplayURL upgrades small/medium/thumb twimg variants to large,
-	//    leaving large/orig and non-twimg URLs untouched.
+	//    and orig down to it, leaving non-twimg URLs untouched.
 	for _, tc := range []struct {
 		in   string
 		want string
@@ -1123,7 +1141,7 @@ func TestTimelineScaleSelectorPersistenceAndRetinaPhotoURL(t *testing.T) {
 		{"https://pbs.twimg.com/media/abc?format=jpg&name=medium", "name=large"},
 		{"https://pbs.twimg.com/media/abc?format=jpg&name=thumb", "name=large"},
 		{"https://pbs.twimg.com/media/abc?format=jpg&name=large", "https://pbs.twimg.com/media/abc?format=jpg&name=large"},
-		{"https://pbs.twimg.com/media/abc?format=jpg&name=orig", "https://pbs.twimg.com/media/abc?format=jpg&name=orig"},
+		{"https://pbs.twimg.com/media/abc?format=jpg&name=orig", "https://pbs.twimg.com/media/abc?format=jpg&name=large"},
 		{"https://example.com/photo.jpg?name=small", "https://example.com/photo.jpg?name=small"},
 	} {
 		got := timelinePhotoDisplayURL(tc.in)
@@ -1821,10 +1839,11 @@ func TestTwitterPostURL(t *testing.T) {
 			want: "",
 		},
 	}
+	p := &pluginApp{id: "twitter", manifest: builtinManifest("twitter")}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := timelinePostURL(tc.card, tc.social); got != tc.want {
-				t.Fatalf("timelinePostURL() = %q, want %q", got, tc.want)
+			if got := timelinePostURLFor(p, tc.card, tc.social); got != tc.want {
+				t.Fatalf("timelinePostURLFor() = %q, want %q", got, tc.want)
 			}
 		})
 	}
@@ -2240,4 +2259,276 @@ func TestTimelinePostOpensBesideTheList(t *testing.T) {
 		t.Fatal(err)
 	}
 	env.wait(t, "the list again", func() bool { return len(p.stack) == 0 && env.tt.HasText("第0条正文") })
+}
+
+// tweetPictures answers p's pictures: a colour for each name in the address.
+func tweetPictures(t *testing.T, p *pluginApp) (asked func(part string) int) {
+	t.Helper()
+	pic := func(w, h int, a, b color.RGBA) []byte { return testGradientPNG(t, w, h, a, b) }
+	red := pic(800, 1000, color.RGBA{220, 38, 38, 255}, color.RGBA{251, 191, 36, 255})
+	blue := pic(800, 1000, color.RGBA{37, 99, 235, 255}, color.RGBA{125, 211, 252, 255})
+	face := pic(96, 96, color.RGBA{99, 102, 241, 255}, color.RGBA{16, 185, 129, 255})
+	var mu sync.Mutex
+	var urls []string
+	p.img.fetch = func(u string) ([]byte, error) {
+		mu.Lock()
+		urls = append(urls, u)
+		mu.Unlock()
+		switch {
+		case strings.Contains(u, "face"):
+			return face, nil
+		case strings.Contains(u, "blue"):
+			return blue, nil
+		}
+		return red, nil
+	}
+	return func(part string) (n int) {
+		mu.Lock()
+		defer mu.Unlock()
+		for _, u := range urls {
+			if strings.Contains(u, part) {
+				n++
+			}
+		}
+		return n
+	}
+}
+
+func waitTweetPictures(t *testing.T, env *pluginTestEnv, p *pluginApp) {
+	t.Helper()
+	env.wait(t, "the pictures", func() bool {
+		for _, pic := range p.img.m {
+			if pic.bmp == nil {
+				return false
+			}
+		}
+		return len(p.img.m) > 0
+	})
+	env.tt.Advance(time.Second)
+	settleDockFrames(env.tt)
+}
+
+func fakeTweet(id, name, handle, text string) plugin.CatalogCard {
+	return plugin.CatalogCard{
+		ID: id, WorkID: id, Title: text, Description: text, ContentKind: plugin.ContentKindGallery,
+		Actors: []string{name}, AuthorHandle: "@" + handle, AuthorID: handle, AuthorVerified: "blue",
+		AvatarURL: "https://pbs.twimg.com/face/" + handle, TimeText: "5 分钟前",
+	}
+}
+
+func tweetPhoto(name, size string) []plugin.GalleryImage {
+	return []plugin.GalleryImage{{URL: "https://pbs.twimg.com/media/" + name + "?format=jpg&name=" + size, Width: 800, Height: 1000}}
+}
+
+// A tweet's link to another tweet shows that tweet, with its own picture, in
+// the list and once open; pressing it opens it here. No other link is asked for.
+func TestTimelineTweetLinkShowsTheTweet(t *testing.T) {
+	t.Parallel()
+	env := newPluginTestEnv(t)
+	const link = "https://x.com/nameoverflow_/status/2138096072115486759?2N=5xPwUYqFAVSQ4wUYzRo&s=46"
+	post := fakeTweet("2138100000000000001", "yetone", "yetone", "我就不浪费 token 了，这次都不用我出牌\n"+link)
+	post.Media, post.PosterAspect = tweetPhoto("red-own", "large"), 0.8
+	post.Quoted = &plugin.QuotedPost{ID: "2138090000000000002", AuthorName: "低空飞行", AuthorHandle: "@localhost_4173",
+		AuthorAvatar: "https://pbs.twimg.com/face/low", TimeText: "3 小时前", Text: "最新版性能对比，Grace 遥遥领先",
+		PosterURL: tweetPhoto("red-quoted", "large")[0].URL, PosterAspect: 0.8}
+	other := fakeTweet("2138100000000000003", "Eve", "eve", "看看 https://github.com/golang/go 还有 https://example.org/a")
+	linked := fakeTweet("2138096072115486759", "nameoverflow", "nameoverflow_", "Sidra 和 Grace 的 TOML、YAML 对比")
+	linked.Media, linked.PosterAspect = tweetPhoto("blue-linked", "large"), 0.8
+	linked.PosterURL = linked.Media[0].URL
+	fake := &fakeTimelinePlugin{
+		signedIn:   true,
+		cardsByKey: map[string][]plugin.CatalogCard{"home:home": {post, other}},
+		details: map[string]plugin.WorkDetail{
+			post.ID:   {Card: post, Description: post.Description, Images: tweetPhoto("red-own", "orig")},
+			linked.ID: {Card: linked, Description: linked.Description, Images: tweetPhoto("blue-linked", "orig")},
+		},
+	}
+	registerFakeTimelineTwitter(t, env.a, fake)
+	env.a.linkEmbedTransport = embedTransport(func(r *http.Request) (*http.Response, error) {
+		t.Errorf("a list asked %s for a preview", r.URL)
+		return nil, errors.New("no")
+	})
+	env.tt.SetSize(800, 1000)
+	env.a.switchMode(pluginMode("twitter"))
+	p := env.a.activePlugin()
+	asked := tweetPictures(t, p)
+	env.wait(t, "the linked tweet in the list", func() bool { return env.tt.HasText(linked.Description) && asked("blue-linked") > 0 })
+	if env.tt.HasText(link) {
+		t.Error("the link still stands over the card of its tweet")
+	}
+	if env.tt.HasText("5 分钟前 · 推特") {
+		t.Error("a tweet in a tweet names the site")
+	}
+	waitTweetPictures(t, env, p)
+	shot(t, env.tt, "1-quote-list-light.png")
+	env.a.setPluginTheme("twitter", "dark")
+	settleDockFrames(env.tt)
+	shot(t, env.tt, "1-quote-list-dark.png")
+	env.a.setPluginTheme("twitter", "light")
+	env.a.pluginOpenCardFor(p, post)
+	env.wait(t, "the post open", func() bool {
+		return p.top() != nil && p.top().gallery.detail != nil && env.tt.HasText(linked.Description)
+	})
+	waitTweetPictures(t, env, p)
+	p.tl.detailScroll.Y = 560
+	settleDockFrames(env.tt)
+	shot(t, env.tt, "1-quote-detail-light.png")
+	if err := env.tt.Click(linked.Description); err != nil {
+		t.Fatal(err)
+	}
+	env.tt.Frame()
+	if got := p.top().openPost(); got != linked.ID {
+		t.Fatalf("pressing the linked tweet opened %q", got)
+	}
+}
+
+// Posts right under the ones they reply to stand in one card with them, and
+// say whom they answer only where that is not the writer above.
+func TestTimelineThreadStandsInOneCard(t *testing.T) {
+	t.Parallel()
+	env := newPluginTestEnv(t)
+	root := fakeTweet("11", "Shenyuan Wang", "ShenyuanNext", "这名黑客的 SEO 意识很强，网站已经 404 了，但是 Google 的搜索结果还在。")
+	root.Media, root.PosterAspect = tweetPhoto("blue-seo", "large"), 1.6
+	root.Media[0].Width, root.Media[0].Height = 1600, 1000
+	reply := fakeTweet("12", "JokerMaycry", "JokerMayCry_Jun", "这里有个冷知识，网站 404 是当前的状态，G 放出的结果是索引快照状态。像他这种站点本身更新频率不高的时候，快照状态修改是很慢的。")
+	reply.ReplyTo, reply.ReplyToID = "@ShenyuanNext", "11"
+	third := fakeTweet("13", "Eve", "eve", "学到了")
+	third.ReplyTo, third.ReplyToID = "@someone", "12"
+	alone := fakeTweet("14", "NASA", "nasa", "单独一条，回复的帖子不在列表里")
+	alone.ReplyTo, alone.ReplyToID = "@spacex", "99"
+	fake := &fakeTimelinePlugin{signedIn: true, cardsByKey: map[string][]plugin.CatalogCard{"home:home": {root, reply, third, alone}}}
+	registerFakeTimelineTwitter(t, env.a, fake)
+	env.tt.SetSize(800, 1000)
+	env.a.switchMode(pluginMode("twitter"))
+	p := env.a.activePlugin()
+	asked := tweetPictures(t, p)
+	env.wait(t, "the thread", func() bool { return env.tt.HasText("学到了") && asked("blue-seo") > 0 })
+	waitTweetPictures(t, env, p)
+	shot(t, env.tt, "2-thread-light.png")
+	if strings.Count("\n"+strings.Join(env.tt.Texts(), "\n")+"\n", "\n@ShenyuanNext\n") != 1 {
+		t.Errorf("the reply under its post still says whom it answers: %q", env.tt.Texts())
+	}
+	for _, want := range []string{"@someone", "@spacex"} {
+		if !env.tt.HasText(want) {
+			t.Errorf("a reply to %s does not say so", want)
+		}
+	}
+	env.a.setPluginTheme("twitter", "dark")
+	settleDockFrames(env.tt)
+	shot(t, env.tt, "2-thread-dark.png")
+	env.a.setPluginTheme("twitter", "light")
+	env.tt.SetSize(1280, 1000)
+	settleDockFrames(env.tt)
+	if err := env.tt.Click("学到了"); err != nil {
+		t.Fatal(err)
+	}
+	settleDockFrames(env.tt)
+	if got := p.top().openPost(); got != "13" {
+		t.Fatalf("pressing the third post opened %q", got)
+	}
+	shot(t, env.tt, "2-thread-split-light.png")
+	if err := env.tt.Click(reply.Description); err != nil {
+		t.Fatal(err)
+	}
+	if g := p.top().gallery; g.card.ID != "12" || g.card.ReplyTo != "@ShenyuanNext" {
+		t.Errorf("the reply opened as %q, answering %q", g.card.ID, g.card.ReplyTo)
+	}
+}
+
+// The picture seen in the list stays on every frame as its post opens and the
+// detail comes, in the size already loaded; the replies wait for the detail.
+func TestTimelinePostOpensWithoutAFlash(t *testing.T) {
+	t.Parallel()
+	env := newPluginTestEnv(t)
+	post := fakeTweet("21", "NASA", "nasa", "一张照片")
+	post.Media, post.PosterAspect = tweetPhoto("blue-photo", "large"), 0.8
+	quoting := fakeTweet("22", "Eve", "eve", "引用一条")
+	quoting.Quoted = &plugin.QuotedPost{ID: "23", AuthorName: "Tom", AuthorHandle: "@tom", Text: "被引用的", PosterURL: tweetPhoto("blue-in-quote", "large")[0].URL, PosterAspect: 0.8}
+	quotedCard := fakeTweet("23", "Tom", "tom", "被引用的")
+	fake := &fakeTimelinePlugin{
+		signedIn:   true,
+		cardsByKey: map[string][]plugin.CatalogCard{"home:home": {post, quoting}},
+		details: map[string]plugin.WorkDetail{
+			"21": {Card: post, Description: post.Description, Images: tweetPhoto("blue-photo", "orig")},
+			"23": {Card: quotedCard, Description: "被引用的", Images: tweetPhoto("blue-in-quote", "orig")},
+		},
+		comments: map[string]plugin.CommentsPage{"21": {Comments: []plugin.CommentItem{{ID: "c1", Author: "Bob", Text: "第一条回复"}}}},
+	}
+	registerFakeTimelineTwitter(t, env.a, fake)
+	env.tt.SetSize(800, 1000)
+	env.a.switchMode(pluginMode("twitter"))
+	p := env.a.activePlugin()
+	asked := tweetPictures(t, p)
+	blueShown := func() (n int) {
+		img := env.tt.Image()
+		for y := 150; y < img.Bounds().Dy(); y += 6 {
+			for x := 60; x < img.Bounds().Dx(); x += 6 {
+				if px := img.RGBAAt(x, y); px.B > 200 && int(px.B)-int(px.R) > 100 {
+					n++
+				}
+			}
+		}
+		return n
+	}
+	env.wait(t, "the list's pictures", func() bool {
+		fullKey, _ := timelinePictureKey(post.Media[0].URL, true)
+		gridKey, _ := timelinePictureKey(quoting.Quoted.PosterURL, false)
+		return asked("blue-photo") == 1 && asked("blue-in-quote") == 1 &&
+			p.img.m[fullKey] != nil && p.img.m[fullKey].bmp != nil &&
+			p.img.m[gridKey] != nil && p.img.m[gridKey].bmp != nil &&
+			blueShown() > 100
+	})
+	for range 40 {
+		env.tt.Advance(20 * time.Millisecond)
+	}
+	for _, open := range []struct{ id, text string }{{"21", "一张照片"}, {"23", "被引用的"}} {
+		gate := make(chan struct{})
+		fake.mu.Lock()
+		fake.detailGate, fake.asked = gate, nil
+		fake.mu.Unlock()
+		if err := env.tt.Click(open.text); err != nil {
+			t.Fatal(err)
+		}
+		var least int
+		watch := func(when string, frames int) {
+			t.Helper()
+			for i := range frames {
+				env.tt.Advance(10 * time.Millisecond)
+				n := blueShown()
+				if least == 0 {
+					least = n * 8 / 10
+				}
+				if n < 400 || n < least {
+					t.Errorf("%s %s, frame %d: the picture covers %d points", open.id, when, i, n)
+				}
+			}
+		}
+		watch("opening", 5)
+		shot(t, env.tt, "3-open-"+open.id+"-before-detail.png")
+		fake.mu.Lock()
+		if got := strings.Join(fake.asked, ", "); got != "detail "+open.id {
+			t.Errorf("while the detail loads: asked %s", got)
+		}
+		fake.detailGate = nil
+		fake.mu.Unlock()
+		close(gate)
+		for i := 0; i < 200 && p.top().gallery.detail == nil; i++ {
+			select {
+			case fn := <-env.a.posted:
+				fn()
+			default:
+			}
+			watch("detail coming", 1)
+			time.Sleep(time.Millisecond)
+		}
+		watch("detail shown", 1)
+		shot(t, env.tt, "3-open-"+open.id+"-detail-came.png")
+		watch("detail shown", 30)
+		env.wait(t, "the replies", func() bool { return p.top().gallery.comments.loaded })
+		env.a.pluginPopFor(p)
+		settleDockFrames(env.tt)
+	}
+	if n := asked("name=orig"); n != 0 {
+		t.Errorf("opening posts downloaded %d originals", n)
+	}
 }

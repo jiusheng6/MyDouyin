@@ -959,6 +959,7 @@ final class AccountAndProxyViewController: UIViewController {
         case tiktokRegion
         case preferredQuality
         case biliAudioTier
+        case biliSponsor
         case autoTranslate
         case youtubeSignedPlay
     }
@@ -1372,6 +1373,17 @@ extension AccountAndProxyViewController: UITableViewDataSource, UITableViewDeleg
                 )
                 return cell
 
+            case .biliSponsor:
+                let cell = tableView.dequeueReusableCell(withIdentifier: SettingsValueCell.reuseId, for: indexPath) as! SettingsValueCell
+                cell.configure(
+                    symbol: "forward.end",
+                    badgeColor: Theme.accent(for: .bili),
+                    title: SponsorSettingsViewController.pageTitle,
+                    value: s.biliSponsor ? "开" : "关",
+                    showsDisclosure: true
+                )
+                return cell
+
             case .youtubeSignedPlay:
                 let cell = tableView.dequeueReusableCell(withIdentifier: SettingsSwitchCell.reuseId, for: indexPath) as! SettingsSwitchCell
                 cell.configure(
@@ -1478,6 +1490,8 @@ extension AccountAndProxyViewController: UITableViewDataSource, UITableViewDeleg
                 presentQualityPicker(from: indexPath)
             case .biliAudioTier:
                 presentBiliAudioTierPicker(from: indexPath)
+            case .biliSponsor:
+                navigationController?.pushViewController(SponsorSettingsViewController(store: store), animated: true)
             case .tvboxProxy, .tvboxDisk, .youtubeSignedPlay, .autoTranslate:
                 break
             }

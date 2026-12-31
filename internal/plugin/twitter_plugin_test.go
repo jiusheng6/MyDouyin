@@ -2688,3 +2688,89 @@ func TestTwitterReplyHidesLeadingMentions(t *testing.T) {
 		t.Errorf("Translate = %+v, %v", tr, err)
 	}
 }
+
+// A home timeline as X sends it: a retweet keeps what the tweet quotes, a
+// quoted tweet's own link leaves the words while another's stays, a reply names
+// the post it answers, and a post opened again within a minute, or its replies
+// after it, ask X once.
+func TestTwitterRetweetQuoteThreadAndDetailOnce(t *testing.T) {
+	t.Parallel()
+	tweet := func(id, text string, more map[string]any) map[string]any {
+		tw := map[string]any{
+			"__typename": "Tweet", "rest_id": id,
+			"core":    map[string]any{"user_results": map[string]any{"result": xWebUser("4"+id, "u"+id[15:], "U", false)}},
+			"details": map[string]any{"full_text": text, "created_at_ms": 1735689600000},
+		}
+		maps.Copy(tw, more)
+		return tw
+	}
+	const quotedID, linkedID = "1890000000000000801", "1890000000000000802"
+	quoting := tweet("1890000000000000803", "看这个 https://t.co/other https://t.co/quoted", map[string]any{
+		"url_entities": []any{
+			map[string]any{"url": "https://t.co/other", "expanded_url": "https://x.com/b/status/" + linkedID + "?s=46"},
+			map[string]any{"url": "https://t.co/quoted", "expanded_url": "https://x.com/a/status/" + quotedID + "?s=46&t=x-Y_z"},
+		},
+		"quoted_tweet_results": map[string]any{"result": tweet(quotedID, "被引用的", nil)},
+	})
+	retweet := tweet("1890000000000000804", "RT", map[string]any{"retweeted_status_results": map[string]any{"result": quoting}})
+	parent := tweet("1890000000000000805", "父帖", nil)
+	reply := tweet("1890000000000000806", "回复", map[string]any{"reply_to_results": map[string]any{"rest_id": "1890000000000000805"}})
+	last := tweet("1890000000000000807", "没写明回复谁", nil)
+	home := xWebTimelineResponse("home_timeline", "home_timeline_urt", []map[string]any{retweet}, "")
+	var items []any
+	for _, tw := range []map[string]any{parent, reply, last} {
+		items = append(items, map[string]any{"item": map[string]any{"itemContent": map[string]any{"tweet_results": map[string]any{"result": tw}}}})
+	}
+	ins := home["data"].(map[string]any)["home_timeline"].(map[string]any)["home_timeline_urt"].(map[string]any)["instructions"].([]any)[0].(map[string]any)
+	ins["entries"] = append(ins["entries"].([]any), map[string]any{"entryId": "home-conversation-1", "content": map[string]any{
+		"__typename": "TimelineTimelineModule", "display_type": "VerticalConversation", "items": items,
+	}})
+	var details atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/HomeTimeline"):
+			_ = json.NewEncoder(w).Encode(home)
+		case strings.HasSuffix(r.URL.Path, "/TweetDetail"):
+			details.Add(1)
+			zh := tweet("1890000000000000805", "父帖", map[string]any{"is_translatable": true, "legacy": map[string]any{"lang": "zh"}})
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"tweet_result_by_rest_id": map[string]any{"result": zh}}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	inst := openTwitterTestInstance(t, srv.URL)
+	if err := inst.ImportCookie("auth_token=a; ct0=b"); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	pg, err := inst.BrowseCatalog(ctx, BrowseQuery{Kind: "grid", Filters: map[string]string{"category": "home"}, Page: 1})
+	if err != nil || len(pg.Cards) != 4 {
+		t.Fatalf("home: %d cards, %v", len(pg.Cards), err)
+	}
+	rt := pg.Cards[0]
+	if rt.RepostedBy == "" || rt.Quoted == nil || rt.Quoted.ID != quotedID {
+		t.Errorf("the retweet lost what it quotes: by %q, quoted %+v", rt.RepostedBy, rt.Quoted)
+	}
+	if want := "看这个 https://x.com/b/status/" + linkedID + "?s=46"; rt.Description != want {
+		t.Errorf("words = %q, want %q", rt.Description, want)
+	}
+	for i, want := range []string{"", "1890000000000000805", "1890000000000000806"} {
+		if got := pg.Cards[i+1].ReplyToID; got != want {
+			t.Errorf("post %d of the thread replies to %q, want %q", i, got, want)
+		}
+	}
+	for range 2 {
+		d, err := inst.Detail(ctx, "1890000000000000805")
+		if err != nil || d.Description != "父帖" || d.Card.Translatable {
+			t.Fatalf("detail = %q, translatable %v, %v", d.Description, d.Card.Translatable, err)
+		}
+	}
+	if _, err := inst.Comments(ctx, "1890000000000000805", "", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if n := details.Load(); n != 1 {
+		t.Errorf("X was asked for the post %d times", n)
+	}
+}

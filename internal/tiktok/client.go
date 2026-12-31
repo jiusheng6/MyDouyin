@@ -443,6 +443,19 @@ func (c *Client) call(method, path, extra, body string) ([]byte, error) {
 	return c.callDirect(method, fullURL, body)
 }
 
+// read is call for what TikTok only gives, its refusals as errors: one held
+// back for a verification is a VerifyError, which the user can pass (#1748).
+func (c *Client) read(path, extra string) ([]byte, error) {
+	b, err := c.call(http.MethodGet, path, extra, "")
+	if err == nil {
+		err = checkTikTokStatus(b)
+	}
+	if errors.Is(err, ErrVerify) {
+		return nil, &VerifyError{URL: BaseURL + path + "?" + c.query(path, extra)}
+	}
+	return b, err
+}
+
 // Browser responses are not proof of account or signature validity. Only
 // retain coarse observations about this call, never URLs, headers or bodies.
 var (
@@ -557,6 +570,15 @@ try {
   }
 } catch {}
 const postCsrf = csrfToken || pageCsrf;
+// A data: URL is a picture to upload, as the web app's form has it.
+const payload = () => {
+  if (!body.startsWith("data:")) return body;
+  const form = new FormData();
+  form.append("file", new Blob([Uint8Array.from(atob(body.split(",")[1]), (c) => c.charCodeAt(0))], { type: "image/jpeg" }), "avatar.jpg");
+  form.append("source", "0"); // UserAvatar
+  return form;
+};
+const formType = body.startsWith("data:") ? "" : "application/x-www-form-urlencoded; charset=UTF-8";
 const isLogin = (goLoggedIn === "true" || pageLoggedIn || !!getCookie("sessionid"));
 addParam("WebIdLastTime", webIdTime || String(Math.floor(Date.now() / 1000)));
 addParam("channel", "tiktok_web");
@@ -604,9 +626,9 @@ const doFetch = async (targetUrl) => {
     const opts = { method, credentials: "include", headers };
     if (method === "POST") {
       opts.redirect = "error";
-      headers["content-type"] = "application/x-www-form-urlencoded; charset=UTF-8";
+      if (formType) headers["content-type"] = formType;
       if (postCsrf) headers["tt-csrf-token"] = postCsrf;
-      opts.body = body;
+      opts.body = payload();
     }
     const r = await fetch(targetUrl, opts);
     const info = details(r.url, name => r.headers.get(name));
@@ -976,11 +998,8 @@ func previewHost(host string) bool {
 }
 
 func (c *Client) fetchItemList(path, extra string) ([]dy.Video, error) {
-	b, err := c.call(http.MethodGet, path, extra, "")
+	b, err := c.read(path, extra)
 	if err != nil {
-		return nil, err
-	}
-	if err := checkTikTokStatus(b); err != nil {
 		return nil, err
 	}
 	var r struct {
@@ -1057,11 +1076,8 @@ func (c *Client) FollowFeed() dy.Pager[dy.Video] {
 	cursor, level, pullType := int64(0), int64(1), 1
 	return pager(func() ([]dy.Video, bool, error) {
 		q := fmt.Sprintf("count=9&cursor=%d&pullType=%d&level=%d&isResetCounterUsed=true&from_page=following", cursor, pullType, level)
-		b, err := c.call(http.MethodGet, "/api/following/item_list/", q, "")
+		b, err := c.read("/api/following/item_list/", q)
 		if err != nil {
-			return nil, false, err
-		}
-		if err := checkTikTokStatus(b); err != nil {
 			return nil, false, err
 		}
 		var r struct {
@@ -1111,11 +1127,8 @@ func (c *Client) userList(scene int, secUID string) dy.Pager[dy.User] {
 		if secUID != "" {
 			q += "&secUid=" + url.QueryEscape(secUID)
 		}
-		b, err := c.call(http.MethodGet, "/api/user/list/", q, "")
+		b, err := c.read("/api/user/list/", q)
 		if err != nil {
-			return nil, false, err
-		}
-		if err := checkTikTokStatus(b); err != nil {
 			return nil, false, err
 		}
 		var r struct {
@@ -1175,11 +1188,8 @@ func (c *Client) Search(keyword string) dy.Pager[dy.Video] {
 	offset := 0
 	return pager(func() ([]dy.Video, bool, error) {
 		q := fmt.Sprintf("keyword=%s&offset=%d&count=12", url.QueryEscape(keyword), offset)
-		b, err := c.call(http.MethodGet, "/api/search/general/full/", q, "")
+		b, err := c.read("/api/search/general/full/", q)
 		if err != nil {
-			return nil, false, err
-		}
-		if err := checkTikTokStatus(b); err != nil {
 			return nil, false, err
 		}
 		var r struct {
@@ -1241,11 +1251,8 @@ func (row ttListEntry) user() dy.User {
 // SearchUsers searches TikTok accounts matching keyword.
 func (c *Client) SearchUsers(keyword string) ([]dy.User, error) {
 	q := fmt.Sprintf("keyword=%s&cursor=0&count=12", url.QueryEscape(keyword))
-	b, err := c.call(http.MethodGet, "/api/search/user/full/", q, "")
+	b, err := c.read("/api/search/user/full/", q)
 	if err != nil {
-		return nil, err
-	}
-	if err := checkTikTokStatus(b); err != nil {
 		return nil, err
 	}
 	var r struct {
@@ -1300,11 +1307,8 @@ func (c *Client) userDetail(secUID string) (dy.User, error) {
 	if !strings.HasPrefix(secUID, "MS4w") {
 		param = "uniqueId=" + url.QueryEscape(secUID)
 	}
-	b, err := c.call(http.MethodGet, "/api/user/detail/", param, "")
+	b, err := c.read("/api/user/detail/", param)
 	if err != nil {
-		return dy.User{}, err
-	}
-	if err := checkTikTokStatus(b); err != nil {
 		return dy.User{}, err
 	}
 	var r struct {
@@ -1354,11 +1358,8 @@ func (c *Client) Posts(secUID string) dy.Pager[dy.Video] {
 	cursor := int64(0)
 	return pager(func() ([]dy.Video, bool, error) {
 		q := fmt.Sprintf("secUid=%s&count=20&cursor=%d", url.QueryEscape(secUID), cursor)
-		b, err := c.call(http.MethodGet, "/api/post/item_list/", q, "")
+		b, err := c.read("/api/post/item_list/", q)
 		if err != nil {
-			return nil, false, err
-		}
-		if err := checkTikTokStatus(b); err != nil {
 			return nil, false, err
 		}
 		var r struct {
@@ -1381,11 +1382,8 @@ func (c *Client) Liked(secUID string) dy.Pager[dy.Video] {
 	cursor := int64(0)
 	return pager(func() ([]dy.Video, bool, error) {
 		q := fmt.Sprintf("secUid=%s&count=20&cursor=%d", url.QueryEscape(secUID), cursor)
-		b, err := c.call(http.MethodGet, "/api/favorite/item_list/", q, "")
+		b, err := c.read("/api/favorite/item_list/", q)
 		if err != nil {
-			return nil, false, err
-		}
-		if err := checkTikTokStatus(b); err != nil {
 			return nil, false, err
 		}
 		var r struct {
@@ -1408,11 +1406,8 @@ func (c *Client) Collected() dy.Pager[dy.Video] {
 	cursor := int64(0)
 	return pager(func() ([]dy.Video, bool, error) {
 		q := fmt.Sprintf("count=20&cursor=%d", cursor)
-		b, err := c.call(http.MethodGet, "/api/user/collect/item_list/", q, "")
+		b, err := c.read("/api/user/collect/item_list/", q)
 		if err != nil {
-			return nil, false, err
-		}
-		if err := checkTikTokStatus(b); err != nil {
 			return nil, false, err
 		}
 		var r struct {
@@ -1432,33 +1427,22 @@ func (c *Client) Collected() dy.Pager[dy.Video] {
 
 const commentListPath = "/api/comment/list/"
 
-// readComments reads a page of comments or replies into v.
-func (c *Client) readComments(path, q string, v any) error {
-	b, err := c.call(http.MethodGet, path, q, "")
-	if err == nil {
-		err = checkTikTokStatus(b)
-	}
-	switch {
-	case errors.Is(err, ErrVerify):
-		return &VerifyError{URL: BaseURL + path + "?" + c.query(path, q)}
-	case err != nil:
-		return err
-	}
-	return json.Unmarshal(b, v)
-}
-
 // Comments pages through top-level comments on videoID.
 func (c *Client) Comments(videoID string) dy.Pager[dy.Comment] {
 	cursor := int64(0)
 	return pager(func() ([]dy.Comment, bool, error) {
 		q := fmt.Sprintf("aweme_id=%s&count=20&cursor=%d&enter_from=tiktok_web&from_page=video",
 			url.QueryEscape(videoID), cursor)
+		b, err := c.read(commentListPath, q)
+		if err != nil {
+			return nil, false, err
+		}
 		var r struct {
 			Comments []ttComment `json:"comments"`
 			Cursor   flexInt     `json:"cursor"`
 			HasMore  int         `json:"has_more"`
 		}
-		if err := c.readComments(commentListPath, q, &r); err != nil {
+		if err := json.Unmarshal(b, &r); err != nil {
 			return nil, false, err
 		}
 		out := make([]dy.Comment, 0, len(r.Comments))
@@ -1479,12 +1463,16 @@ func (c *Client) Replies(videoID, commentID string) dy.Pager[dy.Comment] {
 		region, _ := c.currentRegion()
 		q := fmt.Sprintf("item_id=%s&comment_id=%s&count=20&cursor=%d&current_region=%s&enter_from=tiktok_web&from_page=video",
 			url.QueryEscape(videoID), url.QueryEscape(commentID), cursor, url.QueryEscape(region))
+		b, err := c.read(commentListPath+"reply/", q)
+		if err != nil {
+			return nil, false, err
+		}
 		var r struct {
 			Comments []ttComment `json:"comments"`
 			Cursor   flexInt     `json:"cursor"`
 			HasMore  int         `json:"has_more"`
 		}
-		if err := c.readComments(commentListPath+"reply/", q, &r); err != nil {
+		if err := json.Unmarshal(b, &r); err != nil {
 			return nil, false, err
 		}
 		out := make([]dy.Comment, 0, len(r.Comments))
@@ -1500,11 +1488,8 @@ func (c *Client) Replies(videoID, commentID string) dy.Pager[dy.Comment] {
 
 // Video fetches a single TikTok video by ID.
 func (c *Client) Video(id string) (dy.Video, error) {
-	b, err := c.call(http.MethodGet, "/api/item/detail/", "itemId="+url.QueryEscape(id), "")
+	b, err := c.read("/api/item/detail/", "itemId="+url.QueryEscape(id))
 	if err != nil {
-		return dy.Video{}, err
-	}
-	if err := checkTikTokStatus(b); err != nil {
 		return dy.Video{}, err
 	}
 	var r struct {

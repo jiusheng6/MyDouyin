@@ -4,5 +4,5 @@ local.properties
 keystore.properties
 *.jks
 .kotlin/
-# Go core .so files are produced by scripts/build-android-tv-core.sh
+# .so files are produced by scripts/build-android-tv-core.sh and build-android-tv-audio.sh
 app/src/main/jniLibs/

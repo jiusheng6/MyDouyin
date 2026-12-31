@@ -345,3 +345,40 @@ func TestLiveWatchOAuthCancellationIsPreserved(t *testing.T) {
 		t.Fatalf("cancellation lost or cleared session: %v", err)
 	}
 }
+
+// A broadcast the page refuses plays as MyYouTube plays it, on MWEB with the
+// web sign-in; the TV login is never used.
+func TestLiveWatchWebSignIn(t *testing.T) {
+	const members = `<script>var ytInitialPlayerResponse = {"playabilityStatus":{"status":"UNPLAYABLE","reason":"Members only"}};</script>`
+	for _, tc := range []struct {
+		name, page, cookie string
+		live               bool
+	}{
+		{"login required", liveLoginPage, pureWebCookie, true},
+		{"members only", members, pureWebCookie, true},
+		{"incomplete page", "<html>shell</html>", pureWebCookie, true},
+		{"signed out", liveLoginPage, "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := liveOAuthClient(func(r *http.Request) (*http.Response, error) {
+				if strings.HasPrefix(r.Header.Get("Authorization"), "Bearer") {
+					t.Error("the TV login was used")
+				}
+				switch {
+				case r.URL.Path == "/watch":
+					return liveAuthResponse(200, tc.page), nil
+				case r.URL.Path == "/youtubei/v1/player" && r.Header.Get("Cookie") == pureWebCookie && strings.Contains(r.Header.Get("Authorization"), "SAPISIDHASH"):
+					return liveAuthResponse(200, liveAccountPlayerJSON), nil
+				case r.URL.Path == "/youtubei/v1/player":
+					return liveAuthResponse(200, `{"playabilityStatus":{"status":"LOGIN_REQUIRED"}}`), nil
+				}
+				return liveAuthResponse(404, ""), nil
+			})
+			c.cfg.PureWeb, c.webCookieSaved = true, tc.cookie
+			sess, err := c.LiveWatch(t.Context(), "live0000001")
+			if err != nil || sess.IsLive != tc.live || sess.NeedSignIn == tc.live || (sess.HLSManifestURL != "") != tc.live {
+				t.Fatalf("session=%+v err=%v", sess, err)
+			}
+		})
+	}
+}

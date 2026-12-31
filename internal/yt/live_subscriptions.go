@@ -18,6 +18,7 @@ var ErrLiveSubscriptionsLimit = errors.New("YouTube 订阅列表分页未完成�
 type LiveSubscriptionBatch struct {
 	svc       Service
 	client    *Client
+	cookie    string // the web sign-in the batch began with, "" with a TV login
 	gen       uint64
 	remaining int
 	seen      map[string]bool
@@ -27,6 +28,9 @@ func NewLiveSubscriptionBatch(svc Service) *LiveSubscriptionBatch {
 	b := &LiveSubscriptionBatch{svc: svc, remaining: LiveSubscriptionPages, seen: make(map[string]bool)}
 	if c, ok := svc.(*Client); ok {
 		b.client = c
+		if c.hasWebCookie() {
+			b.cookie = c.webCookie()
+		}
 		_, b.gen = c.oauthSession()
 	}
 	return b
@@ -35,6 +39,9 @@ func NewLiveSubscriptionBatch(svc Service) *LiveSubscriptionBatch {
 func (b *LiveSubscriptionBatch) Current() bool {
 	if b.client == nil {
 		return b.svc.HasSession()
+	}
+	if b.cookie != "" || b.client.cfg.PureWeb {
+		return b.cookie != "" && b.client.webCookie() == b.cookie
 	}
 	tok, gen := b.client.oauthSession()
 	return b.gen == gen && hasOAuthSession(tok)
@@ -130,25 +137,34 @@ func (b *LiveSubscriptionBatch) browse(ctx context.Context, continuation string)
 		return nil, ErrLiveSubscriptionsData
 	}
 	b.seen[continuation] = true
-	access := func(ctx context.Context, force bool) (string, error) {
-		if err := b.Reserve(ctx); err != nil {
-			return "", err
-		}
-		tok, gen := b.client.oauthSession()
-		if gen != b.gen {
-			return "", ErrNeedLogin
-		}
-		return b.client.accessTokenForSession(ctx, force, tok, gen)
-	}
 	body := map[string]any{"browseId": BrowseSubs}
 	if continuation != "" {
 		body = map[string]any{"continuation": continuation}
 	}
-	doc, err := b.client.postTVWithToken(ctx, "browse", body, access)
+	var doc map[string]any
+	var err error
+	if b.cookie != "" || b.client.cfg.PureWeb {
+		if err := b.Reserve(ctx); err != nil {
+			return nil, err
+		}
+		doc, err = b.client.postWebAs(ctx, "browse", body, b.cookie)
+	} else {
+		doc, err = b.client.postTVWithToken(ctx, "browse", body, func(ctx context.Context, force bool) (string, error) {
+			if err := b.Reserve(ctx); err != nil {
+				return "", err
+			}
+			tok, gen := b.client.oauthSession()
+			if gen != b.gen {
+				return "", ErrNeedLogin
+			}
+			return b.client.accessTokenForSession(ctx, force, tok, gen)
+		})
+	}
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
-	if !b.Current() {
+	// An expired cookie answers 200 with the signed-out page.
+	if !b.Current() || getPath(doc, "responseContext", "mainAppWebResponseContext", "loggedOut") == true {
 		return nil, ErrNeedLogin
 	}
 	return doc, err

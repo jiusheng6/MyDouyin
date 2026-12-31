@@ -196,6 +196,27 @@ func TestStealthButton(t *testing.T) {
 	if told := strings.Join(tt.Texts(), "|"); !a.stealth.on || !strings.Contains(told, "鼠标移出窗口就隐藏") {
 		t.Fatalf("隐身 clicked: on %v, shown %q", a.stealth.on, told)
 	}
+	// #1848: the pointer on the picture's upper half leaves it alone, at once;
+	// lower down, or where the rail is, all is there.
+	a.keepIdleCaption = true
+	see := func(where string, x, y float32, want bool) {
+		t.Helper()
+		tt.Move(x, y)
+		tt.Frame()
+		tt.Advance(300 * time.Millisecond)
+		tt.Frame()
+		_, bar := tt.Find("进度")
+		_, rail := tt.Find("听抖音")
+		_, line := tt.Find("迷你进度条")
+		if bar != want || rail != want || line || strings.Contains(strings.Join(tt.Texts(), "|"), "@作者") != want || (tt.Cursor() != ui.CursorNone) != want {
+			t.Fatalf("%s: bar %v, rail %v, thin progress %v, cursor %v, shown %q; want them shown: %v", where, bar, rail, line, tt.Cursor(), tt.Texts(), want)
+		}
+	}
+	b := a.pictureBounds
+	see("lower half", b.X+b.W/2, b.Y+b.H*0.7, true)
+	see("upper half", b.X+b.W/2, b.Y+b.H*0.3, false)
+	see("by the rail", b.X+b.W-100, b.Y+b.H*0.3, true)
+	see("lower half again", b.X+b.W/2, b.Y+b.H*0.7, true)
 	if err := tt.Click("关闭隐身模式"); err != nil {
 		t.Fatal(err)
 	}

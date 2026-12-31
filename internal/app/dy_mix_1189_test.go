@@ -6,8 +6,10 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -355,4 +357,81 @@ func TestDyMix1189SavesTabSwitchToCollectedMixes(t *testing.T) {
 	waitUntil(t, a, tt, "restored 全部 saved videos", func() bool {
 		return tt.HasText("收藏里的普通视频") && !tt.HasText("云端收藏合集")
 	})
+}
+
+// 合集 opened from its chip shows the episode playing, and the wheel steps
+// along it, up past where its list began too (#1821); 下一集 beside the chip
+// opens it and plays the next one (#1822).
+func TestMixStep1821And1822(t *testing.T) {
+	t.Parallel()
+	client, _ := fakeDouyin(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/aweme/v1/web/mix/aweme/" {
+			fmt.Fprint(w, `{"status_code":0}`)
+			return
+		}
+		var from int
+		fmt.Sscan(r.URL.Query().Get("cursor"), &from)
+		var eps []string
+		for n := from + 1; n <= min(from+20, 60); n++ {
+			eps = append(eps, fmt.Sprintf(`{"aweme_id":"e%d","desc":"第%d集正片","mix_info":{"mix_id":"m","mix_name":"某剧","statis":{"current_episode":%d,"updated_to_episode":60}},"video":{"play_addr":{"url_list":["https://x/aweme/v1/play/?id=e%d"]}}}`, n, n, n, n))
+		}
+		fmt.Fprintf(w, `{"status_code":0,"has_more":%d,"cursor":%d,"aweme_list":[%s]}`, onOff(from+20 < 60, 1, 0), from+20, strings.Join(eps, ","))
+	})
+	open := func(episode int) (*app, *ui.Tester) {
+		p := stub("推荐", 2)
+		p.list[0].v = dy.Video{ID: fmt.Sprint("e", episode), Mix: dy.Mix{ID: "m", Name: "某剧", Episode: episode, Updated: 60}}
+		ready(t, p.list[0])
+		a := withRoots(&app{c: client, pages: []*page{p}, posted: make(chan func(), 64)})
+		return a, newTester(a)
+	}
+	settle := func(a *app, tt *ui.Tester) {
+		t.Helper()
+		drain(t, a, func() bool {
+			f := a.sheet.feed(sheetTabMix)
+			_, busy, _, _ := f.videos()
+			return !busy && !f.prevBusy
+		})
+		tt.Frame()
+		tt.Advance(time.Second)
+	}
+	playing := func(a *app, want string) {
+		t.Helper()
+		if p := a.cur(); p.title != "合集：某剧" || p.list[p.idx].v.ID != want || a.sheet == nil || a.sheet.tab != sheetTabMix {
+			t.Fatalf("%s plays %s, sheet %+v; want %s beside 合集", p.title, p.list[p.idx].v.ID, a.sheet, want)
+		}
+		first, last := a.sheet.mix.list.Visible()
+		if i := workIndex(a.sheet.mix.items, want); i < first || i > last {
+			t.Fatalf("%s is row %d, the list shows %d to %d", want, i, first, last)
+		}
+	}
+
+	a, tt := open(14)
+	if err := tt.Click("合集 · 某剧 · 第14集，更新至第60集"); err != nil {
+		t.Fatal(err)
+	}
+	settle(a, tt)
+	if first, last := a.sheet.mix.list.Visible(); first > 13 || last < 13 || first == 0 {
+		t.Fatalf("合集 opened on rows %d to %d, want episode 14's", first, last)
+	}
+	tt.Wheel(400, 300, 0, 40)
+	settle(a, tt)
+	playing(a, "e15")
+
+	a, tt = open(30)
+	if err := tt.Click("下一集"); err != nil {
+		t.Fatal(err)
+	}
+	settle(a, tt)
+	playing(a, "e31")
+	shotTo(t, tt, "mix-next-1822")
+	for n := 30; n >= 24; n-- { // the list began at episode 27
+		a.lastNav = time.Time{}
+		a.step(-1)
+		settle(a, tt)
+		playing(a, fmt.Sprint("e", n))
+	}
+
+	if _, tt = open(60); tt.HasText("下一集") {
+		t.Fatal("the last episode offers 下一集")
+	}
 }

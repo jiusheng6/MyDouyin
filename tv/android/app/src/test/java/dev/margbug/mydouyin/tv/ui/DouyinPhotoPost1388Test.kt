@@ -10,6 +10,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
@@ -32,6 +33,7 @@ import dev.margbug.mydouyin.tv.core.TvSettings
 import dev.margbug.mydouyin.tv.player.PlaybackController
 import dev.margbug.mydouyin.tv.ui.phone.PHOTO_DWELL_MS
 import java.io.ByteArrayOutputStream
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlinx.serialization.encodeToString
@@ -82,6 +84,11 @@ class DouyinPhotoPost1388Test {
     @Volatile private var order = listOf("post", "clip")
     @Volatile private var postArrives = CountDownLatch(0)
 
+    /** The 实况 picture among the three, and its clip's length. */
+    @Volatile private var live = -1
+    @Volatile private var liveMs = 2_800L
+    private val clips = CopyOnWriteArrayList<String>()
+
     @Before fun setUp() {
         core.start()
         core.route = { req, body ->
@@ -94,12 +101,13 @@ class DouyinPhotoPost1388Test {
                 "/api/v1/play" -> {
                     val id = CoreJson.decodeFromString(PlayRequest.serializer(), body).id
                     if (id == "post") postArrives.await(10, TimeUnit.SECONDS)
-                    val photos = if (id == "post") List(3) { SessionPhoto(core.server.url("/photo/$it.png").toString(), 300, 400) } else emptyList()
+                    val photos = if (id == "post") List(3) { SessionPhoto(core.server.url("/photo/$it.png").toString(), 300, 400, if (it == live) core.server.url("/clip/$it.mp4").toString() else "", if (it == live) liveMs else 0) } else emptyList()
                     PhoneTestCore.json(CoreJson.encodeToString(PlaySession("s-$id", Mode.DOUYIN, id, "作品 $id", author = "作者", authorId = "sec", streamUrl = core.server.url("/$id.mp3").toString(), isVertical = true, photos = photos)))
                 }
                 "/api/v1/settings" -> PhoneTestCore.json(CoreJson.encodeToString(TvSettings(autoplayNext = true)))
                 else -> url.pathSegments.takeIf { it.first() == "photo" }?.let { picture(it.last().removeSuffix(".png").toInt()) }
-                    ?: if (url.encodedPath.endsWith(".mp3")) PhoneTestCore.json("", code = 404) else null
+                    ?: if (url.pathSegments.first() == "clip") PhoneTestCore.json("not an MP4").also { clips += url.encodedPath }
+                    else if (url.encodedPath.endsWith(".mp3")) PhoneTestCore.json("", code = 404) else null
             }
         }
     }
@@ -196,6 +204,46 @@ class DouyinPhotoPost1388Test {
         setPlaying(true)
         pass(PHOTO_DWELL_MS + 800)
         assertEquals(3, shown())
+    }
+
+    /** #1761: a 实况 picture says so and plays its clip once turned to; one that does not play leaves the picture. */
+    @Test fun aLivePictureIsMarkedAndItsClipOpensOnceItIsTurnedTo() {
+        live = 1
+        val vm = openPost()
+        fun marked() = compose.onAllNodesWithText("实况").fetchSemanticsNodes().isNotEmpty()
+        fun settle() = repeat(20) {
+            Thread.sleep(30)
+            ShadowLooper.idleMainLooper(30, TimeUnit.MILLISECONDS) // the clip's player waits by the system's clock
+            compose.mainClock.advanceTimeByFrame()
+        }
+        settle()
+        assertEquals(1, shown())
+        assertFalse(marked())
+        assertEquals(emptyList<String>(), clips)
+
+        swipe(-300f)
+        settle()
+        assertEquals(2, shown())
+        assertTrue(marked())
+        assertTrue("$clips", clips.isNotEmpty() && clips.all { it == "/clip/1.mp4" })
+        repeat(5) { settle() } // the clip here does not play, and leaves its picture, which a TextureView cannot be captured with
+        capture("1761-android-live")
+        assertTrue(marked())
+        assertEquals("the post plays on", "post", vm.playback.session?.id)
+
+        swipe(-300f)
+        assertEquals(3, shown())
+        assertFalse(marked())
+    }
+
+    @Test fun aLongClipHoldsItsPicture() {
+        live = 0
+        liveMs = 6_000
+        openPost()
+        pass(PHOTO_DWELL_MS + 800)
+        assertEquals(1, shown())
+        pass(liveMs - PHOTO_DWELL_MS)
+        assertEquals(2, shown())
     }
 
     @Test fun aSwipeBeforeThePicturesArriveStaysOnThePost() {

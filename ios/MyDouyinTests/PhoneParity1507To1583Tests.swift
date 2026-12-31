@@ -49,7 +49,7 @@ final class PhoneParity1507To1583Tests: XCTestCase {
     /// #1507: in the captcha's frame a finger pans nothing; Douyin's page around it scrolls as ever.
     func testTheCaptchasFrameIsNotPanned() async throws {
         let configuration = WKWebViewConfiguration()
-        _ = WebLoginViewController.configure(configuration, for: .douyin)
+        _ = WebLoginViewController.configure(configuration, for: CoreWebLogin(), mode: .douyin)
         XCTAssertEqual(configuration.userContentController.userScripts.map(\.isForMainFrameOnly), [false])
         let web = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 600), configuration: configuration)
         func touchAction(at url: String) async throws -> String? {

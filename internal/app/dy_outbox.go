@@ -64,10 +64,10 @@ func (a *app) shareTo(v dy.Video, u dy.Sharee) {
 	key := shareKey(v, u)
 	a.shared[key] = "sending"
 	delete(a.shareFail, key)
-	send := a.sendShare
+	send, post := a.sendShare, a.accountPost()
 	a.outbox.add(func() {
 		err := send(v, u)
-		a.post(func() {
+		post(func() {
 			if errors.Is(err, dy.ErrShareUnconfirmed) {
 				a.shared[key] = "unconfirmed"
 				a.toast = "分享给" + u.Name + "：" + err.Error()
@@ -113,9 +113,10 @@ func (a *app) shareLinkTo(v dy.Video, u dy.Sharee) {
 	key, text := shareKey(v, u), strings.TrimSpace(v.Desc+"\n"+a.videoURL(v))
 	a.shared[key] = "sending"
 	delete(a.shareFail, key)
+	post := a.accountPost()
 	a.outbox.add(func() {
 		err := sendNoteTo(chats, sendDM, u, text)
-		a.post(func() {
+		post(func() {
 			if err != nil {
 				delete(a.shared, key)
 				a.imSendFailed("share", err, "发链接", func(msg string) { a.shareFailed(key, u, msg) })
@@ -147,9 +148,10 @@ func (a *app) queueDMText(d *dms, ch dy.Chat, draft, text string, send func(dy.C
 	}
 	d.draft, d.sendError = "", ""
 	delete(d.drafts, ch.ID)
+	post := a.accountPost()
 	a.outbox.add(func() {
 		msg, err := send(ch, text)
-		a.post(func() { a.dmTextDone(d, ch, draft, text, msg, err) })
+		post(func() { a.dmTextDone(d, ch, draft, text, msg, err) })
 	})
 }
 

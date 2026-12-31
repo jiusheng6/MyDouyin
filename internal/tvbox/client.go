@@ -69,6 +69,9 @@ type Client struct {
 
 	compOnce sync.Once
 	comp     *companion // type-3 engine, created on first use
+
+	jsOnce sync.Once
+	js     *jsSpiders // type-3 sites without an engine, created on first use
 }
 
 var _ CineService = (*Client)(nil)
@@ -221,7 +224,7 @@ func New(cfg Config) *Client {
 	c.directTr = netproxy.NewTransport(nil)
 	c.directTr.DialTLSContext = tolerantDialTLS(nil)
 	c.directTr.ForceAttemptHTTP2 = true // a custom TLS dial turns HTTP/2 off otherwise
-	c.api = &http.Client{Transport: relayTransport{c, netproxy.WithReleaseMirror(c.tr)}, Timeout: apiTimeout}
+	c.api = &http.Client{Transport: relayTransport{c, netproxy.WithReleaseMirror(c.tr)}, Timeout: apiTimeout, CheckRedirect: checkAPIRedirect}
 	c.media = &http.Client{Transport: relayTransport{c, &mediaRoundTripper{c: c}}}
 	c.liveMedia = &http.Client{Transport: relayTransport{c, &mediaRoundTripper{c: c, proxyFirst: true}}}
 	return c
@@ -1084,7 +1087,7 @@ func (c *Client) Search(ctx context.Context, site Site, keyword string, page int
 // SearchSites searches sites concurrently (at most 6 at a time, each bounded
 // by site.Timeout seconds or 8s), calling onHit as each finishes. The returned
 // hits follow the order of sites; sites that cannot search are left out, as
-// are type-3 sites while the T3 engine is not ready.
+// are type-3 sites that need the T3 engine while it is not ready.
 func (c *Client) SearchSites(ctx context.Context, sites []Site, keyword string, onHit func(SearchHit)) []SearchHit {
 	hits := make([]SearchHit, len(sites))
 	used := make([]bool, len(sites))
@@ -1095,7 +1098,7 @@ func (c *Client) SearchSites(ctx context.Context, sites []Site, keyword string, 
 	spiders := c.companionReady()
 	android := c.androidSpider()
 	for i, s := range sites {
-		if !s.CanSearch() || s.Type == SiteSpider && !spiders {
+		if !s.CanSearch() || s.Type == SiteSpider && !spiders && !s.IsJSSpider() {
 			continue
 		}
 		used[i] = true
@@ -1103,7 +1106,7 @@ func (c *Client) SearchSites(ctx context.Context, sites []Site, keyword string, 
 		go func(i int, s Site) {
 			defer wg.Done()
 			hit := SearchHit{SiteKey: s.Key, SiteName: s.Name}
-			if s.Type == SiteSpider && android == nil {
+			if s.Type == SiteSpider && !s.IsJSSpider() && android == nil {
 				// Start/probe the engine once outside the per-site budget; errors surface below.
 				compOnce.Do(func() { _, _ = c.StartCompanion(ctx) })
 			}
@@ -1263,16 +1266,38 @@ func (c *Client) Play(ctx context.Context, site Site, flag, epURL string) (*Play
 			res.Headers = mergeHeaders(res.Headers, hdrs)
 		}
 	}
+	res.Headers = ucGuestHeaders(res.URL, res.Headers)
 	res.NeedExternalHint = SuggestExternalPlayerHint(res.URL, res.Format, runtime.GOOS)
 	return res, nil
 }
 
-// resolvePlayStreamURL unwraps Android local proxy wrappers (10078/10079),
-// resolves PG's type=dwnz control protocol into its real direct media URL and
-// headers, strips TVBox inline @Header= suffixes, and percent-encodes unsafe
-// path/query bytes.
+// ucGuestHeaders is headers for the stream raw, with the Referer that UC's CDN
+// wants of a link taken without a login (UC 免登). Without a backslash in it
+// the CDN answers 206 all the same and then sends about 100 KB/s, so a film
+// opens and buffers for ever; with one it sends 7 MB/s and more (measured
+// 2026-12-28, #1625).
+func ucGuestHeaders(raw string, headers map[string]string) map[string]string {
+	u, err := url.Parse(raw)
+	if err != nil || !strings.HasSuffix(strings.ToLower(u.Hostname()), ".pds.uc.cn") || hasHeader(headers, "Cookie") {
+		return headers
+	}
+	for k, v := range headers {
+		if strings.EqualFold(k, "Referer") && strings.Contains(v, `\`) {
+			return headers
+		}
+	}
+	return mergeHeaders(headers, map[string]string{"Referer": `https://drive.uc.cn/\`})
+}
+
+// resolvePlayStreamURL unwraps Android local proxy wrappers (10078/10079, and
+// the Go accelerator's 5266), resolves PG's type=dwnz control protocol into its
+// real direct media URL and headers, strips TVBox inline @Header= suffixes, and
+// percent-encodes unsafe path/query bytes.
 func (c *Client) resolvePlayStreamURL(ctx context.Context, rawURL string, baseHeaders map[string]string) (string, map[string]string, error) {
 	u := unwrapLocalProxyURL(strings.TrimSpace(rawURL))
+	if link, hdrs, ok := goProxyLink(u); ok && !c.companion().runsGoProxy() {
+		return safeMediaURL(link), hdrs, nil
+	}
 	u, inline := splitTVBoxImageURL(u)
 	hdrs := inline
 	if isDwnzControlURL(u) {
@@ -1613,6 +1638,23 @@ func parseDanmaku(raw json.RawMessage) string {
 
 // ---------------------------------------------------------------- Images & subtitles
 
+func isDoubanImageHost(u *url.URL) bool {
+	host := strings.ToLower(u.Hostname())
+	return host == "doubanio.com" || strings.HasSuffix(host, ".doubanio.com")
+}
+
+func checkAPIRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 { // net/http's default redirect limit
+		return errors.New("stopped after 10 redirects")
+	}
+	// net/http fills Referer with the previous URL. Only the initial request
+	// tells us whether the source actually supplied its own Referer.
+	if isDoubanImageHost(req.URL) && via[0].Header.Get("Referer") == "" {
+		req.Header.Set("Referer", doubanReferer)
+	}
+	return nil
+}
+
 func (c *Client) FetchImage(ctx context.Context, rawURL string, headers map[string]string) ([]byte, error) {
 	rawURL = strings.TrimSpace(rawURL)
 	if strings.HasPrefix(rawURL, "data:") {
@@ -1634,13 +1676,28 @@ func (c *Client) FetchImage(ctx context.Context, rawURL string, headers map[stri
 	if len(inlineHeaders) > 0 {
 		headers = mergeHeaders(inlineHeaders, headers)
 	}
-	if u, err := url.Parse(rawURL); err == nil {
-		host := strings.ToLower(u.Hostname())
-		if (host == "doubanio.com" || strings.HasSuffix(host, ".doubanio.com")) && !hasHeader(headers, "Referer") {
-			headers = mergeHeaders(headers, map[string]string{"Referer": doubanReferer})
-		}
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return nil, err
+	}
+	douban := isDoubanImageHost(u)
+	if douban && !hasHeader(headers, "Referer") {
+		headers = mergeHeaders(headers, map[string]string{"Referer": doubanReferer})
 	}
 	data, _, err := c.do(ctx, http.MethodGet, rawURL, nil, headers, DefaultUserAgent, maxImageBytes)
+	// Douban's public JPG can return a 200 HTML page even with the right
+	// Referer. Its WebP rendition uses the same host, size and photo ID.
+	publicPhoto := douban && strings.HasPrefix(u.Path, "/view/photo/") && strings.Contains(u.Path, "/public/")
+	if err != nil || !publicPhoto || isImageMagic(data) {
+		return data, err
+	}
+	if stem, ok := strings.CutSuffix(u.Path, ".jpg"); ok {
+		u.Path = stem + ".webp"
+		data, _, err = c.do(ctx, http.MethodGet, u.String(), nil, headers, DefaultUserAgent, maxImageBytes)
+	}
+	if err == nil && !isImageMagic(data) {
+		return nil, errors.New("tvbox: invalid Douban poster")
+	}
 	return data, err
 }
 

@@ -283,7 +283,7 @@ function dslPairOf(now: number): string {
 
 // 登录链 b1（login profile；上游 profile_name='login'，缓存复用）
 function loginB1Value(): string | null {
-  let b1 = kvGet(K_LOGIN_B1);
+  let b1: string | null | undefined = kvGet(K_LOGIN_B1);
   if (!b1) {
     try {
       b1 = buildB1({ timeOriginMs: currentLoadts() + (-2618.8), profile: "login" });
@@ -299,7 +299,7 @@ function loginB1Value(): string | null {
 // 业务签名侧直接生成一次并缓存）。
 function businessB1(): string | null {
   if (!fingerprintReady()) return null;
-  let b1 = kvGet(K_B1);
+  let b1: string | null | undefined = kvGet(K_B1);
   if (!b1) {
     try {
       b1 = buildB1({ timeOriginMs: currentLoadts() + (-2618.8), profile: "active" });
@@ -1033,7 +1033,7 @@ export async function debugProbe(): Promise<any> {
   const sec = await loginSignedRequest("POST", "/api/sec/v1/scripting", {
     host: AS, data: { callFrom: "web", callback: "seccallback" },
     tier: "0101", mnsProfile: "security_callback",
-  }).catch((e) => ({ status: -1, json: null, text: String(e) }));
+  }).catch((e) => ({ status: -1, json: null, text: String(e) } as any));
   const prog = sec.json && sec.json.data ? String(sec.json.data.data || "") : "";
   out.steps.seccallback = {
     status: sec.status, success: !!(sec.json && sec.json.success),
