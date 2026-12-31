@@ -159,3 +159,41 @@ func TestHGPickEpisodesToDownload(t *testing.T) {
 		t.Fatalf("saved %v, toast %q", got, a.toast)
 	}
 }
+
+// #1830: an episode the plugin marks locked is listed, greyed, and counted, but
+// neither pressed, stepped to, played next nor downloaded.
+func TestPluginLockedEpisodes(t *testing.T) {
+	useDownloads(t, t.TempDir())
+	env, pl := pluginDownloadEnv(t, func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, r.URL.Path) })
+	a, tt, p := env.a, env.tt, env.a.activePlugin()
+	pl.episodes = pl.episodes[:6]
+	for _, i := range []int{1, 4, 5} {
+		pl.episodes[i].Locked, pl.episodes[i].Note = true, "未更新"
+	}
+	tt.Frame()
+	if !tt.HasText("共 6 集") {
+		t.Fatalf("locked episodes are not counted: %q", tt.Texts())
+	}
+	shot(t, tt, "1830-locked.png")
+	_ = tt.Click("第2集 · 未更新")
+	tt.Frame()
+	if pl.epIdx != 0 {
+		t.Fatal("a locked episode plays when pressed")
+	}
+	a.pluginFinish(p, pl)
+	env.wait(t, "episode 3 after 1", func() bool { return pl.epIdx == 2 && pl.pl.vp != nil })
+	a.pluginStepEpisodeFor(p, 1)
+	env.wait(t, "episode 4", func() bool { return pl.epIdx == 3 && pl.pl.vp != nil })
+	if pl.canNext() {
+		t.Fatal("下一集 is offered past the last episode out")
+	}
+	a.pluginFinish(p, pl)
+	tt.Frame()
+	if pl.epIdx != 3 || !pl.paused {
+		t.Fatalf("at the last episode out: episode %d, paused %v", pl.epIdx+1, pl.paused)
+	}
+	pickClicker(t, tt)("选集下载")
+	if len(a.epPick.items) != 3 {
+		t.Fatalf("%d episodes to download, want 3", len(a.epPick.items))
+	}
+}

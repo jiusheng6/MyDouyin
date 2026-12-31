@@ -111,7 +111,6 @@ func (s *HistoryStore) ImportBackup(data []byte) (BackupResult, error) {
 		res.Updated++
 	}
 	if res.Added+res.Updated > 0 {
-		s.pruneLocked()
 		s.dirty = true
 	}
 	s.mu.Unlock()

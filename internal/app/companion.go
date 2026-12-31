@@ -22,6 +22,7 @@ import (
 	"douyin/internal/dy"
 	"douyin/internal/fq"
 	"douyin/internal/hub"
+	"douyin/internal/securestore"
 	"douyin/internal/tiktok"
 	"douyin/internal/tvbox"
 	"douyin/internal/yt"
@@ -263,6 +264,8 @@ var companionFiles = map[string][]string{
 		"Douyin/dongpian-session.json",
 		"Douyin/huya-cookies.json",
 		"Douyin/douyu-cookies.json",
+		"Douyin/twitch-cookies.json",
+		"Douyin/soop-cookies.json",
 		"Douyin/cookies.json",
 	},
 }
@@ -315,7 +318,7 @@ func companionExportParts(_ context.Context, parts []string, extraPluginIDs []st
 		if seenPath[rel] {
 			return
 		}
-		b, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
+		b, err := securestore.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
 		if err != nil {
 			return // not signed in there, or never set up
 		}

@@ -1,6 +1,9 @@
 package app
 
 func init() {
+	enText["默认画质"] = "Default quality"
+	enText["起播时不高于所选画质，视频没有这一档或账号无权限时用最接近的较低档；播放中切换的画质用到退出应用"] = "Videos start at this quality or the nearest lower one available to your account. A quality picked in the player lasts until you quit."
+	enText["B 站默认画质选择"] = "Bilibili default quality selector"
 	enText["默认最高音质"] = "Default audio limit"
 	enText["不支持杜比解码的设备可选「无损」或「192K」，也可在每个视频播放栏单独切换音质"] = "Choose Lossless or 192K if your device can't decode Dolby. You can also switch audio quality in the player."
 	enText["最高（含杜比）"] = "Best (incl. Dolby)"

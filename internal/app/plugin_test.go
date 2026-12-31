@@ -1244,7 +1244,7 @@ func TestMultiPluginCapabilityDrivenDockIsolationHubAndBackup(t *testing.T) {
 	// 1. Both "dongpian" and "novavod" appear in visibleModeGroups() under 插件,
 	// brand switcher menu, Hub providers, and CLI --mode novavod.
 	pluginGroup, ok := env.a.visibleModeGroupOf(novaMode)
-	if !ok || pluginGroup.id != modeGroupPlugin || !slices.Contains(pluginGroup.modes, dpMode) || !slices.Contains(pluginGroup.modes, novaMode) {
+	if !ok || pluginGroup.key != "plugin" || !slices.Contains(pluginGroup.modes, dpMode) || !slices.Contains(pluginGroup.modes, novaMode) {
 		t.Fatalf("插件 group modes = %+v, want both dongpian (%v) and novavod (%v)", pluginGroup.modes, dpMode, novaMode)
 	}
 	var providerSources []hub.Source
@@ -1582,7 +1582,12 @@ export async function browseCatalog(_q: { query?: string }) { return { cards: []
 		return !a.pluginURLPulling && !a.pluginMarketLoading && tt.HasText("星幕影院")
 	})
 
-	clickScrolled(t, tt, "一键安装 星幕影院")
+	clickScrolled(t, tt, "一键安装") // 星幕影院's
+	waitPluginCond(t, a, tt, "cinehub asks before it installs", func() bool { return tt.HasText("确认安装") })
+	if _, ok := a.ensurePluginRegistry().Manifest("cinehub"); ok {
+		t.Fatal("cinehub installed before 确认安装")
+	}
+	clickScrolled(t, tt, "确认安装")
 	waitPluginCond(t, a, tt, "cinehub pulled over HTTP and compiled on moejs", func() bool {
 		_, ok := a.ensurePluginRegistry().Manifest("cinehub")
 		return ok && !a.pluginInstalling["cinehub"]
@@ -2154,6 +2159,7 @@ func TestPluginBackgroundUpdateNotificationDotUpdateAllAndSilentHotUpdate(t *tes
 	tt := newTester(a)
 	tt.SetSize(winW, winH)
 	a.pluginMarketURLs = []string{srv.URL + "/market.json"}
+	plugin.StandInOfficialMarket(t, srv.URL+"/market.json")
 	tt.Frame()
 
 	hasAccentInRect := func(r ui.Rect, rightHalfOnly bool) bool {

@@ -56,6 +56,7 @@ func (a *app) hgLoadDetailRelated(p *hgPage, gen int, id string) {
 			CachedComics:        cachedComics,
 			PreloadedSeasons:    preSeasons,
 			PreloadedRecommends: preRecs,
+			WithProducer:        true,
 			Timeout:             hgRelatedFetchTimeout,
 		})
 		a.post(func() {

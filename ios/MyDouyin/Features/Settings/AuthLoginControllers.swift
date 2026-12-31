@@ -1,4 +1,5 @@
 import CoreImage.CIFilterBuiltins
+import Network
 import Photos
 import UIKit
 import WebKit
@@ -51,8 +52,13 @@ enum AuthLoginFlow {
                 presenter?.present(UINavigationController(rootViewController: QRLoginViewController(mode: mode, store: store)), animated: true)
             })
         }
-        for web in WebLoginSiteSpec.all(for: mode) where canImport {
-            sheet.addAction(UIAlertAction(title: web.title, style: .default) { [weak presenter] _ in
+        for qr in ModeRegistry.shared.qrLogins(for: mode) {
+            sheet.addAction(UIAlertAction(title: qr.title, style: .default) { [weak presenter] _ in
+                presenter?.present(UINavigationController(rootViewController: QRLoginViewController(mode: mode, site: qr, store: store)), animated: true)
+            })
+        }
+        for web in ModeRegistry.shared.webLogins(for: mode) {
+            sheet.addAction(UIAlertAction(title: web.title.isEmpty ? "内置网页登录" : web.title, style: .default) { [weak presenter] _ in
                 let nav = UINavigationController(rootViewController: WebLoginViewController(mode: mode, site: web, store: store))
                 nav.modalPresentationStyle = .fullScreen
                 presenter?.present(nav, animated: true)
@@ -87,7 +93,7 @@ enum AuthLoginFlow {
         }
         alert.addAction(UIAlertAction(title: "导入", style: .default) { [weak presenter, weak alert] _ in
             let text = alert?.textFields?.first?.text ?? ""
-            let cookies = parseCookies(text, domain: WebLoginSiteSpec.forMode(mode)?.domain ?? "")
+            let cookies = parseCookies(text, domain: ModeRegistry.shared.webLogins(for: mode).first?.domains.first ?? "")
             guard !cookies.isEmpty else {
                 if let presenter { ToastPresenter.show("没有读到 Cookie", in: presenter) }
                 return
@@ -180,135 +186,13 @@ enum AuthLoginFlow {
     }
 }
 
-/// A site whose own login page the app can show (as tv/android WebLoginSite, plus Bilibili).
-struct WebLoginSiteSpec: Sendable {
-    let domain: String
-    let extraDomains: [String]
-    let oauthDomains: [String]
-    let loginURL: URL
-    let sessionCookies: Set<String>
-    let requiredCookies: Set<String>
-    /// What the login methods call it.
-    var title = "内置网页登录"
-    /// Where on the page to sign in, for a site whose login page is its home page, wider than a phone.
-    var hint: String? = nil
-    /// Visitors get a session cookie too, which the core turns down.
-    var visitorsHaveSession = false
-    /// How long after the session cookie the site goes on writing the others the core needs.
-    var settleSeconds = 0
-    /// Reads the login of a site that keeps a token in the page's storage, not a cookie; "" while signed out.
-    var tokenJS: String? = nil
-
-    private static let topRight = "向左滑动页面，点右上角的「登录」"
-    private static let googleAndApple = ["google.com", "googleusercontent.com", "gstatic.com", "apple.com", "icloud.com"]
-    private static let qqAndWeibo = ["qq.com", "weibo.com"]
-
-    init(
-        domain: String,
-        extraDomains: [String] = [],
-        oauthDomains: [String] = [],
-        loginURL: URL,
-        sessionCookies: Set<String>,
-        requiredCookies: Set<String> = []
-    ) {
-        self.domain = domain
-        self.extraDomains = extraDomains
-        self.oauthDomains = oauthDomains
-        self.loginURL = loginURL
-        self.sessionCookies = sessionCookies
-        self.requiredCookies = requiredCookies
-    }
-
-    /// Every site to sign in to for `mode`: MyLive has two.
-    static func all(for mode: ModeID) -> [WebLoginSiteSpec] {
-        guard mode == .live else { return [forMode(mode)].compactMap { $0 } }
-        var huya = WebLoginSiteSpec(
-            domain: "huya.com", oauthDomains: qqAndWeibo, loginURL: URL(string: "https://www.huya.com/")!,
-            sessionCookies: ["udb_biztoken", "udb_l", "udb_n"]
-        )
-        huya.title = "虎牙网页登录"
-        huya.hint = topRight
-        huya.settleSeconds = 3
-        var douyu = WebLoginSiteSpec(
-            domain: "douyu.com", oauthDomains: qqAndWeibo,
-            loginURL: URL(string: "https://passport.douyu.com/index/login?passport_reg_callback=PASSPORT_REG_SUCCESS_CALLBACK&passport_login_callback=PASSPORT_LOGIN_SUCCESS_CALLBACK&passport_close_callback=PASSPORT_CLOSE_CALLBACK&passport_dp_callback=PASSPORT_DP_CALLBACK&type=login&client_id=1&state=https%3A%2F%2Fwww.douyu.com%2F")!,
-            sessionCookies: ["acf_auth", "wan_auth37wan"]
-        )
-        douyu.title = "斗鱼网页登录"
-        return [huya, douyu]
-    }
-
-    static func forMode(_ mode: ModeID) -> WebLoginSiteSpec? {
-        switch mode {
-        case .douyin:
-            return WebLoginSiteSpec(domain: "douyin.com", loginURL: URL(string: "https://www.douyin.com/user/self")!, sessionCookies: ["sessionid"])
-        case .tiktok:
-            return WebLoginSiteSpec(domain: "tiktok.com", loginURL: URL(string: "https://www.tiktok.com/login")!, sessionCookies: ["sessionid", "sessionid_ss", "sid_tt"])
-        case .fanqie:
-            return WebLoginSiteSpec(
-                domain: "fanqienovel.com", loginURL: URL(string: "https://fanqienovel.com/main/writer/login")!,
-                sessionCookies: ["sessionid", "sessionid_ss", "sid_tt", "sid_guard", "sid_ucp_v1", "ssid_ucp_v1", "tt_sessionid", "uid_tt", "uid_tt_ss"]
-            )
-        case .ximalaya:
-            return WebLoginSiteSpec(domain: "ximalaya.com", loginURL: URL(string: "https://passport.ximalaya.com/page/web/login")!, sessionCookies: ["1&_token", "1%26_token", "_token"])
-        case .bili:
-            return WebLoginSiteSpec(domain: "bilibili.com", loginURL: URL(string: "https://passport.bilibili.com/login")!, sessionCookies: ["SESSDATA"])
-        case .twitter:
-            return WebLoginSiteSpec(
-                domain: "x.com",
-                extraDomains: ["twitter.com"],
-                oauthDomains: googleAndApple,
-                loginURL: URL(string: "https://x.com/i/flow/login?redirect_after_login=%2F")!,
-                sessionCookies: ["auth_token"],
-                requiredCookies: ["auth_token", "ct0"]
-            )
-        case .ins:
-            return WebLoginSiteSpec(
-                domain: "instagram.com",
-                oauthDomains: ["facebook.com"],
-                loginURL: URL(string: "https://www.instagram.com/accounts/login/")!,
-                sessionCookies: ["sessionid"]
-            )
-        case .xhs:
-            var site = WebLoginSiteSpec(
-                domain: "xiaohongshu.com", extraDomains: ["rednote.com"],
-                loginURL: URL(string: "https://www.xiaohongshu.com/login")!, sessionCookies: ["web_session"]
-            )
-            site.visitorsHaveSession = true
-            return site
-        case "zhihu":
-            return WebLoginSiteSpec(
-                domain: "zhihu.com", oauthDomains: qqAndWeibo, loginURL: URL(string: "https://www.zhihu.com/signin")!,
-                sessionCookies: ["z_c0"]
-            )
-        case "reddit":
-            return WebLoginSiteSpec(
-                domain: "reddit.com", oauthDomains: googleAndApple, loginURL: URL(string: "https://www.reddit.com/login/")!,
-                sessionCookies: ["reddit_session"]
-            )
-        case .renren:
-            var site = WebLoginSiteSpec(domain: "yichengwlkj.com", loginURL: URL(string: "https://mh.yichengwlkj.com/pc")!, sessionCookies: [])
-            site.hint = topRight
-            site.tokenJS = """
-            (() => {
-              const raw = localStorage.getItem("token") || sessionStorage.getItem("token") || "";
-              let token = raw;
-              try { const box = JSON.parse(raw); token = box && (box.value || box.token) || box; } catch {}
-              return typeof token === "string" ? token.replace(/^bearer /i, "").trim() : "";
-            })()
-            """
-            return site
-        default:
-            return nil
-        }
-    }
-
+extension CoreWebLogin {
     func owns(host: String) -> Bool {
-        Self.matches(host: host, domain: domain) || extraDomains.contains { Self.matches(host: host, domain: $0) }
+        domains.contains { Self.matches(host: host, domain: $0) }
     }
 
     func allowsNavigation(host: String) -> Bool {
-        owns(host: host) || oauthDomains.contains { Self.matches(host: host, domain: $0) }
+        owns(host: host) || popupHosts.contains { Self.matches(host: host, domain: $0) }
     }
 
     private static func matches(host: String, domain: String) -> Bool {
@@ -324,7 +208,7 @@ struct WebLoginSiteSpec: Sendable {
                 .filter { owns(host: WebLoginSite.normalized($0.domain)) && !$0.value.isEmpty }
                 .map(\.name)
         )
-        return requiredCookies.isSubset(of: present)
+        return present.isSuperset(of: requiredCookies)
     }
 }
 
@@ -334,6 +218,8 @@ struct WebLoginSiteSpec: Sendable {
 @MainActor
 final class QRLoginViewController: UIViewController {
     private let mode: ModeID
+    /// Which of the mode's `qrLogins` it is, nil for a mode with a single one.
+    private let site: CoreQRLogin?
     private let store: AppStore
     private let imageView = UIImageView()
     private let hintLabel = UILabel()
@@ -347,8 +233,9 @@ final class QRLoginViewController: UIViewController {
     private var pollTask: Task<Void, Never>?
     private var verificationURL: URL?
 
-    init(mode: ModeID, store: AppStore) {
+    init(mode: ModeID, site: CoreQRLogin? = nil, store: AppStore) {
         self.mode = mode
+        self.site = site
         self.store = store
         super.init(nibName: nil, bundle: nil)
     }
@@ -359,7 +246,7 @@ final class QRLoginViewController: UIViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        title = "登录 \(mode.label)"
+        title = site?.title ?? "登录 \(mode.label)"
         view.backgroundColor = Theme.canvas
         navigationItem.leftBarButtonItem = UIBarButtonItem(systemItem: .close, primaryAction: UIAction { [weak self] _ in
             self?.dismiss(animated: true)
@@ -443,7 +330,7 @@ final class QRLoginViewController: UIViewController {
             guard let self else { return }
             do {
                 let client = try await self.store.client()
-                let session = try await client.qrStart(mode: mode)
+                let session = try await client.qrStart(mode: mode, site: self.site?.id)
                 guard !Task.isCancelled else { return }
                 self.show(session)
                 try await self.poll(client: client, mode: mode, session: session)
@@ -582,7 +469,7 @@ final class WebLoginViewController: UIViewController, WKNavigationDelegate, WKUI
     static let twitterSafariStubJS = "if (location.hostname === 'x.com' || location.hostname.endsWith('.x.com') || location.hostname === 'twitter.com' || location.hostname.endsWith('.twitter.com')) { window.SchemaDataExtractor = window.SchemaDataExtractor || {}; window.MicrodataExtractor = window.MicrodataExtractor || {}; }"
 
     private let mode: ModeID
-    private let site: WebLoginSiteSpec
+    private let site: CoreWebLogin
     private let store: AppStore
     /// Set when a 抖音 login made on this device is to replace one that cannot sign its reads (#1704); run once it is in.
     private let onReplaced: (@MainActor () -> Void)?
@@ -598,11 +485,41 @@ final class WebLoginViewController: UIViewController, WKNavigationDelegate, WKUI
         didSet { importing ? store.endSignIn(on: self) : store.beginSignIn(to: mode, on: self) }
     }
 
-    /// Google signs no one in on a page whose browser is not the one it says.
-    private static func isSafari(_ mode: ModeID) -> Bool { mode == .twitter || mode == "reddit" }
+    /// The website data of the pages that go through the overseas proxy, apart from the rest's: a proxy is set on
+    /// all of a data store's traffic, and the default one also serves 抖音.
+    static func overseasData(proxy raw: String) -> WKWebsiteDataStore {
+        guard #available(iOS 17.0, macCatalyst 17.0, *), let proxy = proxyConfiguration(raw) else { return .default() }
+        let store = WKWebsiteDataStore(forIdentifier: UUID(uuidString: "6E0D0E5B-6B0B-4C0E-9D53-0F6E5B7C1A24")!)
+        store.proxyConfigurations = [proxy]
+        return store
+    }
 
-    static func configure(_ configuration: WKWebViewConfiguration, for mode: ModeID) -> String? {
-        if isSafari(mode) {
+    /// Settings' proxy URL, HTTP(S) or SOCKS5, as the web views take it.
+    @available(iOS 17.0, macCatalyst 17.0, *)
+    static func proxyConfiguration(_ raw: String) -> ProxyConfiguration? {
+        guard let url = URLComponents(string: raw.trimmingCharacters(in: .whitespacesAndNewlines)),
+              let host = url.host, !host.isEmpty else { return nil }
+        let scheme = url.scheme?.lowercased() ?? ""
+        let socks = scheme.hasPrefix("socks5")
+        guard socks || scheme == "http" || scheme == "https",
+              let number = UInt16(exactly: url.port ?? (socks ? 1080 : scheme == "https" ? 443 : 80)), number > 0,
+              let port = NWEndpoint.Port(rawValue: number)
+        else { return nil }
+        let endpoint = NWEndpoint.hostPort(host: NWEndpoint.Host(host.trimmingCharacters(in: ["[", "]"])), port: port)
+        var proxy = socks ? ProxyConfiguration(socksv5Proxy: endpoint)
+            : ProxyConfiguration(httpCONNECTProxy: endpoint, tlsOptions: scheme == "https" ? NWProtocolTLS.Options() : nil)
+        if let user = url.user { proxy.applyCredential(username: user, password: url.password ?? "") }
+        proxy.allowFailover = true // a proxy app that is off, with a system VPN on
+        return proxy
+    }
+
+    /// Whether anything on the page tells of a login, or only the user does.
+    private var tellsLogin: Bool { !site.sessionCookies.isEmpty || !site.tokenJs.isEmpty }
+
+    /// Returns the user agent the page claims, nil for the web view's own.
+    static func configure(_ configuration: WKWebViewConfiguration, for site: CoreWebLogin, mode: ModeID) -> String? {
+        if !site.userAgent.isEmpty { return site.userAgent }
+        if site.nativeUserAgent {
             // Present genuine Mobile Safari to accounts.google.com and appleid.apple.com
             // instead of an overridden desktop Chrome UA, and scope the x-web stub to
             // top-level x.com / twitter.com frames only.
@@ -619,7 +536,7 @@ final class WebLoginViewController: UIViewController, WKNavigationDelegate, WKUI
         return NativeReverseBridge.desktopUserAgent
     }
 
-    init(mode: ModeID, site: WebLoginSiteSpec, store: AppStore, onReplaced: (@MainActor () -> Void)? = nil) {
+    init(mode: ModeID, site: CoreWebLogin, store: AppStore, onReplaced: (@MainActor () -> Void)? = nil) {
         self.mode = mode
         self.site = site
         self.store = store
@@ -634,7 +551,7 @@ final class WebLoginViewController: UIViewController, WKNavigationDelegate, WKUI
     override func viewDidLoad() {
         super.viewDidLoad()
         title = "\(mode.label) 网页登录"
-        navigationItem.prompt = site.hint
+        navigationItem.prompt = !site.hint.isEmpty ? site.hint : tellsLogin ? nil : "登录成功后，点右上角的「完成」"
         view.backgroundColor = Theme.canvas
         navigationItem.leftBarButtonItem = UIBarButtonItem(systemItem: .close, primaryAction: UIAction { [weak self] _ in
             self?.dismiss(animated: true)
@@ -644,8 +561,8 @@ final class WebLoginViewController: UIViewController, WKNavigationDelegate, WKUI
         })
 
         let configuration = WKWebViewConfiguration()
-        configuration.websiteDataStore = .default()
-        let customUA = Self.configure(configuration, for: mode)
+        configuration.websiteDataStore = site.proxied ? Self.overseasData(proxy: store.settings.overseasProxyURL) : .default()
+        let customUA = Self.configure(configuration, for: site, mode: mode)
         webView = WKWebView(frame: .zero, configuration: configuration)
         webView.customUserAgent = customUA
         webView.navigationDelegate = self
@@ -678,7 +595,7 @@ final class WebLoginViewController: UIViewController, WKNavigationDelegate, WKUI
             if onReplaced != nil { await store.forgetDouyinWebLogin() }
             initialSessions = sessionValues(await cookieStore.allCookies())
             cookieStore.add(self)
-            webView.load(URLRequest(url: site.loginURL))
+            if let url = URL(string: site.url) { webView.load(URLRequest(url: url)) }
         }
     }
 
@@ -702,7 +619,7 @@ final class WebLoginViewController: UIViewController, WKNavigationDelegate, WKUI
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        guard site.tokenJS != nil else {
+        guard !site.tokenJs.isEmpty else {
             Task { await importIfSignedIn(manual: false) }
             return
         }
@@ -717,7 +634,7 @@ final class WebLoginViewController: UIViewController, WKNavigationDelegate, WKUI
     }
 
     private func tokenValues() async -> [String: String] {
-        guard let js = site.tokenJS, let token = try? await webView.evaluateJavaScript(js) as? String, !token.isEmpty else { return [:] }
+        guard !site.tokenJs.isEmpty, let token = try? await webView.evaluateJavaScript(site.tokenJs) as? String, !token.isEmpty else { return [:] }
         return ["token": token]
     }
 
@@ -752,13 +669,11 @@ final class WebLoginViewController: UIViewController, WKNavigationDelegate, WKUI
             let safeOrigin = (url.port == nil || url.port == 443) && url.user == nil && url.password == nil
             guard scheme == "https", safeOrigin, site.allowsNavigation(host: url.host ?? "") else { return nil }
         }
-        if Self.isSafari(mode) {
+        if site.nativeUserAgent {
             configuration.applicationNameForUserAgent = Self.twitterSafariApplicationName
         }
         let popup = WKWebView(frame: webView.bounds, configuration: configuration)
-        if !Self.isSafari(mode) {
-            popup.customUserAgent = NativeReverseBridge.desktopUserAgent
-        }
+        popup.customUserAgent = webView.customUserAgent
         popup.navigationDelegate = self
         popup.uiDelegate = self
         popup.translatesAutoresizingMaskIntoConstraints = false
@@ -784,16 +699,16 @@ final class WebLoginViewController: UIViewController, WKNavigationDelegate, WKUI
 
     private func sessionValues(_ cookies: [HTTPCookie]) -> [String: String] {
         var values: [String: String] = [:]
-        for cookie in cookies where site.owns(host: WebLoginSite.normalized(cookie.domain)) && site.sessionCookies.contains(cookie.name) && !cookie.value.isEmpty {
+        for cookie in cookies where site.owns(host: WebLoginSite.normalized(cookie.domain)) && (!tellsLogin || site.sessionCookies.contains(cookie.name)) && !cookie.value.isEmpty {
             values[cookie.name] = cookie.value
         }
         return values
     }
 
     private func importIfSignedIn(manual: Bool) async {
-        guard !importing else { return }
+        guard !importing, manual || tellsLogin else { return }
         var owned = await ownedCookies()
-        let sessions = site.tokenJS == nil ? sessionValues(owned) : await tokenValues()
+        let sessions = site.tokenJs.isEmpty ? sessionValues(owned) : await tokenValues()
         let fresh = sessions.contains { initialSessions[$0.key] != $0.value }
         let hasRequired = site.hasRequiredCookies(owned)
         guard hasRequired && (fresh || (manual && !sessions.isEmpty)) else {
@@ -802,8 +717,8 @@ final class WebLoginViewController: UIViewController, WKNavigationDelegate, WKUI
         }
         guard !importing else { return } // another call got here while this one read the page
         importing = true
-        if site.settleSeconds > 0 {
-            try? await Task.sleepCompat(seconds: site.settleSeconds)
+        if site.settleSec > 0 {
+            try? await Task.sleepCompat(seconds: site.settleSec)
             owned = await ownedCookies()
         }
         let cookies = owned.map { cookie in
@@ -816,7 +731,7 @@ final class WebLoginViewController: UIViewController, WKNavigationDelegate, WKUI
         }
         do {
             let state: CoreAuthState
-            if let token = sessions["token"], site.tokenJS != nil {
+            if let token = sessions["token"], !site.tokenJs.isEmpty {
                 state = try await store.importToken(token, for: mode)
             } else {
                 state = try await store.importCookies(cookies, for: mode)
@@ -835,12 +750,12 @@ final class WebLoginViewController: UIViewController, WKNavigationDelegate, WKUI
             }
         } catch {
             importing = false
-            if site.visitorsHaveSession, !manual {
+            if site.visitorSession, !manual {
                 initialSessions = sessions // the visitor's: wait for the next, which may be there by now
                 await importIfSignedIn(manual: false)
                 return
             }
-            if site.tokenJS != nil { initialSessions = sessions } // polled every second: say so once
+            if !site.tokenJs.isEmpty { initialSessions = sessions } // polled every second: say so once
             ToastPresenter.show("导入登录失败：\(error.localizedDescription)", in: self)
         }
     }

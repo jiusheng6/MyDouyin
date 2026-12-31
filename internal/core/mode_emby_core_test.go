@@ -946,3 +946,32 @@ func TestEmbyEpisodeWordingForPhones(t *testing.T) {
 		}
 	}
 }
+
+// #1830: phones get an episode a plugin marks locked as such, with its note,
+// and the next one offered is the next that plays.
+func TestPluginLockedEpisodeForPhones(t *testing.T) {
+	mediaSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.ServeContent(w, r, "video.mp4", time.Time{}, strings.NewReader("FAKE-MP4-BYTES"))
+	}))
+	t.Cleanup(mediaSrv.Close)
+	c := startCore(t, Config{})
+	registerFakeEmby(t, c, embyTestManifest(), &fakeEmbyInstance{
+		detailCard: plugin.CatalogCard{ID: "s", Title: "连载剧", ContentKind: "series"},
+		episodes: []plugin.EpisodeItem{
+			{ID: "a", Token: "a", Number: 1, Title: "第1集"},
+			{ID: "b", Number: 2, Title: "第2集", Locked: true, Note: "未更新"},
+			{ID: "c", Token: "c", Number: 3, Title: "第3集"},
+		},
+		resolved: plugin.ResolvedStream{StreamURL: mediaSrv.URL + "/v.mp4", URLKind: "mp4"},
+	})
+	var sess PlaySession
+	if st := call(t, c, http.MethodPost, "/api/v1/play", PlayRequest{Source: "emby_test", ID: "s"}, &sess); st != http.StatusOK {
+		t.Fatalf("play status = %d", st)
+	}
+	if len(sess.Episodes) != 3 || !sess.Episodes[1].Locked || sess.Episodes[1].Note != "未更新" {
+		t.Fatalf("episodes = %+v", sess.Episodes)
+	}
+	if sess.NextCard == nil || sess.NextCard.Episode != 3 {
+		t.Fatalf("next = %+v, want episode 3", sess.NextCard)
+	}
+}

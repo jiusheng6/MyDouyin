@@ -8,6 +8,8 @@ import (
 	"path"
 	"strings"
 	"time"
+
+	"douyin/internal/plugin"
 )
 
 var coreNonPluginSessionFiles = map[string]bool{
@@ -206,15 +208,30 @@ func decodeCookieDisplay(raw string) string {
 	return s
 }
 
+// InspectPluginSessionOf is InspectPluginSession by the login cookies the
+// plugin's manifest in reg declares, where it declares any. reg may be nil.
+func InspectPluginSessionOf(reg *plugin.Registry, pluginID string, raw []byte) PluginSessionInfo {
+	if reg != nil {
+		if m, ok := reg.Manifest(pluginID); ok {
+			return inspectPluginSession(m.EffectiveAuth(), raw)
+		}
+	}
+	return InspectPluginSession(pluginID, raw)
+}
+
 // InspectPluginSession inspects a <pluginId>-session.json payload and reports
-// whether it contains a valid authenticated session for pluginID.
+// whether it contains a valid authenticated session for pluginID. An official
+// plugin's is judged by the manifest the app ships, installed or not.
 func InspectPluginSession(pluginID string, raw []byte) PluginSessionInfo {
+	return inspectPluginSession(plugin.Manifest{ID: pluginID}.EffectiveAuth(), raw)
+}
+
+func inspectPluginSession(auth *plugin.AuthSpec, raw []byte) PluginSessionInfo {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("{}")) || bytes.Equal(trimmed, []byte("[]")) || bytes.Equal(trimmed, []byte("null")) {
 		return PluginSessionInfo{}
 	}
 
-	id := strings.ToLower(strings.TrimSpace(pluginID))
 	now := time.Now()
 	cookies := map[string]string{}
 	var (
@@ -255,8 +272,10 @@ func InspectPluginSession(pluginID string, raw []byte) PluginSessionInfo {
 		if legacyCookie != "" {
 			if strings.Contains(legacyCookie, "=") {
 				addCookiePairsFromHeader(cookies, legacyCookie)
-			} else if id == "dongpian" && cookies["ai_movie_session"] == "" {
-				cookies["ai_movie_session"] = legacyCookie
+			} else if auth != nil && len(auth.SessionCookies) == 1 && cookies[auth.SessionCookies[0]] == "" {
+				// Session files from before the cookies list hold the bare
+				// value of the plugin's one session cookie.
+				cookies[auth.SessionCookies[0]] = legacyCookie
 			}
 		}
 		var obj map[string]json.RawMessage
@@ -293,65 +312,20 @@ func InspectPluginSession(pluginID string, raw []byte) PluginSessionInfo {
 
 	explicitLoggedOut := isAuthenticated != nil && !*isAuthenticated
 
-	switch id {
-	case "twitter":
-		if cookieLookup(cookies, "auth_token") != "" && cookieLookup(cookies, "ct0") != "" {
-			twid := strings.TrimPrefix(decodeCookieDisplay(cookieLookup(cookies, "twid")), "u=")
-			return PluginSessionInfo{
-				LoggedIn: true,
-				Username: firstNonEmptyStr(nickname, userID, twid, "已导入 Cookie"),
-			}
+	present, declared := auth.SessionPresent(func(name string) bool { return cookieLookup(cookies, name) != "" })
+	if declared {
+		// A visitor's session cookie counts once the plugin knows whose it is.
+		visitor := explicitLoggedOut || isAuthenticated == nil && anonymousID != ""
+		if !present || auth.VisitorSession && visitor && userID == "" && nickname == "" {
+			return PluginSessionInfo{}
 		}
-		return PluginSessionInfo{}
-
-	case "ins":
-		if cookieLookup(cookies, "sessionid") != "" {
-			return PluginSessionInfo{
-				LoggedIn: true,
-				Username: firstNonEmptyStr(nickname, userID, cookieLookup(cookies, "ds_user_id"), "已导入 Cookie"),
-			}
+		twid := strings.TrimPrefix(decodeCookieDisplay(cookieLookup(cookies, "twid")), "u=")
+		return PluginSessionInfo{
+			LoggedIn: true,
+			Username: firstNonEmptyStr(nickname, userID, twid, cookieLookup(cookies, "ds_user_id"),
+				decodeCookieDisplay(cookieLookup(cookies, "wr_name")), cookieLookup(cookies, "wr_vid"),
+				cookieLookup(cookies, "nickname"), cookieLookup(cookies, "uid"), "已导入 Cookie"),
 		}
-		return PluginSessionInfo{}
-
-	case "xhs":
-		// Guest XHS activation can store a guest web_session with is_authenticated=false.
-		if cookieLookup(cookies, "web_session") != "" && (!explicitLoggedOut || userID != "" || nickname != "") {
-			return PluginSessionInfo{
-				LoggedIn: true,
-				Username: firstNonEmptyStr(nickname, userID, "已导入 Cookie"),
-			}
-		}
-		return PluginSessionInfo{}
-
-	case "zhihu":
-		if cookieLookup(cookies, "z_c0") != "" {
-			return PluginSessionInfo{
-				LoggedIn: true,
-				Username: firstNonEmptyStr(nickname, userID, "已导入 Cookie"),
-			}
-		}
-		return PluginSessionInfo{}
-
-	case "weread":
-		if cookieLookup(cookies, "wr_skey") != "" && cookieLookup(cookies, "wr_vid") != "" {
-			return PluginSessionInfo{
-				LoggedIn: true,
-				Username: firstNonEmptyStr(nickname, userID, decodeCookieDisplay(cookieLookup(cookies, "wr_name")), cookieLookup(cookies, "wr_vid"), "已导入 Cookie"),
-			}
-		}
-		return PluginSessionInfo{}
-
-	case "dongpian":
-		authed := (isAuthenticated != nil && *isAuthenticated) ||
-			(isAuthenticated == nil && anonymousID == "") ||
-			userID != "" || nickname != ""
-		if authed && (cookieLookup(cookies, "ai_movie_session") != "" || legacyCookie != "" || len(cookies) > 0) {
-			return PluginSessionInfo{
-				LoggedIn: true,
-				Username: firstNonEmptyStr(nickname, userID, "已导入 Cookie"),
-			}
-		}
-		return PluginSessionInfo{}
 	}
 
 	// Generic external or future CapCookieAuth plugins.

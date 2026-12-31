@@ -113,7 +113,16 @@ func probeGstInspect() (hwDecoders, error) {
 		}
 		listed.Write(out)
 	}
-	return hwDecodersFrom(gstInspectHas(listed.String())), nil
+	hw := hwDecodersFrom(gstInspectHas(listed.String()))
+	// Rockchip's mppvideodec handles several codecs. Its name alone
+	// doesn't tell us whether this build accepts HEVC.
+	if !hw.hevc {
+		cmd := exec.CommandContext(ctx, tool, "--no-colors", "mppvideodec")
+		cmd.Env = append(os.Environ(), "LC_ALL=C")
+		out, err := cmd.Output()
+		hw.hevc = err == nil && gstInspectHEVCSink(string(out))
+	}
+	return hw, nil
 }
 
 func probeGstRegistry() (hwDecoders, error) {
@@ -614,7 +623,7 @@ func (l *Live) SetVolume(volume float64) {
 	if l.closed || l.vp == nil {
 		return
 	}
-	l.userVol = max(0, min(MaxVolumeGain, volume))
+	l.userVol = max(0, min(MaxVolumeBoost, volume))
 	l.applyVolumeLocked()
 }
 

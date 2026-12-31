@@ -16,8 +16,6 @@ import (
 	"douyin/internal/hub"
 )
 
-const maxNonFavoriteHistory = 200
-
 // Ahead reports whether episode ep at pos is further into a series than
 // episode otherEp at otherPos: a later episode, or further into the same one.
 func Ahead(ep int, pos time.Duration, otherEp int, otherPos time.Duration) bool {
@@ -50,7 +48,7 @@ func ShouldPreferCloudProgress(local WatchEntry, hasLocal bool, cloud CloudProgr
 func (e WatchEntry) replays(index int, pos, dur time.Duration, at time.Time) bool {
 	dur = cmp.Or(e.Duration, dur)
 	return index == e.EpisodeIndex && PlayedThrough(pos, dur) &&
-		e.Position > 0 && !PlayedThrough(e.Position, dur) &&
+		e.Position > 0 && !StartsOver(e.Position, dur) &&
 		(e.Done[index] || e.UpdatedAt.After(at))
 }
 
@@ -118,7 +116,6 @@ func (s *HistoryStore) MergeCloudHistory(items []CloudProgress) int {
 		}
 	}
 	if changed > 0 {
-		s.pruneLocked()
 		s.scheduleSaveLocked()
 	}
 	return changed
@@ -213,6 +210,17 @@ func PlayedThrough(pos, dur time.Duration) bool {
 	return dur > 0 && pos >= dur-EpisodeTail
 }
 
+// restartTail is how near its end an episode left there starts over. It is
+// shorter than EpisodeTail: the last seconds of a one-minute episode are still
+// worth going back to, though the episode counts as watched (#1895).
+const restartTail = 3 * time.Second
+
+// StartsOver reports whether an episode dur long, left at pos, plays from its
+// start when opened again.
+func StartsOver(pos, dur time.Duration) bool {
+	return dur > 0 && pos >= dur-restartTail
+}
+
 // SeriesDone reports whether the whole series is watched (#343): its record
 // is at the last episode, however far into it (#346), or was watched to the
 // end before and has no episode since, whichever one plays again (#1518).
@@ -303,7 +311,7 @@ func (e *WatchEntry) SetEpisodeProgress(id string, index int, pos time.Duration)
 	if id == "" {
 		return
 	}
-	if PlayedThrough(pos, e.Duration) {
+	if StartsOver(pos, e.Duration) {
 		delete(e.Positions, id)
 		return
 	}
@@ -317,12 +325,12 @@ func (e *WatchEntry) SetEpisodeProgress(id string, index int, pos time.Duration)
 func (e WatchEntry) ResumePosition(ep Episode) time.Duration {
 	pos := e.Positions[ep.ID]
 	if ep.ID != "" && e.EpisodeID == ep.ID || e.EpisodeID == "" && ep.Index > 0 && ep.Index == e.EpisodeIndex {
-		if PlayedThrough(e.Position, e.Duration) {
+		if StartsOver(e.Position, e.Duration) {
 			return 0
 		}
 		pos = e.Position
 	}
-	if PlayedThrough(pos, ep.Duration) {
+	if StartsOver(pos, ep.Duration) {
 		return 0
 	}
 	return pos
@@ -394,6 +402,16 @@ type historyFile struct {
 	Hidden  map[string]time.Time `json:"hidden,omitempty"`
 
 	Unfollowed map[string]time.Time `json:"unfollowed,omitempty"`
+
+	WatchTime watchTime `json:"watchTime,omitzero"`
+}
+
+// watchTime is how long episodes played here (#1903): in all, and on Day, the
+// last local date one did.
+type watchTime struct {
+	Day   string        `json:"day"`
+	Today time.Duration `json:"today"`
+	Total time.Duration `json:"total"`
 }
 
 type HistoryStore struct {
@@ -412,6 +430,7 @@ type HistoryStore struct {
 	writeFn  func(path string, data []byte) error
 
 	unfollowed map[string]time.Time
+	watched    watchTime
 }
 
 func NewHistoryStore(path string) (*HistoryStore, error) {
@@ -454,7 +473,34 @@ func NewHistoryStore(path string) (*HistoryStore, error) {
 	for id, at := range payload.Unfollowed {
 		s.unfollowed[id] = at
 	}
+	s.watched = payload.WatchTime
 	return s, nil
+}
+
+// AddWatchTime counts d more of an episode played. It goes to disk with the
+// progress saved every few seconds of playback, or at Flush.
+func (s *HistoryStore) AddWatchTime(d time.Duration) {
+	if d <= 0 {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if day := s.now().Format(time.DateOnly); s.watched.Day != day {
+		s.watched.Day, s.watched.Today = day, 0
+	}
+	s.watched.Today += d
+	s.watched.Total += d
+	s.dirty = true
+}
+
+// WatchTime is how long episodes played here today, and in all.
+func (s *HistoryStore) WatchTime() (today, total time.Duration) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.watched.Day == s.now().Format(time.DateOnly) {
+		today = s.watched.Today
+	}
+	return today, s.watched.Total
 }
 
 func (s *HistoryStore) RecordProgress(series Series, ep Episode, pos time.Duration) error {
@@ -550,7 +596,6 @@ func (s *HistoryStore) recordProgressMemory(series Series, ep Episode, pos time.
 	delete(s.hidden, series.ID)
 	delete(s.unfollowed, series.ID)
 	s.entries[series.ID] = entry
-	s.pruneLocked()
 	if async {
 		s.scheduleSaveLocked()
 	} else {
@@ -652,7 +697,6 @@ func (s *HistoryStore) ToggleFavorite(series Series) (bool, error) {
 			entry.Positions = map[string]time.Duration{}
 		}
 		s.entries[series.ID] = entry
-		s.pruneLocked()
 	}
 	s.dirty = true
 	favorited := entry.Favorited
@@ -764,6 +808,19 @@ func (s *HistoryStore) RemoveHistory(seriesID string) error {
 	return s.flushOnce()
 }
 
+// ClearHistory clears this viewer's progress in one write, keeping favorites.
+func (s *HistoryStore) ClearHistory() error {
+	s.mu.Lock()
+	at := s.now()
+	for id, entry := range s.entries {
+		if hasWatchHistory(entry) {
+			s.removeLocked(id, at)
+		}
+	}
+	s.mu.Unlock()
+	return s.flushOnce()
+}
+
 func (s *HistoryStore) removeLocked(seriesID string, at time.Time) {
 	s.hidden[seriesID] = at
 	if entry := s.entries[seriesID]; entry.Favorited {
@@ -850,12 +907,13 @@ func (s *HistoryStore) flushOnce() error {
 	}
 	hidden := maps.Clone(s.hidden)
 	unfollowed := maps.Clone(s.unfollowed)
+	watched := s.watched
 	s.dirty = false
 	writeFn := s.writeFn
 	s.mu.Unlock()
 
 	sortEntriesNewestFirst(entries)
-	data, err := json.Marshal(historyFile{Entries: entries, Hidden: hidden, Unfollowed: unfollowed})
+	data, err := json.Marshal(historyFile{Entries: entries, Hidden: hidden, Unfollowed: unfollowed, WatchTime: watched})
 	if err != nil {
 		return err
 	}
@@ -889,22 +947,6 @@ func atomicWriteFile(path string, data []byte) error {
 		return err
 	}
 	return os.Rename(tmpName, path)
-}
-
-func (s *HistoryStore) pruneLocked() {
-	nonFav := make([]WatchEntry, 0)
-	for _, entry := range s.entries {
-		if !entry.Favorited {
-			nonFav = append(nonFav, entry)
-		}
-	}
-	if len(nonFav) <= maxNonFavoriteHistory {
-		return
-	}
-	sortEntriesNewestFirst(nonFav)
-	for _, drop := range nonFav[maxNonFavoriteHistory:] {
-		delete(s.entries, drop.SeriesID)
-	}
 }
 
 func mergeSeriesMeta(entry *WatchEntry, series Series) {

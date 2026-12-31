@@ -16,18 +16,26 @@ import coil3.disk.DiskCache
 import coil3.fetch.SourceFetchResult
 import coil3.gif.AnimatedImageDecoder
 import coil3.gif.GifDecoder
+import coil3.intercept.Interceptor
 import coil3.memory.MemoryCache
+import coil3.network.ConnectivityChecker
+import coil3.network.HttpException
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
+import coil3.request.ErrorResult
 import coil3.request.ImageRequest
 import coil3.request.Options
 import coil3.request.crossfade
 import coil3.size.pxOrElse
 import dev.margbug.mydouyin.tv.core.CoreClient
 import dev.margbug.mydouyin.tv.ui.detectIsTvDevice
+import java.io.IOException
 import java.nio.ByteBuffer
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import okhttp3.Dispatcher
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okio.BufferedSource
 import okio.Path.Companion.toOkioPath
@@ -47,8 +55,23 @@ internal fun buildAcceptHeader(sdkInt: Int, heifEnabled: Boolean): String = buil
     append("image/webp,image/jpeg,image/png;q=0.9")
 }
 
+/**
+ * What the disk cache keeps the cover at [url] under: the picture and the format asked for, without what changes
+ * while the picture does not. Each start of the core has another token and port, and the CDN signs a cover anew in
+ * every answer, so by its whole URL no cover outlived the app and all were downloaded again (#1819).
+ */
+internal fun coverCacheKey(url: String): String {
+    val proxied = url.toHttpUrlOrNull()?.takeIf { it.encodedPath == "/api/v1/image" } ?: return url
+    val picture = proxied.queryParameter("url")?.toHttpUrlOrNull() ?: return url
+    val unsigned = if (picture.queryParameter("x-signature") == null) picture
+    else picture.newBuilder().removeAllQueryParameters("x-signature").removeAllQueryParameters("x-expires").build()
+    return listOf(proxied.queryParameter("source"), proxied.queryParameter("format"), unsigned).joinToString("|")
+}
+
 object CoverImages {
-    internal val heifSupported by lazy { AtomicBoolean(probePlatformHeif()) }
+    /** False until the platform has decoded the probe; the core sends JPEG till then. */
+    internal val heifSupported = AtomicBoolean(false)
+    @Volatile private var heifProbing = false
 
     private const val DISK_CACHE_DIR = "covers-v2"
 
@@ -95,34 +118,114 @@ object CoverImages {
 
     private const val COVER_MAX_REQUESTS = 8
 
+    @Volatile private var diskUnavailable = false
+    private var started = 0
+    private var successes = 0
+    private var failures = 0
+    private var firstError = ""
+    private var lastError = ""
+
+    @Synchronized
+    internal fun diagnostics(): String = buildString {
+        append("封面请求（本次运行）  成功 $successes  失败 $failures")
+        val open = started - successes - failures
+        if (open > 0) append("  未完成（含滑走取消） $open")
+        if (heifProbing) append("  HEIF 探测未返回")
+        if (diskUnavailable) append("  磁盘缓存不可用，仅用内存")
+        if (failures > 0) append("\n首次失败  $firstError")
+        if (lastError != firstError) append("\n最近失败  $lastError")
+    }
+
+    @Synchronized
+    private fun coverStarted() { started++ }
+
+    @Synchronized
+    private fun recordCover(url: String, error: Throwable?) {
+        if (error == null) {
+            successes++
+            return
+        }
+        // Keep only the origin host and structured errors. The proxy URL and exception
+        // messages can contain the core token, signed CDN queries and inline headers.
+        val origin = url.toHttpUrlOrNull()?.queryParameter("url").orEmpty()
+        val host = (if (origin.startsWith("//")) "https:$origin" else origin).toHttpUrlOrNull()?.host ?: "未知来源"
+        val reason = when (error) {
+            is HttpException -> {
+                val upstream = error.response.headers["X-Upstream-Status"]?.toIntOrNull()
+                "HTTP ${error.response.code}" + (upstream?.let { "，上游 HTTP $it" } ?: "")
+            }
+            is HeifDecodeException -> "HEIF 解码失败"
+            is java.net.SocketTimeoutException -> "请求超时"
+            is java.net.ConnectException -> "无法连接内核"
+            is IOException -> "图片读取失败"
+            else -> "图片加载或解码失败"
+        }
+        val type = if (error is HttpException) "HttpException" else error.javaClass.simpleName
+        lastError = "$host  $type  $reason"
+        failures++
+        if (failures == 1) firstError = lastError
+    }
+
     /**
      * Coil loader for posters and covers. Requests go through [CoreClient.http], so `/api/v1/image`
      * calls carry the Bearer token. Each request advertises the current HEIF capability.
      */
-    fun loader(context: Context, client: CoreClient): ImageLoader {
+    fun loader(context: Context, client: CoreClient, probeHeif: () -> Boolean = ::probePlatformHeif): ImageLoader {
+        // On a thread of its own: some TVs' HEVC decoders may never answer, and every cover waited for this (#1873).
+        heifProbing = true
+        thread(name = "heif-probe", isDaemon = true) {
+            if (probeHeif()) heifSupported.set(true)
+            heifProbing = false
+        }
         val oldDir = context.cacheDir.resolve("covers")
         thread(name = "cover-cache-cleanup", priority = Thread.MIN_PRIORITY) {
             runCatching { oldDir.deleteRecursively() }
         }
         val http = coverHttp(client)
+        val disk by lazy {
+            // Coil opens its journal before fetching. A read-only cache must not block the network.
+            val dir = context.cacheDir.resolve(DISK_CACHE_DIR)
+            val writable = dir.mkdirs() || (dir.isDirectory && dir.canWrite())
+            diskUnavailable = !writable
+            if (!writable) return@lazy null
+            DiskCache.Builder()
+                .directory(dir.toOkioPath())
+                .maxSizeBytes(192L * 1024 * 1024)
+                .build()
+        }
         return ImageLoader.Builder(context)
             .components {
+                add(Interceptor { chain ->
+                    val url = chain.request.data as? String
+                    val key = chain.request.diskCacheKey ?: url?.let(::coverCacheKey)
+                    val counted = url != null && url.contains("/api/v1/image?")
+                    if (counted) coverStarted()
+                    val result = chain.withRequest(chain.request.newBuilder().diskCacheKey(key).build()).proceed()
+                    if (url != null && counted) {
+                        recordCover(url, (result as? ErrorResult)?.throwable)
+                    }
+                    // Coil commits the response before decoding. A bad body must not survive a refresh.
+                    if (result is ErrorResult && key != null) {
+                        withContext(Dispatchers.IO) { disk?.remove(key) }
+                    }
+                    result
+                })
                 if (Build.VERSION.SDK_INT >= 28) add(HeifDecoder.Factory())
                 // Animated comment stickers and emotes; static images still take the default decoder.
                 if (Build.VERSION.SDK_INT >= 28) add(AnimatedImageDecoder.Factory()) else add(GifDecoder.Factory())
-                add(OkHttpNetworkFetcherFactory(callFactory = { http }))
+                // An active Internet network is not required to reach the local core.
+                // Otherwise Coil forces only-if-cached and OkHttp returns 504 without dialing.
+                add(OkHttpNetworkFetcherFactory(
+                    callFactory = { http },
+                    connectivityChecker = { ConnectivityChecker.ONLINE },
+                ))
             }
             .memoryCache {
                 MemoryCache.Builder()
                     .maxSizeBytes(memoryCacheBytes(context))
                     .build()
             }
-            .diskCache {
-                DiskCache.Builder()
-                    .directory(context.cacheDir.resolve(DISK_CACHE_DIR).toOkioPath())
-                    .maxSizeBytes(192L * 1024 * 1024)
-                    .build()
-            }
+            .diskCache { disk }
             .crossfade(true)
             .build()
             .also { current = it }
@@ -187,6 +290,8 @@ object CoverImages {
     }
 }
 
+internal class HeifDecodeException(cause: Exception) : IOException("HEIF decode failed", cause)
+
 /** Coil's own StaticImageDecoder only starts at API 29. */
 @RequiresApi(28)
 class HeifDecoder(private val source: ImageSource, private val options: Options) : Decoder {
@@ -201,7 +306,7 @@ class HeifDecoder(private val source: ImageSource, private val options: Options)
             return decodeBitmap(bytes, ImageDecoder.ALLOCATOR_SOFTWARE)
         } catch (e: Exception) {
             CoverImages.disableHeif(e)
-            throw e
+            throw HeifDecodeException(e)
         }
     }
 

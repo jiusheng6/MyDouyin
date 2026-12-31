@@ -4,17 +4,18 @@ import UIKit
 
 /// Timing rules shared by the video and audio players, kept pure so tests can pin them.
 enum PlaybackMath {
-    /// Where a VOD stream starts: the resume point, or past the intro when skipping it.
-    static func startPosition(resumeSec: Int, skipIntroSec: Int, skipIntro: Bool, isLive: Bool) -> Int {
+    /// Where a VOD stream starts: the resume point, or past the intro when skipping it. As on the desktop, an
+    /// episode too short for the rule is left alone; `durationSec` is 0 when unknown.
+    static func startPosition(resumeSec: Int, skipIntroSec: Int, skipIntro: Bool, isLive: Bool, durationSec: Int = 0) -> Int {
         guard !isLive else { return 0 }
         let resume = max(0, resumeSec)
-        if skipIntro, skipIntroSec > 0, resume < skipIntroSec { return skipIntroSec }
+        if skipIntro, resume < skipIntroSec, durationSec == 0 || durationSec > skipIntroSec + 15 { return skipIntroSec }
         return resume
     }
 
     /// Whether playback reached the outro the core marked, which counts as the end.
     static func reachedOutro(positionSec: Double, durationSec: Double, skipOutroSec: Int, skipOutro: Bool, isLive: Bool) -> Bool {
-        guard !isLive, skipOutro, skipOutroSec > 0, durationSec > Double(skipOutroSec) else { return false }
+        guard !isLive, skipOutro, skipOutroSec > 0, durationSec > Double(skipOutroSec + 30) else { return false }
         return positionSec >= durationSec - Double(skipOutroSec)
     }
 
@@ -27,6 +28,11 @@ enum PlaybackMath {
 
     static func clampedRate(_ rate: Float) -> Float {
         min(max(rate, 0.5), 2.0)
+    }
+
+    /// 1.0x, 1.25x: two decimals only where the rate has them.
+    static func rateLabel(_ rate: Float) -> String {
+        String(format: abs(rate * 10 - round(rate * 10)) < 0.01 ? "%.1fx" : "%.2fx", rate)
     }
 
     static func clampedBoostRate(_ rate: Float) -> Float {
@@ -47,20 +53,54 @@ extension Notification.Name {
     static let myDouyinPlaybackWillStart = Notification.Name("MyDouyin.PlaybackWillStart")
 }
 
-/// A view whose layer is the player's `AVPlayerLayer`.
+/// Shows the player's picture, turned and mirrored as 画面方向 says.
 final class PlayerVideoView: UIView {
-    override class var layerClass: AnyClass { AVPlayerLayer.self }
+    /// The picture is a view of its own: turning a view's own layer would move and resize the view with it.
+    private final class PictureView: UIView {
+        override class var layerClass: AnyClass { AVPlayerLayer.self }
+    }
 
-    var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
+    private let picture = PictureView()
+
+    var playerLayer: AVPlayerLayer { picture.layer as! AVPlayerLayer }
+
+    /// Where the video shows in this view, turned as it is.
+    var videoRect: CGRect { convert(playerLayer.videoRect, from: picture) }
+
+    var orientation: VideoOrientation = .default {
+        didSet {
+            guard oldValue != orientation else { return }
+            layoutPicture()
+        }
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .clear
         isUserInteractionEnabled = false
+        addSubview(picture)
+        followSettings()
+        NotificationCenter.default.addObserver(self, selector: #selector(followSettings), name: .myDouyinSettingsDidChange, object: nil)
     }
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    @objc private func followSettings() {
+        orientation = AppStore.shared.videoOrientation
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        layoutPicture()
+    }
+
+    private func layoutPicture() {
+        let size = orientation.rotation.swapsDimensions ? CGSize(width: bounds.height, height: bounds.width) : bounds.size
+        picture.bounds = CGRect(origin: .zero, size: size)
+        picture.center = CGPoint(x: bounds.midX, y: bounds.midY)
+        picture.transform = orientation.transform
     }
 }
 
@@ -254,6 +294,8 @@ final class PlaybackEngine: NSObject {
     private var recoveryTask: Task<Void, Never>?
     private var stallWatchTask: Task<Void, Never>?
     private var pendingStartSec: Int?
+    /// False until the stream has gone to where it starts: before that its position means nothing and a seek is lost.
+    private(set) var isAtStart = false
     private var endedFired = false
     private var lastReport = Date.distantPast
     private var observations: [NSKeyValueObservation] = []
@@ -267,6 +309,23 @@ final class PlaybackEngine: NSObject {
     private var attachedEndpoint: CoreEndpoint?
     private var retryCount = 0
     private var stallRecoveryCount = 0
+    /// Whether the title has played: what fails before that fails to open (#1752).
+    private var hasPlayed = false
+    /// Resolved again since it last played for `lineHoldSec`: failing once more, a plugin's next line has its turn.
+    private var resolvedAgain = false
+    /// The plugin's lines that failed since then.
+    private var failedLines: Set<String> = []
+    private var playedSec = 0.0
+    private var lastTickSec = 0.0
+    /// Where the item goes to once it is ready.
+    private var startSec: Int?
+    private static let lineHoldSec = 30.0
+    /// How long an on-demand stream may stand still with nothing more loaded, as on the desktop.
+    var stallLimitSec = 10
+    /// Whether a recovery first sees to it that the core still runs; a test's canned core is no real one.
+    var revivesCore = true
+    /// A plugin's line kept failing and the one of this name opens in its place.
+    var onLineSwitch: ((String) -> Void)?
     private var forceBypassNextAttempt = false
     private var isPreparedWarm = false
     private var isRecoveringNow = false
@@ -345,10 +404,7 @@ final class PlaybackEngine: NSObject {
         self.request = request
         offlineSession = nil
         isPreparedWarm = false
-        retryCount = 0
-        stallRecoveryCount = 0
-        forceBypassNextAttempt = false
-        isRecoveringNow = false
+        resetRecovery()
         lastErrorSummary = "none"
         pendingStartSec = startAt
 
@@ -395,10 +451,7 @@ final class PlaybackEngine: NSObject {
         self.request = request
         offlineSession = nil
         isPreparedWarm = true
-        retryCount = 0
-        stallRecoveryCount = 0
-        forceBypassNextAttempt = false
-        isRecoveringNow = false
+        resetRecovery()
         lastErrorSummary = "none"
         pendingStartSec = startAt
         player.isMuted = true
@@ -515,10 +568,7 @@ final class PlaybackEngine: NSObject {
         request = PlaybackRequest(card: card)
         offlineSession = session
         isPreparedWarm = false
-        retryCount = 0
-        stallRecoveryCount = 0
-        forceBypassNextAttempt = false
-        isRecoveringNow = false
+        resetRecovery()
         lastErrorSummary = "none"
         guard let session else {
             state = PlaybackState(
@@ -533,9 +583,15 @@ final class PlaybackEngine: NSObject {
         attach(session, startAt: startAt)
     }
 
+    /// The title playing skips `introSec` and `outroSec` from now on (#1745).
+    func setSkip(introSec: Int, outroSec: Int) {
+        state.session?.skipIntroSec = introSec
+        state.session?.skipOutroSec = outroSec
+    }
+
     /// Opens the last request again, for a Retry button.
     func retry() {
-        let position = isCurrentStreamLive ? nil : (state.currentSec > 1 ? Int(state.currentSec) : nil)
+        let position = isCurrentStreamLive ? nil : (state.currentSec > 1 ? Int(state.currentSec) : startSec)
         if let offlineSession, let request {
             openOffline(offlineSession, card: request.card, startAt: position)
             return
@@ -545,11 +601,12 @@ final class PlaybackEngine: NSObject {
     }
 
     /// Reopens the current stream at another quality, route or episode, keeping the position for a quality change.
+    /// Another episode always plays: the one that just ended reads as paused (#1854).
     func reopen(_ change: (inout PlaybackRequest) -> Void, keepPosition: Bool) {
         guard var next = request else { return }
         change(&next)
         let position = keepPosition && !(state.session?.card.isLive ?? false) ? Int(currentSeconds) : nil
-        open(next, startAt: position, autoplay: state.isPlaying)
+        open(next, startAt: position, autoplay: state.isPlaying || !keepPosition)
     }
 
     /// Switches to the quality the user picked, which the platform's next videos or rooms start in too (#1577).
@@ -557,6 +614,18 @@ final class PlaybackEngine: NSObject {
         guard let request else { return }
         store.pickQuality(quality.label, for: request.card)
         reopen({ $0.quality = quality.id }, keepPosition: true)
+    }
+
+    /// Switches to a route. A plugin's qualities are its lines, which the core puts before the route: the one picked
+    /// before would go on playing (#1516, #1757).
+    func switchRoute(_ id: String) {
+        guard let card = request?.card else { return }
+        if card.source.isPlugin { store.forgetPickedQuality(for: card) }
+        reopen({
+            $0.routeId = id
+            $0.episodeId = ""
+            if card.source.isPlugin { $0.quality = "" }
+        }, keepPosition: true)
     }
 
     private func attach(_ session: PlaySessionData, startAt: Int?) {
@@ -601,8 +670,10 @@ final class PlaybackEngine: NSObject {
         lastReport = Date()
         pendingStartSec = isLive ? nil : (startAt ?? PlaybackMath.startPosition(
             resumeSec: session.resumePositionSec, skipIntroSec: session.skipIntroSec,
-            skipIntro: store.settings.skipIntroOutro, isLive: false
+            skipIntro: store.settings.skipIntroOutro, isLive: false, durationSec: session.durationSec
         ))
+        startSec = pendingStartSec
+        isAtStart = false
         player.replaceCurrentItem(with: item)
         applyVolume()
 
@@ -619,6 +690,7 @@ final class PlaybackEngine: NSObject {
                 claimAudio()
                 setPhase(.buffering)
                 player.playImmediately(atRate: activeRate)
+                watchForStall()
             }
         } else {
             player.pause()
@@ -689,7 +761,13 @@ final class PlaybackEngine: NSObject {
             }
             state = next
             if let start = pendingStartSec, start > 0, !isCurrentStreamLive {
-                player.seek(to: CMTime(seconds: Double(start), preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+                player.seek(to: CMTime(seconds: Double(start), preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self, weak item] _ in
+                    Task { @MainActor in
+                        if let self, self.player.currentItem === item { self.isAtStart = true }
+                    }
+                }
+            } else {
+                isAtStart = true
             }
             pendingStartSec = nil
             if state.isPlaying && player.timeControlStatus == .paused {
@@ -805,9 +883,10 @@ final class PlaybackEngine: NSObject {
         let detail = Self.describeItemError(item: item) ?? fallbackMessage
         lastErrorSummary = detail
 
+        let midPlay = hasPlayed && !isCurrentStreamLive
         guard offlineSession == nil,
               let currentRequest = request,
-              retryCount < 2 else {
+              midPlay || retryCount < 2 else {
             fail(item?.error?.localizedDescription ?? fallbackMessage)
             return
         }
@@ -820,6 +899,10 @@ final class PlaybackEngine: NSObject {
         if attempt == 1, isLoopback, !isHLS, resourceLoader == nil {
             forceBypassNextAttempt = true
         }
+        if midPlay {
+            if !recoverMidPlay() { fail(item?.error?.localizedDescription ?? fallbackMessage) }
+            return
+        }
         let resumePos = isCurrentStreamLive ? nil : (currentSeconds > 1 ? Int(currentSeconds) : pendingStartSec)
         triggerSilentRecovery(
             request: currentRequest,
@@ -830,7 +913,83 @@ final class PlaybackEngine: NSObject {
         )
     }
 
+    private func resetRecovery() {
+        retryCount = 0
+        stallRecoveryCount = 0
+        forceBypassNextAttempt = false
+        isRecoveringNow = false
+        hasPlayed = false
+        resolvedAgain = false
+        failedLines = []
+        playedSec = 0
+        startSec = nil
+    }
+
+    /// Resolves an on-demand title that broke or stands still again where it got to, as leaving it and coming back
+    /// does. When that did not help, the plugin's next line opens. False when nothing is left to try (#1752).
+    private func recoverMidPlay() -> Bool {
+        guard var next = request, !isRecoveringNow else { return false }
+        if resolvedAgain {
+            guard let line = nextPluginLine() else { return false }
+            next.quality = line.id
+            request = next
+            onLineSwitch?(line.label)
+        }
+        resolvedAgain = true
+        playedSec = 0
+        triggerSilentRecovery(
+            request: next, attempt: 1,
+            resumeSec: isAtStart ? Int(currentSeconds) : startSec,
+            shouldPlay: state.isPlaying, recoverCore: true
+        )
+        return true
+    }
+
+    /// The line after the one playing that has not failed yet, as the desktop's 自动换线路.
+    private func nextPluginLine() -> PlayOptionItem? {
+        guard let session = state.session, session.card.source.isPlugin else { return nil }
+        let lines = session.qualities
+        let playing = lines.firstIndex(where: \.active)
+        if let playing { failedLines.insert(lines[playing].id) }
+        let after = (playing ?? -1) + 1
+        let next = (lines[after...] + lines[..<after]).first { !failedLines.contains($0.id) }
+        // The plugin may open another line than this one: it has had its turn all the same.
+        if let next { failedLines.insert(next.id) }
+        return next
+    }
+
+    /// Waits while an on-demand stream stands still, and recovers it once nothing more has loaded for `stallLimitSec`:
+    /// a slow connection still brings something, one that hangs does not.
+    private func watchForStall() {
+        guard stallWatchTask == nil, hasPlayed, state.isPlaying, !isCurrentStreamLive, offlineSession == nil, !isRecoveringNow else { return }
+        let token = generation
+        stallWatchTask = Task { [weak self] in
+            var stood = 0
+            var last = (0.0, 0.0)
+            while true {
+                try? await Task.sleepCompat(seconds: 1)
+                guard let self, !Task.isCancelled, token == self.generation else { return }
+                guard self.state.isPlaying, !self.isRecoveringNow, self.player.timeControlStatus != .playing else {
+                    self.stallWatchTask = nil
+                    return
+                }
+                // A short clip does not wait for data but stops, and stays stopped when it comes.
+                let waits = self.player.timeControlStatus == .waitingToPlayAtSpecifiedRate
+                let loaded = self.player.currentItem?.loadedTimeRanges.last?.timeRangeValue.end.seconds ?? 0
+                let now = (self.currentSeconds, waits ? loaded : 0)
+                stood = now == last && UIApplication.shared.applicationState == .active ? stood + 1 : 0
+                last = now
+                if stood >= (waits ? self.stallLimitSec : 4) {
+                    self.stallWatchTask = nil
+                    _ = self.recoverMidPlay()
+                    return
+                }
+            }
+        }
+    }
+
     private func handlePlaybackStalled() {
+        guard isCurrentStreamLive else { return watchForStall() }
         guard state.isPlaying,
               offlineSession == nil,
               request != nil,
@@ -853,11 +1012,10 @@ final class PlaybackEngine: NSObject {
                 return
             }
             self.stallRecoveryCount += 1
-            let resumePos = self.isCurrentStreamLive ? nil : (self.currentSeconds > 1 ? Int(self.currentSeconds) : self.pendingStartSec)
             self.triggerSilentRecovery(
                 request: currentRequest,
                 attempt: max(1, self.retryCount + 1),
-                resumeSec: resumePos,
+                resumeSec: nil,
                 shouldPlay: true,
                 recoverCore: true
             )
@@ -1077,7 +1235,7 @@ final class PlaybackEngine: NSObject {
                     self.recoveryTask = nil
                 }
             }
-            if recoverCore {
+            if recoverCore, self.revivesCore {
                 _ = await self.store.recoverCoreIfNeeded(force: false)
             }
             guard token == self.generation, !Task.isCancelled else { return }
@@ -1107,6 +1265,18 @@ final class PlaybackEngine: NSObject {
                 self.attach(session, startAt: resumeSec)
             } catch {
                 guard token == self.generation, !(error is CancellationError) else { return }
+                // A line asked for by name is the only one tried. Left to choose, the plugin goes through them all.
+                if request.card.source.isPlugin, !request.card.isLive, !(request.quality.isEmpty && request.routeId.isEmpty) {
+                    var anyLine = request
+                    anyLine.quality = ""
+                    anyLine.routeId = ""
+                    self.request = anyLine
+                    self.isRecoveringNow = false
+                    self.triggerSilentRecovery(
+                        request: anyLine, attempt: attempt, resumeSec: resumeSec, shouldPlay: self.state.isPlaying, recoverCore: false
+                    )
+                    return
+                }
                 self.fail(Self.message(for: error))
             }
         }
@@ -1158,7 +1328,14 @@ final class PlaybackEngine: NSObject {
             to: CMTime(seconds: target, preferredTimescale: 600),
             toleranceBefore: tolerance,
             toleranceAfter: tolerance
-        )
+        ) { [weak self] landed in
+            // `state` has said `target` since the call; what reads the player's own clock (danmaku) looks again now.
+            guard landed else { return }
+            Task { @MainActor in
+                guard let self else { return }
+                self.onStateChange?(self.state)
+            }
+        }
         state.currentSec = target
     }
 
@@ -1263,13 +1440,10 @@ final class PlaybackEngine: NSObject {
         offlineSession = nil
         temporaryBoostRate = nil
         isPreparedWarm = false
-        isRecoveringNow = false
         pausedForInactive = false
         wasPlayingBeforeBackground = false
         resumeAfterInterruption = false
-        retryCount = 0
-        stallRecoveryCount = 0
-        forceBypassNextAttempt = false
+        resetRecovery()
         attachedEndpoint = nil
         state = PlaybackState()
     }
@@ -1286,7 +1460,14 @@ final class PlaybackEngine: NSObject {
             stallRecoveryCount = 0
             stallWatchTask?.cancel()
             stallWatchTask = nil
+            hasPlayed = true
+            if (0...2).contains(position - lastTickSec) { playedSec += position - lastTickSec }
+            if playedSec >= Self.lineHoldSec {
+                resolvedAgain = false
+                failedLines = []
+            }
         }
+        lastTickSec = position
         var next = state
         next.currentSec = position
         next.durationSec = duration
@@ -1329,6 +1510,7 @@ final class PlaybackEngine: NSObject {
                         next.isLoading = false
                         next.isBuffering = true
                         next.errorMessage = nil
+                        watchForStall()
                     case .paused:
                         next.isBuffering = false
                     @unknown default:

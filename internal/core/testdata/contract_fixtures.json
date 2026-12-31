@@ -73,6 +73,13 @@
         "canQr": true,
         "canImport": false
       },
+      "hongguo": {
+        "signedIn": true,
+        "account": "家人甲",
+        "canQr": true,
+        "canImport": false,
+        "multiAccount": true
+      },
       "live": {
         "signedIn": false,
         "account": "",
@@ -110,6 +117,148 @@
       "timeoutMs": 15000,
       "url": "https://www.youtube.com/robots.txt"
     }
+  },
+  "builtinWebLogins": {
+    "bili": [
+      {
+        "url": "https://passport.bilibili.com/login",
+        "domains": [
+          "bilibili.com"
+        ],
+        "sessionCookies": [
+          "SESSDATA"
+        ]
+      }
+    ],
+    "douyin": [
+      {
+        "url": "https://www.douyin.com/user/self",
+        "domains": [
+          "douyin.com"
+        ],
+        "sessionCookies": [
+          "sessionid"
+        ]
+      }
+    ],
+    "fanqie": [
+      {
+        "url": "https://fanqienovel.com/main/writer/login",
+        "domains": [
+          "fanqienovel.com"
+        ],
+        "sessionCookies": [
+          "sessionid",
+          "sessionid_ss",
+          "sid_tt",
+          "sid_guard",
+          "sid_ucp_v1",
+          "ssid_ucp_v1",
+          "tt_sessionid",
+          "uid_tt",
+          "uid_tt_ss"
+        ]
+      }
+    ],
+    "live": [
+      {
+        "title": "虎牙网页登录",
+        "hint": "向左滑动页面，点右上角的「登录」",
+        "url": "https://www.huya.com/",
+        "domains": [
+          "huya.com"
+        ],
+        "popupHosts": [
+          "qq.com",
+          "weibo.com"
+        ],
+        "sessionCookies": [
+          "udb_biztoken",
+          "udb_l",
+          "udb_n"
+        ],
+        "settleSec": 3
+      },
+      {
+        "title": "斗鱼网页登录",
+        "url": "https://passport.douyu.com/index/login?passport_reg_callback=PASSPORT_REG_SUCCESS_CALLBACK\u0026passport_login_callback=PASSPORT_LOGIN_SUCCESS_CALLBACK\u0026passport_close_callback=PASSPORT_CLOSE_CALLBACK\u0026passport_dp_callback=PASSPORT_DP_CALLBACK\u0026type=login\u0026client_id=1\u0026state=https%3A%2F%2Fwww.douyu.com%2F",
+        "domains": [
+          "douyu.com"
+        ],
+        "popupHosts": [
+          "qq.com",
+          "weibo.com"
+        ],
+        "sessionCookies": [
+          "acf_auth",
+          "wan_auth37wan"
+        ]
+      }
+    ],
+    "renren": [
+      {
+        "hint": "向左滑动页面，点右上角的「登录」",
+        "url": "https://mh.yichengwlkj.com/pc",
+        "domains": [
+          "yichengwlkj.com"
+        ],
+        "tokenJs": "(() =\u003e {\n  const raw = localStorage.getItem(\"token\") || sessionStorage.getItem(\"token\") || \"\";\n  let token = raw;\n  try { const box = JSON.parse(raw); token = box \u0026\u0026 (box.value || box.token) || box; } catch {}\n  return typeof token === \"string\" ? token.replace(/^bearer /i, \"\").trim() : \"\";\n})()"
+      }
+    ],
+    "tiktok": [
+      {
+        "url": "https://www.tiktok.com/login",
+        "domains": [
+          "tiktok.com"
+        ],
+        "sessionCookies": [
+          "sessionid",
+          "sessionid_ss",
+          "sid_tt"
+        ],
+        "proxied": true
+      }
+    ],
+    "ximalaya": [
+      {
+        "url": "https://passport.ximalaya.com/page/web/login",
+        "domains": [
+          "ximalaya.com"
+        ],
+        "sessionCookies": [
+          "1\u0026_token",
+          "1%26_token",
+          "_token"
+        ]
+      }
+    ],
+    "youtube": [
+      {
+        "title": "Google 网页登录",
+        "url": "https://accounts.google.com/ServiceLogin?service=youtube\u0026hl=zh-CN\u0026continue=https%3A%2F%2Fwww.youtube.com%2F",
+        "domains": [
+          "youtube.com"
+        ],
+        "popupHosts": [
+          "google.com",
+          "gstatic.com",
+          "google.com.hk",
+          "google.com.tw",
+          "google.com.sg",
+          "google.co.jp",
+          "google.co.kr",
+          "google.co.uk",
+          "google.de"
+        ],
+        "sessionCookies": [
+          "SAPISID",
+          "__Secure-3PAPISID"
+        ],
+        "settleSec": 2,
+        "nativeUserAgent": true,
+        "proxied": true
+      }
+    ]
   },
   "castRequest": {
     "sessionId": "sess-1",
@@ -317,6 +466,7 @@
             "author": "作者",
             "avatar": "https://example.com/avatar.jpg",
             "replyTo": "观众",
+            "replyToReplyId": "c1",
             "text": "谢谢",
             "timeText": "刚刚",
             "location": "浙江",
@@ -348,7 +498,8 @@
             "size": 2
           }
         ],
-        "translatable": true
+        "translatable": true,
+        "replyToReplyId": "c0"
       }
     ],
     "nextCursor": "p2",
@@ -679,6 +830,7 @@
         "watched": true,
         "skipIntroSec": 90,
         "skipOutroSec": 60,
+        "canSetSkip": true,
         "error": "",
         "createdAt": "2026-12-03T18:00:00Z",
         "updatedAt": "2026-12-03T18:05:00Z"
@@ -938,7 +1090,8 @@
   },
   "hongguoUpdatesResult": {
     "checked": 4,
-    "updated": 2
+    "updated": 2,
+    "producers": 1
   },
   "importSourcesRequest": {
     "text": "{\"urls\":[{\"name\":\"主源\",\"url\":\"https://example.com/a.json\"}]}",
@@ -1028,6 +1181,16 @@
       }
     ]
   },
+  "liveQRLogins": [
+    {
+      "id": "huya",
+      "title": "虎牙扫码登录"
+    },
+    {
+      "id": "douyu",
+      "title": "斗鱼扫码登录"
+    }
+  ],
   "mediaCard": {
     "source": "bili",
     "id": "BV1xx411c7mD",
@@ -1087,6 +1250,19 @@
       }
     ]
   },
+  "myProfile": {
+    "id": "MS4wself",
+    "name": "阿岚",
+    "handle": "alan",
+    "signature": "看海",
+    "avatar": "http://127.0.0.1:43210/api/v1/image?url=me",
+    "place": "浙江",
+    "followers": 12000,
+    "following": 36,
+    "likes": 98000,
+    "maxName": 20,
+    "maxSignature": 242
+  },
   "pairRequest": {
     "code": "123456",
     "host": "192.168.1.10",
@@ -1119,9 +1295,11 @@
     "authorAvatar": "http://127.0.0.1:43210/api/v1/image?url=https%3A%2F%2Fexample.com%2Fa.jpg\u0026source=bili",
     "cover": "http://127.0.0.1:43210/api/v1/image?url=https%3A%2F%2Fexample.com%2Fc.jpg\u0026source=bili",
     "pubTime": "2026-12-13",
+    "publishedAt": 1797159120,
     "ipLabel": "广东",
     "aiNotice": "作者声明：内容由 AI 生成",
     "isLive": false,
+    "liveDvr": true,
     "isVertical": false,
     "aspectRatio": 1.7777,
     "streamUrl": "http://127.0.0.1:43211/s/xxxx/stream.m3u8",
@@ -1133,6 +1311,7 @@
     "resumePositionSec": 145,
     "skipIntroSec": 0,
     "skipOutroSec": 0,
+    "canSetSkip": true,
     "qualities": [
       {
         "id": "80",
@@ -1237,7 +1416,9 @@
       {
         "url": "http://127.0.0.1:43210/api/v1/image?source=douyin\u0026url=p1",
         "width": 1080,
-        "height": 1440
+        "height": 1440,
+        "liveUrl": "http://127.0.0.1:43211/clip.mp4",
+        "liveMs": 2800
       }
     ]
   },
@@ -1311,7 +1492,40 @@
       "flow": "vertical",
       "fit": "cover",
       "title": "hidden"
-    }
+    },
+    "webLogins": [
+      {
+        "title": "网页登录",
+        "hint": "点右上角的「登录」",
+        "url": "https://notes.example/login",
+        "domains": [
+          "notes.example",
+          "notes.test"
+        ],
+        "popupHosts": [
+          "qq.com"
+        ],
+        "sessionCookies": [
+          "session"
+        ],
+        "requiredCookies": [
+          "session",
+          "csrf"
+        ],
+        "visitorSession": true,
+        "settleSec": 3,
+        "tokenJs": "localStorage.token",
+        "userAgent": "Notes/1.0",
+        "nativeUserAgent": true,
+        "proxied": true
+      }
+    ],
+    "qrLogins": [
+      {
+        "id": "main",
+        "title": "主站扫码登录"
+      }
+    ]
   },
   "pluginSettingActionRequest": {
     "actionId": "save_server",
@@ -1406,6 +1620,29 @@
         ]
       }
     ]
+  },
+  "privacySettings": {
+    "settings": [
+      {
+        "key": "online_status",
+        "value": 4,
+        "options": [
+          1,
+          4
+        ]
+      },
+      {
+        "key": "view_history_permission",
+        "value": 1,
+        "options": [
+          1,
+          0
+        ]
+      }
+    ]
+  },
+  "profileEdited": {
+    "note": "审核通过后展示"
   },
   "progressReport": {
     "sessionId": "sess-1",
@@ -1519,6 +1756,17 @@
         ],
         "error": "",
         "nextCursor": "2"
+      },
+      {
+        "source": "tiktok",
+        "label": "TikTok",
+        "items": [],
+        "error": "TikTok 要求先完成验证",
+        "errorCode": "need_verify",
+        "verify": {
+          "pageUrl": "https://www.tiktok.com/explore",
+          "probeUrl": "https://www.tiktok.com/api/search/general/full/?keyword=cat"
+        }
       }
     ]
   },
@@ -1615,6 +1863,9 @@
     "doubleTapLike": false,
     "doubleTapSeek": false,
     "danmakuBehindHeader": true,
+    "autoNextShuffle": true,
+    "douyinPauseAtEnd": true,
+    "douyinCompactRail": true,
     "showAINotice": true,
     "backgroundPlayback": true,
     "incognito": true,
@@ -1629,6 +1880,10 @@
     "refreshOnEnter": true,
     "biliSponsor": true,
     "biliSponsorServer": "https://bsb.example.com",
+    "biliSponsorPolicy": {
+      "filler": "off",
+      "intro": "manual"
+    },
     "douyinPickTabs": [
       {
         "value": "",
@@ -1644,16 +1899,24 @@
       "wget.la"
     ]
   },
+  "skipRule": {
+    "id": "site::42",
+    "introSec": 90,
+    "outroSec": 60
+  },
   "startCoreConfig": {
     "deviceId": "android-tv-uuid",
     "deviceName": "客厅电视",
     "appVersion": "0.2.87-tv",
+    "platform": "",
+    "hostVersion": "",
     "systemProxy": "",
     "enableRemoteWeb": true,
     "apiPort": 0,
     "remotePort": 0,
     "noHevc": false,
-    "utcOffsetSec": 28800
+    "utcOffsetSec": 28800,
+    "secretKey": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
   },
   "startCoreResult": {
     "apiBaseUrl": "http://127.0.0.1:43210",
@@ -1681,11 +1944,6 @@
     "path": "/data/user/0/dev.margbug.mydouyin.tv/cache/core/update/1/mydouyin-tv-0.2.91-arm64-v8a.apk",
     "error": ""
   },
-  "tvSkipRule": {
-    "id": "site::42",
-    "introSec": 90,
-    "outroSec": 60
-  },
   "tvUpdate": {
     "current": "0.2.90",
     "latest": "0.2.91",
@@ -1707,6 +1965,14 @@
   },
   "tvboxSources": {
     "activeSubId": "sub-1",
+    "depots": [
+      {
+        "id": "https://example.com/a.json",
+        "name": "一号仓",
+        "url": "https://example.com/a.json",
+        "active": true
+      }
+    ],
     "disks": [
       {
         "id": "d1",

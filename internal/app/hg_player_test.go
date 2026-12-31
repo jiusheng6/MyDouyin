@@ -95,6 +95,13 @@ func (f *fakeHGVideoPlayer) Duration() time.Duration {
 	return f.dur
 }
 
+// Ended is whether it played to its very end, as a real player reports.
+func (f *fakeHGVideoPlayer) Ended() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.dur > 0 && f.pos >= f.dur
+}
+
 func (f *fakeHGVideoPlayer) Seeking() bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()

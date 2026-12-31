@@ -2,8 +2,10 @@ package dev.margbug.mydouyin.tv.image
 
 import dev.margbug.mydouyin.tv.ui.runMain
 import android.content.ContentUris
+import android.media.ExifInterface
 import android.os.Environment
 import android.provider.MediaStore.Images.Media
+import android.provider.MediaStore.Video
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.hasClickAction
@@ -18,7 +20,12 @@ import dev.margbug.mydouyin.tv.core.CoreEndpoint
 import dev.margbug.mydouyin.tv.core.FeedPage
 import dev.margbug.mydouyin.tv.core.MediaCard
 import dev.margbug.mydouyin.tv.core.Mode
+import dev.margbug.mydouyin.tv.core.ModeInfo
+import dev.margbug.mydouyin.tv.core.CoreJson
+import dev.margbug.mydouyin.tv.core.PlayRequest
 import dev.margbug.mydouyin.tv.core.PlaySession
+import dev.margbug.mydouyin.tv.core.QualityOption
+import dev.margbug.mydouyin.tv.core.SessionPhoto
 import dev.margbug.mydouyin.tv.player.DockAction
 import dev.margbug.mydouyin.tv.player.DrawerTab
 import dev.margbug.mydouyin.tv.player.drawerTabs
@@ -39,13 +46,17 @@ import androidx.compose.runtime.mutableStateOf
 import dev.margbug.mydouyin.tv.ui.Load
 import dev.margbug.mydouyin.tv.ui.LocalIsTv
 import dev.margbug.mydouyin.tv.ui.buildContextMenu
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 import java.io.OutputStream
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
+import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
 import okio.Buffer
 import okio.ByteString.Companion.decodeBase64
 import okio.ByteString.Companion.decodeHex
@@ -69,6 +80,7 @@ class CoverDownloadTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
     private val app get() = RuntimeEnvironment.getApplication()
     private val png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=".decodeBase64()!!
+    private val mp4 = Buffer().writeInt(16).writeUtf8("ftypisom").writeInt(0x200).writeUtf8("moov").readByteString()
     private val path = "/api/v1/image?source=bili&url=https%3A%2F%2Fi0.hdslb.com%2Fposter.jpg"
 
     private fun MockWebServer.client() = CoreClient(CoreEndpoint(apiBaseUrl = url("/").toString(), token = "fixture"))
@@ -156,6 +168,94 @@ class CoverDownloadTest {
         }
     }
 
+    /** Saves [playing] from the player, the core playing [saved] for it; the toast and what the album got, by name. */
+    private fun savePost(playing: PlaySession, saved: (MockWebServer) -> PlaySession, seen: MutableList<String>, addMusic: AddMusic = { _, _, _, _ -> error("no music") }): Pair<String, Map<String, ByteArray>> =
+        MockWebServer().use { server ->
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    val path = request.requestUrl!!.encodedPath
+                    seen += "${request.method} $path" + if (path == "/api/v1/play") " " + CoreJson.decodeFromString(PlayRequest.serializer(), request.body.readUtf8()).let { it.id + "@" + it.quality } else ""
+                    val reply = MockResponse().addHeader("Connection", "close")
+                    return when {
+                        request.method == "DELETE" -> reply.setBody("{}")
+                        path == "/api/v1/play" -> reply.setBody(CoreJson.encodeToString(PlaySession.serializer(), saved(server)))
+                        path == "/api/v1/image" -> reply.setBody(Buffer().write(png))
+                        path == "/clip.mp4" -> reply.setBody(Buffer().write(mp4))
+                        else -> reply.setResponseCode(403)
+                    }
+                }
+            }
+            val resolver = shadowOf(app.contentResolver)
+            resolver.setNextDatabaseIdForInserts(0)
+            val outputs = List(8) { ByteArrayOutputStream() }
+            outputs.forEachIndexed { i, out ->
+                for (at in listOf(Media.EXTERNAL_CONTENT_URI, Video.Media.EXTERNAL_CONTENT_URI)) resolver.registerOutputStream(ContentUris.withAppendedId(at, i + 1L), out)
+            }
+            val vm = server.viewModel()
+            compose.runMain {
+                vm.playback.applyOpenedState(playing, PlayRequest(Mode.DOUYIN, playing.id), startAtSec = 0)
+                assertTrue(canSavePost(playing))
+                vm.savePost(playing, addMusic)
+            }
+            compose.waitUntil(60_000) {
+                ShadowLooper.idleMainLooper()
+                vm.toast?.message?.let { it.startsWith("已保存") || it.startsWith("保存失败") } == true
+            }
+            val files = resolver.insertStatements.mapIndexed { i, insert ->
+                val v = insert.contentValues
+                assertEquals(if (v.getAsString(Media.MIME_TYPE) == "video/mp4") Video.Media.EXTERNAL_CONTENT_URI else Media.EXTERNAL_CONTENT_URI, insert.uri)
+                v.getAsString(Media.RELATIVE_PATH) + "/" + v.getAsString(Media.DISPLAY_NAME).replace(Regex("""\d{10,}"""), "T") to outputs[i].toByteArray()
+            }.toMap()
+            assertEquals("each is published once whole", files.size, resolver.updateStatements.size)
+            vm.toast!!.message to files
+        }
+
+    /** #1761: a 抖音 video is saved in the quality on screen, through a play of its own that is closed after. */
+    @Test
+    fun aDouyinVideoIsSavedAsTheMp4ItPlays() {
+        val seen = CopyOnWriteArrayList<String>()
+        val playing = PlaySession(
+            "on-screen", Mode.DOUYIN, "v1", title = "看日落/海边", author = "热可可", authorId = "sec", streamUrl = "http://127.0.0.1:1/v1.mp4",
+            qualities = listOf(QualityOption("智能"), QualityOption("1080P", active = true)),
+        )
+        val (toast, files) = savePost(playing, { playing.copy(sessionId = "own", streamUrl = it.url("/clip.mp4").toString()) }, seen)
+        assertEquals(setOf("Movies/MyDouyin/抖音_热可可_sec_看日落 海边.mp4"), files.keys)
+        assertArrayEquals(mp4.toByteArray(), files.values.single())
+        assertTrue(toast, toast.startsWith("已保存视频：Movies/MyDouyin/"))
+        assertEquals(listOf("POST /api/v1/play v1@1080P", "GET /clip.mp4", "DELETE /api/v1/play/own"), seen.toList())
+    }
+
+    /** #1837: a 实况 picture is saved as one Motion Photo, its clip under the post's music last in the file; one without a clip stays still. */
+    @Test
+    fun aLivePostIsSavedAsMotionPhotos() {
+        val playing = PlaySession("on-screen", Mode.DOUYIN, "n1", streamUrl = "http://127.0.0.1:1/music.mp3", photos = listOf(SessionPhoto(path)))
+        val (toast, files) = savePost(playing, { server ->
+            val still = SessionPhoto(server.url(path).toString())
+            playing.copy(
+                sessionId = "own", streamUrl = server.url("/clip.mp4").toString(),
+                photos = listOf(still.copy(liveUrl = server.url("/clip.mp4").toString()), still, still.copy(liveUrl = server.url("/gone.mp4").toString())),
+            )
+        }, CopyOnWriteArrayList()) { _, clip, music, out -> out.writeBytes(clip.readBytes() + music.readBytes()) }
+        assertEquals(
+            listOf("Pictures/MyDouyin/抖音_1MP.jpg", "Pictures/MyDouyin/抖音_2.png", "Pictures/MyDouyin/抖音_3.png"),
+            files.keys.toList(),
+        )
+        val motion = files.values.first()
+        val clip = mp4.toByteArray() + mp4.toByteArray()
+        assertArrayEquals("the clip ends the file", clip, motion.takeLast(clip.size).toByteArray())
+        val xmp = motion.decodeToString()
+        assertTrue(xmp.contains("""GCamera:MotionPhoto="1"""") && xmp.contains("""Item:Semantic="MotionPhoto" Item:Length="${clip.size}""""))
+        val exif = ExifInterface(ByteArrayInputStream(motion))
+        assertTrue(exif.getAttribute(ExifInterface.TAG_USER_COMMENT).orEmpty().contains("oplus_"))
+        assertEquals("已保存 3 张图片到相册，其中 1 张动态照片；1 张实况没能存成动态", toast)
+        assertFalse("a live room is not a post", canSavePost(playing.copy(isLive = true)))
+        assertFalse("other platforms have 离线下载", canSavePost(playing.copy(source = Mode.BILI)))
+        val note = PlaySession("s", Mode.of("xhs"), "v1", streamUrl = "http://127.0.0.1:1/v.mp4")
+        assertTrue("a plugin's post (#1776)", canSavePost(note, ModeInfo(note.source, isPlugin = true, layout = "waterfall")))
+        assertFalse("one in pieces is no single file", canSavePost(note.copy(streamType = "hls"), ModeInfo(note.source, isPlugin = true, layout = "waterfall")))
+        assertFalse("a film plugin", canSavePost(note, ModeInfo(note.source, isPlugin = true)))
+    }
+
     @Test
     fun galleryUsesImageBytesAndPublishesAfterWriting() {
         MockWebServer().use { server ->
@@ -220,7 +320,7 @@ class CoverDownloadTest {
             val resolver = shadowOf(app.contentResolver)
             resolver.setNextDatabaseIdForInserts(0)
             listOf(1L, 2L).forEach { resolver.registerOutputStream(ContentUris.withAppendedId(Media.EXTERNAL_CONTENT_URI, it), ByteArrayOutputStream()) }
-            compose.runMain { vm.downloadImages(listOf("one", "two", "three").map { "$path&n=$it" }) }
+            compose.runMain { vm.downloadImages(listOf("one", "two", "three").map { "$path&n=$it" }, SavedPost("推特", "Yellow FQ", "davidella5", "试试水")) }
             compose.waitUntil(60_000) {
                 ShadowLooper.idleMainLooper()
                 vm.toast?.message?.contains("张失败") == true
@@ -228,7 +328,7 @@ class CoverDownloadTest {
             assertEquals("已保存 2/3 张图片，1 张失败", vm.toast!!.message)
             val names = resolver.insertStatements.map { it.contentValues.getAsString(Media.DISPLAY_NAME) }
             assertEquals(2, names.size)
-            assertTrue(names[0].endsWith("_1.png") && names[1].endsWith("_3.png"))
+            assertEquals(listOf("推特_Yellow FQ_davidella5_试试水_1.png", "推特_Yellow FQ_davidella5_试试水_3.png"), names)
             assertEquals(listOf("one", "two", "three"), List(3) { server.takeRequest(1, TimeUnit.SECONDS)!!.requestUrl!!.queryParameter("n") })
         }
     }

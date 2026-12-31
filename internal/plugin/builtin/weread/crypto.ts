@@ -208,6 +208,18 @@ export function dtPositions(s: string): number[] {
   return out;
 }
 
+// utf8Base64：划线原文上传时的编码（网页用 js-base64 的 encode）。
+export function utf8Base64(s: string): string {
+  const bytes = encodeURIComponent(s).replace(/%([0-9A-F]{2})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+  let out = "";
+  for (let i = 0; i < bytes.length; i += 3) {
+    const n = (bytes.charCodeAt(i) << 16) | ((bytes.charCodeAt(i + 1) || 0) << 8) | (bytes.charCodeAt(i + 2) || 0);
+    out += B64_STD[n >> 18] + B64_STD[(n >> 12) & 63] +
+      (i + 1 < bytes.length ? B64_STD[(n >> 6) & 63] : "=") + (i + 2 < bytes.length ? B64_STD[n & 63] : "=");
+  }
+  return out;
+}
+
 // decryptDT：去首字符 → 按位置向量逆序成对交换 → base64 解码 → UTF-8 字符串。
 // 输入为 chkStrip 后的拼接体（epub: e0+e1+e3 或 e2；txt: t0+t1）。
 export function decryptDT(input: string): string {

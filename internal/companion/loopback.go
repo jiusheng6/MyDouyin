@@ -174,6 +174,7 @@ func (s *Server) loopback(w http.ResponseWriter, r *http.Request, device string)
 			return nil
 		},
 		FlushInterval: -1, // chunked media goes out as it arrives
+		ErrorHandler:  proxyError,
 	}
 	rp.ServeHTTP(w, r)
 }

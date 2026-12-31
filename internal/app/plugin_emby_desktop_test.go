@@ -835,6 +835,12 @@ func TestPluginEmbyMKVDirectPlayAudioAndEmbeddedSubtitles(t *testing.T) {
 			p.player.embedSubNum == 4 &&
 			env.tt.HasText("MKV 内嵌中文字幕")
 	})
+	env.a.setClear(true)
+	env.tt.Frame()
+	if !env.tt.HasText("MKV 内嵌中文字幕") {
+		t.Fatalf("清屏 took the embedded subtitle off (#1746): %q", env.tt.Texts())
+	}
+	env.a.setClear(false)
 
 	// Switch DirectPlay MKV audio track to TrackNum 3.
 	p.player.audioMenuOpen = true

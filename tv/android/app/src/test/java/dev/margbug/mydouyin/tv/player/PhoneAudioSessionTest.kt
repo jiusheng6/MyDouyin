@@ -2,6 +2,8 @@ package dev.margbug.mydouyin.tv.player
 
 import dev.margbug.mydouyin.tv.ui.idleMain
 import dev.margbug.mydouyin.tv.ui.runMain
+import android.app.Notification
+import android.app.NotificationManager
 import android.content.Intent
 import android.os.Looper
 import androidx.activity.ComponentActivity
@@ -46,6 +48,7 @@ import dev.margbug.mydouyin.tv.ui.PlaybackQueue
 import dev.margbug.mydouyin.tv.ui.loopsOnPhone
 import java.lang.reflect.Proxy
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
 import kotlinx.serialization.encodeToString
@@ -280,6 +283,27 @@ class PhoneAudioSessionTest {
         assertEquals(1, vm.playbackQueue?.index)
     }
 
+    /** #1820: 播完暂停 stops at every end, the one of a replay too, not only the first. */
+    @Test fun pauseAtEndStopsAgainAfterAReplay() {
+        val vm = feedVm()
+        core.setState(vm, "settings", vm.settings.copy(douyinPauseAtEnd = true))
+        val fake = FakePlayer(playWhenReady = true)
+        val listener = PlaybackController::class.java.getDeclaredField("listener").apply { isAccessible = true }.get(vm.playback) as Player.Listener
+        compose.runMain {
+            attach(vm.playback, fake.proxy)
+            fake.proxy.addListener(listener)
+            vm.playback.applyOpenedState(douyin("d0"), PlayRequest(Mode.DOUYIN, "d0"))
+        }
+        repeat(2) {
+            compose.runMain { fake.emitState(Player.STATE_ENDED) }
+            assertFalse(fake.playWhenReady)
+            assertEquals(0, vm.playbackQueue?.index)
+            compose.runMain { vm.playback.togglePlayPause() }
+            assertTrue(fake.playWhenReady)
+            assertEquals("played again from its start", List(it + 1) { 0L }, fake.seeks)
+        }
+    }
+
     @Test fun listeningHandsTheFeedToTheLaneAndBackToTheVideoAtTheTrackItReached() {
         val vm = feedVm()
         val fake = FakePlayer(playWhenReady = true)
@@ -298,6 +322,92 @@ class PhoneAudioSessionTest {
         assertNull(vm.audio.queue)
         assertEquals("返回看视频 lands on the video the lane reached", 1, vm.playbackQueue?.index)
         core.await { core.requests.any { it.first.method == "POST" && it.second.contains("\"id\":\"d1\"") } }
+    }
+
+    /**
+     * #1899: a listened feed left paused kept the foreground service, so the app stayed awake off screen for as long
+     * as it was left. Paused it keeps only its notification; playing, and between two tracks, it stays in the foreground.
+     */
+    @Test fun aPausedLaneLeavesTheForegroundAndPlayingTakesItBack() {
+        val app = Shadows.shadowOf(compose.activity.application)
+        val manager = Shadows.shadowOf(compose.activity.getSystemService(NotificationManager::class.java))
+        val fake = FakePlayer()
+        val lane = lane { fake.proxy }
+        val controller = Robolectric.buildService(AudioPlaybackService::class.java).create()
+        val service = Shadows.shadowOf(controller.get())
+        fun deliver(): Boolean {
+            val sent = generateSequence { app.nextStartedService }.toList()
+            sent.forEach { controller.get().onStartCommand(it, 0, 1) }
+            return sent.isNotEmpty()
+        }
+        try {
+            generateSequence { app.nextStartedService }.toList()
+            lane.start(feedQueue(cards, 0, "douyin/recommend", { PlayRequest(it.source, it.id) }, { "" })!!)
+            poll { fake.prepared }
+            fake.emitPlaying(true)
+            assertTrue(deliver())
+            assertFalse("playing stays in the foreground", service.isForegroundStopped)
+
+            fake.emitState(Player.STATE_ENDED)
+            poll { resolved.size == 2 && lane.session != null }
+            fake.emitPlaying(true)
+            deliver()
+            assertFalse("the next track too", service.isForegroundStopped)
+
+            // No onIsPlayingChanged here, as for a pause while it buffers.
+            lane.pause()
+            assertTrue(deliver())
+            assertTrue("paused leaves the foreground", service.isForegroundStopped)
+            val paused = manager.getNotification(AudioPlaybackService.NOTIFICATION_ID)
+            assertTrue("its play button stays", paused.actions.any { it.title == "播放" })
+            assertEquals("and can be swiped away", 0, paused.flags and Notification.FLAG_ONGOING_EVENT)
+
+            lane.play()
+            assertTrue(deliver())
+            assertFalse("play takes the foreground back", service.isForegroundStopped)
+
+            lane.pause()
+            deliver()
+            lane.stop()
+            assertEquals(AudioPlaybackService::class.java.name, app.nextStoppedService?.component?.className)
+            controller.destroy() // as the system does for that stop
+            assertNull("the notification goes with the lane", manager.getNotification(AudioPlaybackService.NOTIFICATION_ID))
+        } finally {
+            lane.stop()
+        }
+    }
+
+    /** #1899: past the background hold the freed video opened again by itself over the feed being listened to. */
+    @Test fun backAfterTheHoldTheVideoOpensOnlyWithReturnToVideo() = opensOnlyWhenAskedFor { it.stopFeedListening() }
+
+    /** The lane swiped away in the notification leaves the freed video on screen: its play button opens it. */
+    @Test fun backAfterTheHoldTheVideoOpensOnlyWithItsPlayButton() = opensOnlyWhenAskedFor {
+        it.audio.stop()
+        it.playback.togglePlayPause()
+    }
+
+    private fun opensOnlyWhenAskedFor(ask: (AppViewModel) -> Unit) {
+        val vm = feedVm()
+        val video = FakePlayer(playWhenReady = true)
+        compose.runMain {
+            attach(vm.playback, video.proxy)
+            vm.playback.applyOpenedState(douyin("d0"), PlayRequest(Mode.DOUYIN, "d0"))
+            vm.startFeedListening()
+        }
+        core.await { vm.audio.session != null }
+        fun plays() = core.requests.count { it.first.method == "POST" && it.first.requestUrl!!.encodedPath == "/api/v1/play" }
+        val before = plays()
+        compose.runMain { vm.onStop() }
+        ShadowLooper.idleMainLooper(PlaybackController.BACKGROUND_HOLD_MS, TimeUnit.MILLISECONDS)
+        assertNull("the video is freed", vm.playback.player)
+
+        compose.runMain { vm.onStart() }
+        repeat(20) { ShadowLooper.idleMainLooper(); Thread.sleep(10) }
+        assertEquals("the video stays shut", before, plays())
+        assertEquals(AudioLaneKind.FEED, vm.audio.queue?.kind)
+
+        compose.runMain { ask(vm) }
+        core.await { plays() > before && vm.playback.player != null }
     }
 
     @Test fun discoverPlaysItsSwipeFeedInPlaceAndStopsWhenTheTabChanges() {
@@ -422,13 +532,17 @@ class PhoneAudioSessionTest {
         var prepared = false
         var released = false
         var repeatMode = Player.REPEAT_MODE_OFF
+        var playbackState = Player.STATE_READY
         var startPositionMs = -1L
         var metadata: MediaMetadata = MediaMetadata.EMPTY
         val seeks = mutableListOf<Long>()
         private val listeners = mutableListOf<Player.Listener>()
 
         fun emitPlaying(playing: Boolean) = listeners.toList().forEach { it.onIsPlayingChanged(playing) }
-        fun emitState(state: Int) = listeners.toList().forEach { it.onPlaybackStateChanged(state) }
+        fun emitState(state: Int) {
+            playbackState = state
+            listeners.toList().forEach { it.onPlaybackStateChanged(state) }
+        }
 
         val proxy: ExoPlayer = Proxy.newProxyInstance(ExoPlayer::class.java.classLoader, arrayOf(ExoPlayer::class.java)) { _, method, args ->
             when (method.name) {
@@ -441,14 +555,21 @@ class PhoneAudioSessionTest {
                 }
                 "prepare" -> { prepared = true; Unit }
                 "release" -> { released = true; Unit }
-                "setPlayWhenReady" -> { playWhenReady = args!![0] as Boolean; Unit }
+                "setPlayWhenReady" -> {
+                    val on = args!![0] as Boolean
+                    if (on != playWhenReady) {
+                        playWhenReady = on
+                        listeners.toList().forEach { it.onPlayWhenReadyChanged(on, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST) }
+                    }
+                    Unit
+                }
                 "getPlayWhenReady", "isPlaying" -> playWhenReady
                 "setRepeatMode" -> { repeatMode = args!![0] as Int; Unit }
                 "getRepeatMode" -> repeatMode
                 "seekTo" -> { seeks += args!!.last() as Long; Unit }
                 "getCurrentPosition", "getContentPosition", "getBufferedPosition" -> 12_000L
                 "getDuration", "getContentDuration" -> 30_000L
-                "getPlaybackState" -> Player.STATE_READY
+                "getPlaybackState" -> playbackState
                 "getApplicationLooper" -> Looper.getMainLooper()
                 "getAvailableCommands" -> Player.Commands.EMPTY
                 "getVideoSize" -> VideoSize.UNKNOWN

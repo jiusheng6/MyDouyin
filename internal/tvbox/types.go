@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -108,11 +109,16 @@ type Subscription struct {
 	UpdatedAt time.Time `json:"updatedAt,omitempty"`
 }
 
-// Depot is one child repository entry inside a multi-repo ("urls") config.
+// Depot is one child repository entry inside a multi-repo ("urls" or
+// "storeHouse") config. URL is what LoadSubscription takes to load it; for a
+// line of a nested repository it holds both addresses.
 type Depot struct {
 	Name string `json:"name"`
 	URL  string `json:"url"`
 }
+
+// Address is where d's own config is.
+func (d Depot) Address() string { return d.URL[strings.LastIndex(d.URL, depotLineSep)+1:] }
 
 // Site is one parsed VOD source from a TVBox subscription config.
 type Site struct {
@@ -131,6 +137,31 @@ type Site struct {
 	Categories  []string          `json:"categories,omitempty"`
 	Headers     map[string]string `json:"headers,omitempty"`
 	Timeout     int               `json:"timeout,omitempty"`
+	// LocalDir is the folder of the local subscription file the site is from,
+	// where its scripts may be read; "" for any other subscription.
+	LocalDir string `json:"-"`
+}
+
+// jsModuleRe matches the address of a script; drpyRe the drpy2 framework,
+// whose rules call functions that only the T3 engine has.
+var (
+	jsModuleRe = regexp.MustCompile(`(?i)\.m?js([?#]|$)`)
+	drpyRe     = regexp.MustCompile(`(?i)(^|[/\\])drpy2\d?(\.min)?\.js([?#]|$)`)
+)
+
+// IsJSSpider reports whether s is a type-3 site that needs no engine: an ES
+// module, with no JAR beside it, which jsSpiders runs.
+func (s Site) IsJSSpider() bool {
+	return s.Type == SiteSpider && s.Jar == "" && (isHTTP(s.API) || s.LocalDir != "") &&
+		jsModuleRe.MatchString(s.API) && !drpyRe.MatchString(s.API)
+}
+
+// TypeLabel names the kind of site s is.
+func (s Site) TypeLabel() string {
+	if s.IsJSSpider() {
+		return "JS"
+	}
+	return s.Type.Label()
 }
 
 // CanSearch reports whether the site allows keyword search.
@@ -165,6 +196,7 @@ type LoadDiagnostics struct {
 	TotalSites     int
 	SupportedSites int
 	EnabledType3   int
+	EnabledJS      int // type-3 sites that need no engine, not in EnabledType3
 	SkippedType3   int
 	SkippedDex     int // of SkippedType3, the DEX JAR spiders an Android engine could run
 	SkippedNames   []string
@@ -186,6 +218,12 @@ type LoadedConfig struct {
 	Notice      string
 	Wallpaper   string
 	Diag        LoadDiagnostics
+}
+
+// InDepot reports whether c was loaded from the depot url names, or from a
+// line of it.
+func (c *LoadedConfig) InDepot(url string) bool {
+	return c.ActiveDepot == url || strings.HasPrefix(c.ActiveDepot, url+depotLineSep)
 }
 
 // FilterOption is one selectable filter value inside a Filter dimension.
@@ -583,7 +621,7 @@ type CompanionStatus struct {
 	BaseURL        string // active http://127.0.0.1:<port> or configured external URL
 	Port           int    // bound local port when running
 	Version        string // companion server version from /health
-	PackageVersion string // official engine release parsed from SOURCE.txt (e.g. "1.3.3")
+	PackageVersion string // official engine release parsed from SOURCE.txt (e.g. "1.6.1")
 	HasUnidbg      bool   // lib-unidbg/ present for hardened .dex/.so decryption
 	HasPyShell     bool   // pyshell/ present for Python T3 spiders
 	Err            string // human-readable last detection or startup error

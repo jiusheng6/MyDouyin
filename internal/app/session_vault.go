@@ -18,6 +18,7 @@ import (
 	"douyin/internal/davsync"
 	"douyin/internal/dy"
 	"douyin/internal/fq"
+	"douyin/internal/securestore"
 	"douyin/internal/tiktok"
 	"douyin/internal/tvbox"
 	"douyin/internal/yt"
@@ -93,7 +94,7 @@ func (a *app) collectSessionVaultPlatforms() []sessionVaultPlatform {
 	}
 	configRoot := filepath.Dir(profileDir)
 	readNonEmpty := func(p string) []byte {
-		b, _ := os.ReadFile(p)
+		b, _ := securestore.ReadFile(p)
 		if s := string(bytes.TrimSpace(b)); s != "" && s != "{}" && s != "[]" && s != "null" {
 			return b
 		}
@@ -117,7 +118,7 @@ func (a *app) collectSessionVaultPlatforms() []sessionVaultPlatform {
 		{"douyin", "抖音", "cookies.json", ""}, {"bilibili", "B 站", "bilibili-session.json", "bilibili-device.json," + bili.AccountsFile},
 		{"youtube", "YouTube", "youtube-session.json", yt.AccountsFile}, {"hongguo", "红果", "hongguo-session.json", "hongguo-device.json"},
 		{"ximalaya", "喜马拉雅", "ximalaya-session.json", ""}, {"renren", "人人影视", "renren-session.json", ""},
-		{"live", "聚合直播（虎牙 / 斗鱼）", "huya-cookies.json,douyu-cookies.json", ""},
+		{"live", "聚合直播（虎牙 / 斗鱼 / Twitch / SOOP）", "huya-cookies.json,douyu-cookies.json,twitch-cookies.json,soop-cookies.json", ""},
 	} {
 		files := collectLocal(sp.req)
 		if sp.id == "douyin" {

@@ -27,6 +27,7 @@ var ErrRoomNotFound = errors.New("soop: room not found")
 
 type Client struct {
 	hc          *http.Client
+	Cookies     func() string
 	APIURL      string
 	SearchURL   string
 	ManagerURL  string
@@ -120,7 +121,7 @@ func (c *Client) playerView(ctx context.Context, roomID string, broadNo int64, t
 	if err != nil {
 		return playerData{}, err
 	}
-	setWebHeaders(req)
+	c.setWebHeaders(req)
 	resp, err := c.hc.Do(req)
 	if err != nil {
 		return playerData{}, err
@@ -142,7 +143,12 @@ func (c *Client) playerView(ctx context.Context, roomID string, broadNo int64, t
 	return env.Data, nil
 }
 
-func setWebHeaders(req *http.Request) {
+func (c *Client) setWebHeaders(req *http.Request) {
+	if c.Cookies != nil {
+		if cookies := c.Cookies(); cookies != "" {
+			req.Header.Set("Cookie", cookies)
+		}
+	}
 	req.Header.Set("User-Agent", live.DesktopUA)
 	req.Header.Set("Origin", originURL)
 	req.Header.Set("Referer", originURL+"/")
@@ -269,7 +275,7 @@ func (c *Client) playlist(ctx context.Context, broadNo int64, quality, cdn, aid 
 	if err != nil {
 		return "", err
 	}
-	setWebHeaders(req)
+	c.setWebHeaders(req)
 	resp, err := c.hc.Do(req)
 	if err != nil {
 		return "", err
@@ -392,7 +398,7 @@ func (c *Client) HotRooms(ctx context.Context, page int) ([]live.SearchRoom, boo
 	if err != nil {
 		return nil, false, err
 	}
-	setWebHeaders(req)
+	c.setWebHeaders(req)
 	resp, err := c.hc.Do(req)
 	if err != nil {
 		return nil, false, err
@@ -461,7 +467,7 @@ func (c *Client) Search(ctx context.Context, keyword string, limit int) ([]live.
 	if err != nil {
 		return nil, err
 	}
-	setWebHeaders(req)
+	c.setWebHeaders(req)
 	resp, err := c.hc.Do(req)
 	if err != nil {
 		return nil, err

@@ -1,9 +1,9 @@
 package app
 
 import (
-	"cmp"
 	"context"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"runtime"
 	"runtime/debug"
@@ -321,6 +321,7 @@ func (a *app) ensureHG() *hgApp {
 		res, _ = hg.NewReservationStore("")
 	}
 	h.res = res
+	h.producers = hg.NewProducerStore(a.hgDir())
 	a.hg = h
 	a.hgTakeSyncedHistory() // what a paired device synced before MyHongguo opened
 	// Split view can load Discover before the main window checks cloud data.
@@ -597,6 +598,7 @@ func (a *app) ytSuspend() {
 				yp.resume = yp.at()
 			}
 			yp.releasePlayer()
+			yp.chat.stopDanmaku()
 		}
 		a.yt.img.clear()
 	}
@@ -1053,8 +1055,8 @@ func (a *app) changeMainMode(next appMode, returning bool) {
 // releaseIdleWebViews destroys background WebViews that have no active eval,
 // login modal, or pinned layout so hidden windows do not keep WebContent alive.
 func (a *app) releaseIdleWebViews() {
-	if a.web.warmIdle() && !a.commentsOnPage() {
-		a.web.destroy()
+	if a.dyWeb().warmIdle() && !a.commentsOnPage() {
+		a.dyWeb().destroy()
 	}
 	if a.ttWeb.warmIdle() {
 		a.ttWeb.destroy()
@@ -1064,6 +1066,8 @@ func (a *app) releaseIdleWebViews() {
 	}
 	a.destroyGuestLiveSignerIfIdle()
 	cctvH5E.destroyIfIdle()
+	cctvYSP.destroyIfIdle()
+	cctvGDTv.destroyIfIdle()
 }
 
 // scheduleHeapTrim coalesces an asynchronous FreeOSMemory pass after dropping
@@ -1139,13 +1143,19 @@ var modeGroupDefs = [modeGroupCount]modeGroupDef{
 	modeGroupPlugin:  {modeGroupPlugin, "插件", "插件", nil},
 }
 
-// modeGroup is one visible group derived from modeLayout.shown().
+// modeGroup is one place in the lists of modes: a built-in group, 插件, a group
+// of the user's own, or a mode standing by itself (#1737).
 type modeGroup struct {
-	id    modeGroupID
-	name  string
+	key   string // modeGroupID.String of a built-in group, else "group:"+name or "mode:"+the mode
+	name  string // "" for a mode by itself
 	short string
+	own   bool // the user's, by name
 	modes []appMode
 }
+
+// inGrid is whether the brand menu shows g as a grid of tiles, for a group
+// that may hold any number of modes.
+func (g modeGroup) inGrid() bool { return g.own || g.key == modeGroupPlugin.String() }
 
 func modeGroupOf(m appMode) modeGroupID {
 	if m.isPlugin() {
@@ -1211,58 +1221,49 @@ func (a *app) groupModes(gid modeGroupID) []appMode {
 	return a.modes.groupModes(gid)
 }
 
-// groups derives the visible mode groups from l.shown(), filtering each
-// group's members to visible modes (preserving their relative order in
-// l.shown()), dropping empty groups, and ordering groups by the earliest
-// visible member position (with default tail Live/Read preserving Live=5, Read=6).
-func (l modeLayout) groups() []modeGroup {
-	ordered := l.ordered()
-	sortKey := make(map[appMode]int, len(ordered))
-	for i, m := range ordered {
-		sortKey[m] = i
+// groupOf is the group m is listed in, without its modes: the one the user put
+// it in, itself where taken out of any, else its built-in one or 插件.
+func (l modeLayout) groupOf(m appMode) modeGroup {
+	name, placed := l.placed[m.String()]
+	switch {
+	case !placed:
+		def := modeGroupDefs[modeGroupOf(m)]
+		return modeGroup{key: def.id.String(), name: def.name, short: def.short}
+	case name == "":
+		return modeGroup{key: "mode:" + m.String()}
 	}
-	if len(ordered) > int(modeLive) && ordered[7] == modeFanqie && ordered[8] == modeLive {
-		sortKey[modeLive], sortKey[modeFanqie] = 7, 8
-	}
+	return modeGroup{key: "group:" + name, name: name, short: name, own: true}
+}
 
-	shown := l.shown()
-	pos := make(map[appMode]int, len(shown))
-	for i, m := range shown {
-		pos[m] = i
-	}
+// groups is the shown modes in their groups, each group where its first mode is.
+func (l modeLayout) groups() []modeGroup { return l.grouped(l.shown()) }
 
-	type rankedGroup struct {
-		group modeGroup
-		first int
+// entries is groups with the hidden modes too.
+func (l modeLayout) entries() []modeGroup { return l.grouped(l.ordered()) }
+
+func (l modeLayout) grouped(ms []appMode) []modeGroup {
+	// 番茄, 聚合直播, 喜马拉雅 is appMode's order, and that of the settings saved
+	// before #1737, where 聚合直播 has ⌘5 and 阅读听书 ⌘6. arrange keeps a group's
+	// modes together, so an order it made is never taken for that one.
+	ord := l.ordered()
+	read := modeGroupRead.String()
+	if ord[7] == modeFanqie && ord[8] == modeLive && slices.Index(ord, modeXimalaya) > 8 &&
+		l.groupOf(modeFanqie).key == read && l.groupOf(modeXimalaya).key == read {
+		if i := slices.Index(ms, modeFanqie); i >= 0 && i+1 < len(ms) && ms[i+1] == modeLive {
+			ms[i], ms[i+1] = ms[i+1], ms[i]
+		}
 	}
-	ranked := make([]rankedGroup, 0, modeGroupCount)
-	for _, def := range modeGroupDefs {
-		candidates := l.groupModes(def.id)
-		ms := make([]appMode, 0, len(candidates))
-		for _, m := range candidates {
-			if _, ok := pos[m]; ok {
-				ms = append(ms, m)
-			}
+	var out []modeGroup
+	at := map[string]int{}
+	for _, m := range ms {
+		g := l.groupOf(m)
+		i, ok := at[g.key]
+		if !ok {
+			i = len(out)
+			at[g.key] = i
+			out = append(out, g)
 		}
-		if len(ms) == 0 {
-			continue
-		}
-		slices.SortFunc(ms, func(x, y appMode) int { return cmp.Compare(pos[x], pos[y]) })
-		earliest := sortKey[ms[0]]
-		for _, m := range ms[1:] {
-			if sortKey[m] < earliest {
-				earliest = sortKey[m]
-			}
-		}
-		ranked = append(ranked, rankedGroup{
-			group: modeGroup{id: def.id, name: def.name, short: def.short, modes: ms},
-			first: earliest,
-		})
-	}
-	slices.SortStableFunc(ranked, func(x, y rankedGroup) int { return cmp.Compare(x.first, y.first) })
-	out := make([]modeGroup, len(ranked))
-	for i, r := range ranked {
-		out[i] = r.group
+		out[i].modes = append(out[i].modes, m)
 	}
 	return out
 }
@@ -1281,13 +1282,22 @@ func (a *app) visibleModeGroupOf(m appMode) (modeGroup, bool) {
 	return modeGroup{}, false
 }
 
+// modeGroupName is what the lists call g: a mode by itself has its own name.
+func (a *app) modeGroupName(g modeGroup) string {
+	if g.name == "" && len(g.modes) > 0 {
+		return a.modeAboutOf(g.modes[0]).short
+	}
+	return g.name
+}
+
 func (a *app) recordGroupMode(m appMode) {
 	if m == modeNone {
 		return
 	}
-	gid := modeGroupOf(m)
-	a.groupLast[gid] = m
-	a.groupLastSet[gid] = true
+	if a.groupLast == nil {
+		a.groupLast = map[string]appMode{}
+	}
+	a.groupLast[a.modes.groupOf(m).key] = m
 }
 
 func (a *app) groupPrimary(g modeGroup) appMode {
@@ -1298,8 +1308,8 @@ func (a *app) groupPrimary(g modeGroup) appMode {
 		a.recordGroupMode(a.mode)
 		return a.mode
 	}
-	if a.groupLastSet[g.id] && slices.Contains(g.modes, a.groupLast[g.id]) {
-		return a.groupLast[g.id]
+	if last, ok := a.groupLast[g.key]; ok && slices.Contains(g.modes, last) {
+		return last
 	}
 	return g.modes[0]
 }
@@ -1333,6 +1343,7 @@ type modeLayout struct {
 	reg    *plugin.Registry
 	order  []string
 	hidden map[string]bool
+	placed map[string]string // the group the user put a mode in, "" for by itself (#1737)
 }
 
 // ordered is every mode in the order the lists have them.
@@ -1381,21 +1392,103 @@ func (l modeLayout) shown() []appMode {
 	return slices.DeleteFunc(ord, func(m appMode) bool { return l.isHidden(m) })
 }
 
-// move swaps m with the mode d places from it, if there is one.
-func (l *modeLayout) move(m appMode, d int) {
-	ms := l.ordered()
-	i := slices.Index(ms, m)
-	if j := i + d; i >= 0 && j >= 0 && j < len(ms) {
-		ms[i], ms[j] = ms[j], ms[i]
+// arrange has the lists follow gs, the modes of a group one after another.
+func (l *modeLayout) arrange(gs []modeGroup) {
+	names := func(gs []modeGroup) (ids []string) {
+		for _, g := range gs {
+			for _, m := range g.modes {
+				ids = append(ids, m.String())
+			}
+		}
+		return ids
 	}
-	if slices.Equal(ms, l.availableModes()) {
+	l.order = names(gs)
+	if slices.Equal(l.order, names(modeLayout{reg: l.reg, placed: l.placed}.entries())) {
 		l.order = nil
+	}
+}
+
+func (l *modeLayout) place(m appMode, group string) {
+	l.placed = maps.Clone(l.placed)
+	if l.placed == nil {
+		l.placed = map[string]string{}
+	}
+	l.placed[m.String()] = group
+}
+
+// move takes m one step up (d -1) or down (1): past a mode of its group, from
+// the group's end out of it to stand by itself, and by itself past whole groups.
+func (l *modeLayout) move(m appMode, d int) {
+	gs := l.entries()
+	i := slices.IndexFunc(gs, func(g modeGroup) bool { return slices.Contains(g.modes, m) })
+	if i < 0 {
 		return
 	}
-	l.order = make([]string, len(ms))
-	for idx, x := range ms {
-		l.order[idx] = x.String()
+	ms := gs[i].modes
+	j := slices.Index(ms, m)
+	switch k := j + d; {
+	case len(ms) == 1:
+		if i+d < 0 || i+d >= len(gs) {
+			return
+		}
+		if gs[i].key == modeGroupPlugin.String() { // the next plugin installed starts 插件 anew, not here
+			l.place(m, "")
+		}
+		gs[i], gs[i+d] = gs[i+d], gs[i]
+	case k >= 0 && k < len(ms):
+		ms[j], ms[k] = ms[k], ms[j]
+	default:
+		l.place(m, "")
+		gs[i].modes = slices.Delete(ms, j, j+1)
+		gs = slices.Insert(gs, i+max(d, 0), modeGroup{modes: []appMode{m}})
 	}
+	l.arrange(gs)
+}
+
+// moveGroup trades the group with key's place with the one d places from it.
+func (l *modeLayout) moveGroup(key string, d int) {
+	gs := l.entries()
+	i := slices.IndexFunc(gs, func(g modeGroup) bool { return g.key == key })
+	if j := i + d; i >= 0 && j >= 0 && j < len(gs) {
+		gs[i], gs[j] = gs[j], gs[i]
+		l.arrange(gs)
+	}
+}
+
+// regroup puts m at the end of the user's group named, by itself for "", or
+// back in its built-in group for nil. Where that has no other mode, m stays put.
+func (l *modeLayout) regroup(m appMode, group *string) {
+	l.arrange(l.entries())
+	ms := l.ordered()
+	from := slices.Index(ms, m)
+	if from < 0 {
+		return
+	}
+	if group != nil {
+		l.place(m, *group)
+	} else {
+		l.placed = maps.Clone(l.placed)
+		delete(l.placed, m.String())
+	}
+	ms = slices.Delete(ms, from, from+1)
+	to, key := from, l.groupOf(m).key
+	for i, x := range ms {
+		if l.groupOf(x).key == key {
+			to = i + 1
+		}
+	}
+	l.arrange(l.grouped(slices.Insert(ms, to, m)))
+}
+
+// renameGroup renames the user's group from, into one that has the name to.
+func (l *modeLayout) renameGroup(from, to string) {
+	l.placed = maps.Clone(l.placed)
+	for id, name := range l.placed {
+		if name == from {
+			l.placed[id] = to
+		}
+	}
+	l.arrange(l.entries())
 }
 
 // hide leaves m out of the lists, or puts it back; the last mode shown
@@ -1432,12 +1525,13 @@ func (l *modeLayout) hide(m appMode, hidden bool) {
 func (l *modeLayout) reset() {
 	l.order = nil
 	l.hidden = nil
+	l.placed = nil
 }
 
 func (l modeLayout) equal(other modeLayout) bool {
 	o1, h1 := l.names()
 	o2, h2 := other.names()
-	return slices.Equal(o1, o2) && slices.Equal(h1, h2)
+	return slices.Equal(o1, o2) && slices.Equal(h1, h2) && maps.Equal(l.placed, other.placed)
 }
 
 // names is l as the settings keep it, by appMode.String: nil for the
@@ -1459,13 +1553,6 @@ func (l modeLayout) names() (order, hidden []string) {
 	return order, hidden
 }
 
-// parseModeLayout reads a layout as names writes it. Modes it does not
-// list come after those it does, as one added in an update; a name it
-// does not know is left out; and with every mode hidden, the first shows.
-func parseModeLayout(order, hidden []string) modeLayout {
-	return parseModeLayoutWithRegistry(order, hidden, nil)
-}
-
 // legacyModeName trims a saved mode name and renames a former built-in mode
 // to its plugin, so saved order and hiding carry over.
 func legacyModeName(raw string) string {
@@ -1476,8 +1563,19 @@ func legacyModeName(raw string) string {
 	return s
 }
 
-func parseModeLayoutWithRegistry(order, hidden []string, reg *plugin.Registry) modeLayout {
+// parseModeLayout reads a layout as names writes it. Modes it does not
+// list come after those it does, as one added in an update; a name it
+// does not know is left out; and with every mode hidden, the first shows.
+func parseModeLayout(order, hidden []string, placed map[string]string, reg *plugin.Registry) modeLayout {
 	l := modeLayout{reg: reg}
+	for raw, group := range placed {
+		if s := legacyModeName(raw); s != "" {
+			if l.placed == nil {
+				l.placed = map[string]string{}
+			}
+			l.placed[s] = cleanModeGroupName(group)
+		}
+	}
 	seenOrder := map[string]bool{}
 	for _, raw := range order {
 		s := legacyModeName(raw)
@@ -1564,6 +1662,9 @@ func (a *app) suspendMode(m appMode) {
 		a.xmSuspend()
 	default:
 		if m.isPlugin() {
+			if m == a.mode { // as 红果's
+				a.setPip(false)
+			}
 			a.pluginSuspend(a.resolvePluginID(m))
 		}
 	}
@@ -1655,6 +1756,9 @@ const brandHoverLinger = 220 * time.Millisecond
 // brandSwitcher renders direct actions for one visible mode, or the top-left
 // mode switcher with sibling tabs on hover for multiple visible modes.
 func (a *app) brandSwitcher(c *ui.Context) {
+	// The logo alone where the bar has no room for the longest name and a
+	// button beside it, which would run under the search field (#1879).
+	compact := a.topLeftMax(c) < 200
 	groups := a.visibleModeGroups()
 	// Let the mode label give up space to fixed controls (including
 	// the browser tab toggle) before the refresh icon reaches search.
@@ -1706,7 +1810,7 @@ func (a *app) brandSwitcher(c *ui.Context) {
 	}
 
 	cluster.Children(func() {
-		b := ui.ButtonBase(c.Key("brand-switcher")).Row().Height(34).Shrink(1).MinWidth(0).Padding(0, 10, 0, 6).Gap(7).Radius(10).
+		b := ui.ButtonBase(c.Key("brand-switcher")).Row().Height(34).Shrink(1).MinWidth(0).Padding(0, onOff[float32](compact, 6, 10), 0, 6).Gap(onOff[float32](compact, 4, 7)).Radius(10).
 			AlignItems(ui.Center).FocusRing(false).Label(tl("切换模式"))
 		switch {
 		case a.brandMenuOpen:
@@ -1716,9 +1820,11 @@ func (a *app) brandSwitcher(c *ui.Context) {
 		}
 		b.Children(func() {
 			ui.Image(c, puffinLogo).Size(23, 23).Shrink(0)
-			ui.Text(c, tl("海雀")).FontSize(16).FontWeight(boldWeight(700)).TextColor(pal.strong).SingleLine()
-			ui.Box(c).Size(1, 14).Background(pal.hairline)
-			ui.Text(c, tl(a.modeAboutOf(a.mode).short)).FontSize(13).FontWeight(500).TextColor(pal.muted).MaxWidth(96).Shrink(1).MinWidth(0).SingleLine()
+			if !compact {
+				ui.Text(c, tl("海雀")).FontSize(16).FontWeight(boldWeight(700)).TextColor(pal.strong).SingleLine()
+				ui.Box(c).Size(1, 14).Background(pal.hairline)
+				ui.Text(c, tl(a.modeAboutOf(a.mode).short)).FontSize(13).FontWeight(500).TextColor(pal.muted).MaxWidth(96).Shrink(1).MinWidth(0).SingleLine()
+			}
 			ui.Icon(c, iconChevronDown).Size(13, 13).TextColor(onOff(a.brandMenuOpen || b.Hovered(), pal.text, pal.muted))
 		})
 		if a.keyHint.shown {
@@ -1903,6 +2009,15 @@ func modeGroupKeyName(idx int) string {
 	return onOff(runtime.GOOS == "darwin", "⌘", "Ctrl+") + strconv.Itoa(idx+1)
 }
 
+// keyNote is a shortcut's name in brackets, for a tooltip's end; from the
+// tenth group on there is none.
+func keyNote(key string) string {
+	if key == "" {
+		return ""
+	}
+	return "（" + key + "）"
+}
+
 func (l modeLayout) modeKeyName(m appMode) string {
 	for i, g := range l.groups() {
 		if slices.Contains(g.modes, m) {
@@ -1946,6 +2061,8 @@ func (a *app) modeLogoWithBadge(c *ui.Context, primary, sibling appMode, size, b
 	})
 }
 
+const brandMenuTop = 50
+
 // brandMenu renders the floating glass mode-switcher popover and an outside
 // click-catcher backdrop while a.brandMenuOpen is true.
 func (a *app) brandMenu(c *ui.Context, x float32) {
@@ -1971,11 +2088,11 @@ func (a *app) brandMenu(c *ui.Context, x float32) {
 	w, h := a.roomSize(c)
 	width := min(onOff(uiEnglish.Load(), float32(484), float32(432)), max(0, w-x-8))
 	cols := max(1, min(3, int((width-onOff(uiEnglish.Load(), float32(142), float32(94)))/108)))
-	ui.Column(c.Key("brand-menu")).Absolute().Top(50).Left(x).Width(width).Padding(8).Gap(5).Radius(14).
+	ui.Column(c.Key("brand-menu")).Absolute().Top(brandMenuTop).Left(x).Width(width).Padding(8).Gap(5).Radius(14).
 		Background(pal.popover).Border(1, pal.popoverBd).Shadow(0, 14, 34, -6, pal.cardShadow).ZIndex(75).Children(func() {
 		if f := a.brandFolder; f != nil {
 			for _, group := range groups {
-				if group.id == f.id {
+				if group.key == f.key {
 					a.renderPlatformFolder(c, group, f, width, h)
 					return
 				}
@@ -2121,7 +2238,7 @@ func (a *app) quitConfirmDialog(c *ui.Context) {
 // Keep platform targets in layout order even on hover. The group shortcut
 // still cycles its modes; a room filter is not another keyboard destination.
 func (a *app) brandMenuGroupRow(c *ui.Context, g modeGroup, groupIdx, cols int) {
-	if g.id == modeGroupPlugin {
+	if g.inGrid() {
 		a.brandMenuPluginGrid(c, g, modeGroupKeyName(groupIdx))
 		return
 	}
@@ -2131,10 +2248,10 @@ func (a *app) brandMenuGroupRow(c *ui.Context, g modeGroup, groupIdx, cols int) 
 		count++
 	}
 	pandaSelected := showPanda && a.mode == modeLive && a.ml != nil && a.ml.discoverOpen && a.ml.platformFilter == livepkg.PlatformPandaLive
-	ui.Row(c.Key("mode-group:"+g.id.String())).Gap(6).Padding(2, 4).AlignItems(ui.Center).Children(func() {
+	ui.Row(c.Key("mode-group:"+g.key)).Gap(6).Padding(2, 4).AlignItems(ui.Center).Children(func() {
 		ui.Column(c).Width(onOff(uiEnglish.Load(), float32(116), float32(68))).Shrink(0).Gap(2).PaddingX(4).Children(func() {
-			name := g.name
-			if count == 1 && len(modeGroupDefs[g.id].modes) > 1 {
+			name := a.modeGroupName(g)
+			if count == 1 && len(modeGroupDefs[modeGroupOf(g.modes[0])].modes) > 1 {
 				name = a.modeAboutOf(g.modes[0]).short
 			}
 			ui.Text(c, tl(name)).FontSize(12).FontWeight(boldWeight(600)).TextColor(pal.muted).SingleLine()
@@ -2142,7 +2259,7 @@ func (a *app) brandMenuGroupRow(c *ui.Context, g modeGroup, groupIdx, cols int) 
 				ui.Text(c, tl(key)).FontSize(11).TextColor(pal.muted).SingleLine()
 			}
 		})
-		ui.Row(c.Key("mode-strip:" + g.id.String())).Grow(1).Shrink(1).MinWidth(0).Gap(4).Children(func() {
+		ui.Row(c.Key("mode-strip:" + g.key)).Grow(1).Shrink(1).MinWidth(0).Gap(4).Children(func() {
 			quick := g.modes
 			if count > cols {
 				quick = shortlistModes(g.modes, a.groupPrimary(g), max(1, cols-1))
@@ -2236,10 +2353,11 @@ func (a *app) brandMenuTile(c *ui.Context, m appMode, panda, active, solo bool) 
 // pluginGridColumns is how many plugins a row of the brand menu's 插件 holds.
 const pluginGridColumns = 4
 
-// Keep the 插件 shortcuts one row high. The searchable folder holds the full grid.
+// brandMenuPluginGrid is 插件 in the brand menu, or a group of the user's own.
+// Keep the shortcuts one row high. The searchable folder holds the full grid.
 func (a *app) brandMenuPluginGrid(c *ui.Context, g modeGroup, keyText string) {
 	groupActive := slices.Contains(g.modes, a.mode)
-	ui.Column(c.Key("mode-group:"+g.id.String())).Padding(6, 6, 6, 6).Gap(4).Radius(10).
+	ui.Column(c.Key("mode-group:"+g.key)).Padding(6, 6, 6, 6).Gap(4).Radius(10).
 		Background(onOff(groupActive, pal.press, ui.RGBA(0, 0, 0, 0))).Children(func() {
 		ui.Row(c).Height(20).Padding(0, 4, 0, 4).Gap(4).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, tl(g.name)).FontSize(11.5).FontWeight(boldWeight(600)).TextColor(pal.muted).SingleLine()
@@ -2302,11 +2420,11 @@ type modeDock struct {
 	edgeAt      time.Time // when the pointer came to the edge; zero away from it
 	awayAt      time.Time // when the pointer left the dock out; zero near it
 	open        bool
-	hoverOn     bool        // whether a multi-mode group's sibling flyout pill is showing
-	hoverGroup  modeGroupID // active flyout group id
-	hoverY      float32     // vertical center of the hovered multi-mode tile
-	flyoutRect  ui.Rect     // last laid-out bounds of the flyout pill
-	hoverAwayAt time.Time   // grace period before hiding flyout after pointer leaves corridor
+	hoverOn     bool      // whether a multi-mode group's sibling flyout pill is showing
+	hoverGroup  string    // the key of the group in the flyout
+	hoverY      float32   // vertical center of the hovered multi-mode tile
+	flyoutRect  ui.Rect   // last laid-out bounds of the flyout pill
+	hoverAwayAt time.Time // grace period before hiding flyout after pointer leaves corridor
 }
 
 const (
@@ -2364,7 +2482,7 @@ func (a *app) edgeDock(c *ui.Context, px, py float32, over, offered bool) {
 	dockWidth, h := c.Size()
 	groups := a.visibleModeGroups()
 	var hoveredAny, hoveredMulti bool
-	var hoveredGroup modeGroupID
+	var hoveredGroup string
 	var hoveredY float32
 	ui.Column(c.Key("mode-dock-rail")).Absolute().Top(0).Bottom(0).Left(8).Justify(ui.Center).ZIndex(65).
 		HitTest(func(float32, float32, ui.Rect) bool { return false }).Children(func() {
@@ -2379,7 +2497,7 @@ func (a *app) edgeDock(c *ui.Context, px, py float32, over, offered bool) {
 					hoveredAny = true
 					if len(g.modes) > 1 {
 						hoveredMulti = true
-						hoveredGroup = g.id
+						hoveredGroup = g.key
 						hoveredY = y
 					}
 				}
@@ -2424,7 +2542,7 @@ func (a *app) edgeDock(c *ui.Context, px, py float32, over, offered bool) {
 
 	var flyGroup modeGroup
 	for _, g := range groups {
-		if g.id == d.hoverGroup && len(g.modes) > 1 {
+		if g.key == d.hoverGroup && len(g.modes) > 1 {
 			flyGroup = g
 			break
 		}
@@ -2460,7 +2578,7 @@ func (a *app) edgeDock(c *ui.Context, px, py float32, over, offered bool) {
 			}
 			tb := ui.ButtonBase(c.Key("dock-tab:"+m.String())).Row().Height(34).Padding(0, 10).Gap(6).Radius(8).
 				AlignItems(ui.Center).FocusRing(false).Label(tl("切换到 " + a.modeTitle(m))).
-				Tooltip(tl(a.modeTitle(m) + " · " + about + "（" + a.modeKeyName(m) + "）")).
+				Tooltip(tl(a.modeTitle(m) + " · " + about + keyNote(a.modeKeyName(m)))).
 				Drag(modeDrag{mode: m})
 			switch {
 			case tb.Hovered():
@@ -2506,7 +2624,7 @@ func (a *app) dockItem(c *ui.Context, g modeGroup, groupIdx int) (centerY float3
 		name = g.short + "·副"
 	}
 	b := ui.ButtonBase(c.Key("dock:" + primary.String())).Column().Width(60).PaddingY(7).Gap(4).Radius(10).
-		AlignItems(ui.Center).Label(tl("切换到 " + a.modeTitle(primary))).Tooltip(tl(a.modeTitle(primary) + " · " + about + "（" + modeGroupKeyName(groupIdx) + "）")).
+		AlignItems(ui.Center).Label(tl("切换到 " + a.modeTitle(primary))).Tooltip(tl(a.modeTitle(primary) + " · " + about + keyNote(modeGroupKeyName(groupIdx)))).
 		Drag(modeDrag{mode: primary})
 	_, _, tileOver := b.PointerPosition()
 	hovered = b.Hovered() || tileOver
@@ -2514,7 +2632,7 @@ func (a *app) dockItem(c *ui.Context, g modeGroup, groupIdx int) (centerY float3
 		centerY = r.Y + r.H/2
 	}
 	switch {
-	case hovered || (multi && a.edge.hoverOn && a.edge.hoverGroup == g.id):
+	case hovered || (multi && a.edge.hoverOn && a.edge.hoverGroup == g.key):
 		b.Background(pal.hover)
 	case active:
 		b.Background(pal.press)
@@ -2529,7 +2647,7 @@ func (a *app) dockItem(c *ui.Context, g modeGroup, groupIdx int) (centerY float3
 		} else {
 			ui.Image(c, a.modeLogo(primary)).Size(26, 26)
 		}
-		ui.Text(c, tl(name)).FontSize(11).FontWeight(boldWeight(onOff(active, 600, 400))).TextColor(onOff(active, pal.strong, pal.text)).SingleLine()
+		ui.Text(c, tl(name)).FontSize(11).FontWeight(boldWeight(onOff(active, 600, 400))).TextColor(onOff(active, pal.strong, pal.text)).SingleLine().MaxWidth(58)
 	})
 	if b.Clicked() {
 		a.edge = modeDock{}
@@ -2539,54 +2657,6 @@ func (a *app) dockItem(c *ui.Context, g modeGroup, groupIdx int) (centerY float3
 		a.edge = modeDock{}
 	}
 	return centerY, hovered
-}
-
-// modeSettings is 设置 → 频道与账号's mode ordering and visibility (#197).
-func (a *app) modeSettings(c *ui.Context, group func(string, func()), row func(string, string, func()), seg func(string, string, string, []string, func(string))) {
-	a.ensurePluginRegistry()
-	group("频道顺序与显示", func() {
-		ms := a.modes.ordered()
-		lastShown := len(a.modes.shown()) == 1
-		moveBtn := func(key string, icon *ui.SVG, label string, disabled bool) bool {
-			b := ui.ButtonBase(c.Key(key)).Size(26, 26).Radius(6).Center().FocusRing(false).
-				Disabled(disabled).Label(tl(label)).Border(1, pal.hairline)
-			if disabled {
-				b.Opacity(0.32)
-			} else if b.Hovered() || b.FocusVisible() {
-				b.Background(pal.press)
-			} else {
-				b.Background(pal.pillBg)
-			}
-			b.Children(func() {
-				ui.Icon(c, icon).Size(13, 13).TextColor(onOff(b.Hovered() && !disabled, pal.strong, pal.muted))
-			})
-			return !disabled && b.Clicked()
-		}
-		for i, m := range ms {
-			title := a.modeTitle(m)
-			row(title, a.modeAboutOf(m).sub, func() {
-				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-					if moveBtn("mode-up:"+m.String(), iconChevronUp, title+" 上移", i == 0) {
-						a.modes.move(m, -1)
-					}
-					if moveBtn("mode-down:"+m.String(), iconChevronDown, title+" 下移", i == len(ms)-1) {
-						a.modes.move(m, 1)
-					}
-					shown := !a.modes.isHidden(m)
-					sw := ui.Switch(c.Key("mode-shown:"+m.String()), &shown).Label(tl("显示 " + title)).Disabled(shown && lastShown)
-					if sw.Changed() {
-						a.modes.hide(m, !shown)
-					}
-				})
-			})
-		}
-		row("恢复默认", "顺序和显示同时用于左上角的模式菜单、左边缘浮窗和「循环切换模式」快捷键，至少留一个", func() {
-			order, hidden := a.modes.names()
-			if ui.Button(c.Key("modes-reset"), tl("恢复默认")).Disabled(order == nil && hidden == nil).Clicked() {
-				a.modes.reset()
-			}
-		})
-	})
 }
 
 // edgeDockRow is 设置 → 外观与窗口's switch for the mode dock at the window's

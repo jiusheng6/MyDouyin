@@ -1462,7 +1462,7 @@ private final class DownloadRowCell: UICollectionViewCell {
 private final class ContinueWatchingCell: UICollectionViewCell {
     static let reuseId = "ContinueWatchingCell"
 
-    private let cardContainer = UIView()
+    private let cardContainer = CardSurfaceView()
     private let artworkView = MediaArtworkView()
     private let modeIconView = UIImageView()
     private let titleLabel = UILabel()
@@ -1635,7 +1635,7 @@ private final class ContinueWatchingCell: UICollectionViewCell {
 private final class LibrarySourceRowCell: UICollectionViewCell {
     static let reuseId = "LibrarySourceRowCell"
 
-    private let cardContainer = UIView()
+    private let cardContainer = CardSurfaceView()
     private let iconContainer = UIView()
     private let iconView = UIImageView()
     private let titleLabel = UILabel()
@@ -1781,7 +1781,7 @@ private final class LibrarySourceRowCell: UICollectionViewCell {
 private final class AddSourceActionCell: UICollectionViewCell {
     static let reuseId = "AddSourceActionCell"
 
-    private let cardContainer = UIView()
+    private let cardContainer = CardSurfaceView()
     private let iconView = UIImageView()
     private let titleLabel = UILabel()
     private var accentColor = Theme.accent(for: .tvbox)

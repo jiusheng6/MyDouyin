@@ -544,6 +544,7 @@ func TestYTHandoffHandsTheStreamItPlays(t *testing.T) {
 			waitUntil(t, a, tt, "video playing", func() bool { return a.yt.player.pl.vp != nil && !a.yt.player.loading })
 			opened.at(0).setPos(40 * time.Second)
 			extFits(t, tt, true)
+			tt.SetSize(1400, 760) // a broadcast's bar has 弹 too, and folds 外部播放 away at 1100
 
 			got := h.click(t, a, tt, 1)
 			if live {

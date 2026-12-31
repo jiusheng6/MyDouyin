@@ -234,6 +234,56 @@ class FanqieTv1308Test {
         compose.onNodeWithText("玄幻分类好书3").assertIsDisplayed()
     }
 
+    /** #1832: a plugin declaring `reader` reads from its detail page, turns to the next article and back, and says so afterwards. */
+    @Test
+    fun aReaderPluginStartsAndContinuesReadingFromItsDetailPage() {
+        val rss = Mode.of("my-rss")
+        val fallback = core.route
+        core.route = { req, body ->
+            val url = req.requestUrl!!
+            when (url.encodedPath) {
+                "/api/v1/modes/my-rss/detail" -> PhoneTestCore.json(
+                    """{"card":{"source":"my-rss","id":"feed","title":"订阅"},"resumeRouteId":"r","routes":[{"id":"r","episodes":[
+                        {"index":0,"id":"t|a1","title":"第一篇","extra":{"episodeId":"a1"}},{"index":1,"id":"t|a2","title":"第二篇","extra":{"episodeId":"a2"}}]}]}""",
+                )
+                "/api/v1/modes/my-rss/chapter" -> PhoneTestCore.json(
+                    if (url.queryParameter("item") == "a2") {
+                        """{"bookId":"feed","itemId":"a2","title":"第二篇","index":1,"total":2,"prevId":"a1","paragraphs":["乙"]}"""
+                    } else {
+                        """{"bookId":"feed","itemId":"a1","title":"第一篇","total":2,"nextId":"a2","paragraphs":["甲"]}"""
+                    },
+                )
+                else -> fallback(req, body)
+            }
+        }
+        val vm = core.readyVm(rss)
+        core.setState(vm, "modes", listOf(ModeInfo(rss, label = "RSS", isPlugin = true, capabilities = listOf("home", "detail", "reader"))))
+        compose.setContent { CompositionLocalProvider(LocalIsTv provides true) { AppRoot(vm) } }
+        fun key(key: RemoteKey) = compose.runMain { vm.onKey(KeyInput(key)) }
+        fun reading() = vm.reader?.chapter?.valueOrNull?.itemId
+
+        compose.runMain { vm.openCard(MediaCard(rss, "feed", "订阅")) }
+        core.await { vm.detail?.load is Load.Ready }
+        pump()
+        compose.onNodeWithText("开始阅读").performClick()
+        core.await { reading() == "a1" }
+        pump()
+        key(RemoteKey.DOWN)
+        core.await { reading() == "a2" }
+        pump()
+        key(RemoteKey.UP)
+        core.await { reading() == "a1" }
+        pump()
+        key(RemoteKey.DOWN)
+        core.await { reading() == "a2" }
+        pump()
+
+        key(RemoteKey.BACK)
+        core.await { vm.remote == RemoteState.DetailSheet }
+        pump()
+        compose.onNodeWithText("继续阅读 第二篇").assertIsDisplayed()
+    }
+
     @Test
     fun tvSearchFiltersFanqieBooksByTagAndRating() {
         val vm = core.readyVm(Mode.FANQIE)

@@ -114,9 +114,14 @@ const (
 )
 
 // ErrNeedsExternalPlayer is returned for a stream the built-in player cannot
-// play right, such as an MKV whose only audio is TrueHD or DTS, or whose video
-// is 10-bit H.264: an external player can.
+// play right, such as an MKV whose only audio is TrueHD or DTS, or Dolby Digital
+// on a Windows without its decoder, or whose video is 10-bit H.264: an external
+// player can.
 var ErrNeedsExternalPlayer = errors.New("media: needs an external player")
+
+// systemDecodes reports whether this system has the decoder of an MKV audio
+// track the player otherwise takes. Only Windows may lack one.
+var systemDecodes = func(codecID string) bool { return true }
 
 // mkvPlan holds parsed Matroska metadata, prebuilt fMP4 init.mp4, and the
 // byte-range segment table needed to stream any MKV as VOD HLS + fMP4.
@@ -190,6 +195,7 @@ type mkvTrack struct {
 	bitDepth     uint16
 	frameSamples uint32
 	audioConfig  []byte // dac3/dec3 box read from the first frame
+	noDecoder    bool   // by systemDecodes
 
 	// Optional ContentCompression: header stripping (algo 3) or zlib (algo 0)
 	stripPrefix         []byte
@@ -381,6 +387,9 @@ func newMKVPlanWithAudio(ctx, life context.Context, client *http.Client, source 
 
 	// Parse Tracks and select primary supported video + requested/default audio track.
 	tracks := parseMKVTracks(tracksPayload)
+	for i := range tracks {
+		tracks[i].noDecoder = !systemDecodes(tracks[i].codecID)
+	}
 	sel, err := planMKVTracks(tracks, wantAudio)
 	if err != nil {
 		return nil, err
@@ -1239,10 +1248,10 @@ func planMKVTracks(tracks []mkvTrack, wantAudio uint64) (mkvTrackSelection, erro
 			case tr.codecID == "A_AAC" || strings.HasPrefix(tr.codecID, "A_AAC/"):
 				tr.mp4Codec = "mp4a"
 				tr.frameSamples = aacFrameSamples
-			case tr.codecID == "A_AC3":
+			case tr.codecID == "A_AC3" && !tr.noDecoder:
 				tr.mp4Codec = "ac-3"
 				tr.frameSamples = ac3FrameSamples
-			case tr.codecID == "A_EAC3":
+			case tr.codecID == "A_EAC3" && !tr.noDecoder:
 				tr.mp4Codec = "ec-3"
 				tr.frameSamples = ac3FrameSamples
 			case tr.isPCM():

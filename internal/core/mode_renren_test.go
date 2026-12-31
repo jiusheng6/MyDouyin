@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -27,13 +28,15 @@ func (fakeRRService) DramaPage(_ context.Context, dramaID, _ string, _ bool) (rr
 		},
 		Intro:           "卢蒙工业记忆分离实验的续篇。",
 		DiscussionCount: 4312,
-		LikeCount:       18400,
 		Episodes:        []rr.Episode{{ID: "e1", SID: "1001", EpisodeNo: 1, Title: "第1集"}},
-		Seasons: []rr.Season{
-			{DramaID: "100", Label: "第一季", Title: "人生切割术 第一季"},
-			{DramaID: dramaID, Label: "第二季", Title: "人生切割术 第二季"},
-		},
 	}, nil
+}
+
+func (fakeRRService) DramaSecondary(_ context.Context, dramaID string) ([]rr.Season, bool, int, error) {
+	return []rr.Season{
+		{DramaID: "100", Label: "第一季", Title: "人生切割术 第一季"},
+		{DramaID: dramaID, Label: "第二季", Title: "人生切割术 第二季"},
+	}, true, 18400, nil
 }
 
 func (fakeRRService) DramaRecommend(context.Context, string) ([]rr.Drama, error) {
@@ -99,6 +102,42 @@ func TestRenrenDetailSeasonsAndCommentsReplies(t *testing.T) {
 	}
 	if rp.Total != 3 || len(rp.Items) != 1 || rp.Items[0].Text != "回复 rc-1" {
 		t.Fatalf("renren replies = %+v", rp)
+	}
+}
+
+// Favorites is an account with 35 dramas in 追剧, 30 to a page.
+func (fakeRRQualities) Favorites(_ context.Context, page, size int) (rr.Page[rr.Drama], error) {
+	var out rr.Page[rr.Drama]
+	for i := (page - 1) * size; i < min(page*size, 35); i++ {
+		out.Items = append(out.Items, rr.Drama{ID: strconv.Itoa(i + 1), Title: "剧"})
+	}
+	out.HasMore = page*size < 35
+	return out, nil
+}
+
+// #1850: 追剧 lists every favorite, and a drama in it says 已收藏 on its page and in the player.
+func TestRenrenFavorites(t *testing.T) {
+	cdn := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusPartialContent) }))
+	t.Cleanup(cdn.Close)
+	swap(t, &newRRService, func(rr.Config) rr.Service { return fakeRRQualities{signedIn: true, mediaURL: cdn.URL} })
+	c := startCore(t, Config{})
+
+	var mine, more FeedPage
+	call(t, c, "GET", "/api/v1/modes/renren/feed?channel=mine", nil, &mine)
+	if len(mine.Shelves) != 2 || len(mine.Shelves[0].Items) != 30 || !mine.Shelves[0].HasMore {
+		t.Fatalf("first page = %+v", mine)
+	}
+	call(t, c, "GET", "/api/v1/modes/renren/feed?channel=mine&cursor="+mine.Shelves[0].Cursor, nil, &more)
+	if len(more.Items) != 5 || more.Items[4].ID != "35" || more.HasMore {
+		t.Fatalf("second page = %+v", more)
+	}
+
+	var d Detail
+	var s PlaySession
+	call(t, c, "GET", "/api/v1/modes/renren/detail?id=1", nil, &d)
+	call(t, c, "POST", "/api/v1/play", PlayRequest{Source: ModeRenren, ID: "1"}, &s)
+	if !d.Collected || !s.Actions.Collected {
+		t.Fatalf("collected: detail %v, player %v", d.Collected, s.Actions.Collected)
 	}
 }
 

@@ -50,7 +50,8 @@ func (rd *fqReaderState) takeChapter(from *fqReaderState) {
 // neighbour readies n, rd.next or rd.prev, to be drawn beside the open chapter.
 func (rd *fqReaderState) neighbour(n *fqReaderState) *fqReaderState {
 	n.sourceID, n.bookID, n.toc = rd.sourceID, rd.bookID, rd.toc
-	n.noIndent, n.viewportH, n.pageStep, n.prevScrollY = rd.noIndent, rd.viewportH, rd.pageStep, rd.prevScrollY
+	n.noIndent, n.traditional = rd.noIndent, rd.traditional
+	n.viewportH, n.pageStep, n.prevScrollY = rd.viewportH, rd.pageStep, rd.prevScrollY
 	return n
 }
 
@@ -208,7 +209,7 @@ func (l *fqBookLayout) leadPages() int {
 func (k fqBookLayoutKey) besides() fqBookLayoutKey {
 	return fqBookLayoutKey{
 		cols: k.cols, colWHalfPx: k.colWHalfPx, colHHalfPx: k.colHHalfPx, fontSize: k.fontSize, linePct: k.linePct,
-		noIndent: k.noIndent, bubblesOn: k.bubblesOn, fontFamily: k.fontFamily, ttsOpen: k.ttsOpen, langEn: k.langEn, boldMax: k.boldMax,
+		noIndent: k.noIndent, traditional: k.traditional, bubblesOn: k.bubblesOn, fontFamily: k.fontFamily, ttsOpen: k.ttsOpen, langEn: k.langEn, boldMax: k.boldMax,
 	}
 }
 
@@ -307,7 +308,7 @@ func (a *app) fqReaderOnward(c *ui.Context, rd *fqReaderState, rp fqReaderPalett
 		b.Children(func() {
 			ui.Text(c, tl("下一章")).FontSize(12.5).FontWeight(500).TextColor(rp.text).SingleLine().Shrink(0)
 			if title := strings.TrimSpace(nb.nextTitle); title != "" {
-				rawText(c, title).FontSize(12.5).TextColor(rp.muted).SingleLine().Shrink(1).MinWidth(0)
+				rawText(c, rd.text(title)).FontSize(12.5).TextColor(rp.muted).SingleLine().Shrink(1).MinWidth(0)
 			}
 			ui.Icon(c, iconNext).Size(12, 12).TextColor(rp.muted).Shrink(0)
 		})

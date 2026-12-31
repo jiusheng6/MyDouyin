@@ -22,6 +22,7 @@ import (
 
 	"douyin/internal/atomicfile"
 	"douyin/internal/plugin"
+	"douyin/internal/securestore"
 )
 
 //go:embed venera_init.js
@@ -365,7 +366,7 @@ func (s *VeneraSource) loadDiskState() {
 	s.storeMu.Lock()
 	defer s.storeMu.Unlock()
 	if s.dataPath != "" {
-		if raw, err := os.ReadFile(s.dataPath); err == nil {
+		if raw, err := securestore.ReadFile(s.dataPath); err == nil {
 			var m map[string]any
 			if json.Unmarshal(raw, &m) == nil && m != nil {
 				s.kvData = m
@@ -388,7 +389,7 @@ func (s *VeneraSource) saveDataLocked() {
 	}
 	b, err := json.MarshalIndent(s.kvData, "", "  ")
 	if err == nil {
-		_ = atomicfile.Write(s.dataPath, b, 0o600)
+		_ = securestore.WriteFile(s.dataPath, b)
 	}
 }
 

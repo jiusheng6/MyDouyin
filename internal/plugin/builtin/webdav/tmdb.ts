@@ -1,15 +1,24 @@
 // Posters and synopses from TMDB, for a user who set a key. Every answer is
 // kept, a miss too, so a page asks for each title once.
 
-import { DEFAULT_TMDB_API, normalizeBaseUrl, parseJSON, Prefs, SEC_TMDB_KEY } from "./api.ts";
+import { parseJSON } from "mydouyin:kit/text";
+import {
+  TmdbConfig,
+  tmdbDetail,
+  tmdbGet,
+  tmdbImage,
+  TmdbItem,
+  tmdbNames,
+  tmdbPeople,
+  tmdbScore,
+} from "mydouyin:kit/tmdb";
+import { Prefs, SEC_TMDB_KEY } from "./api.ts";
 import { titleKey, Work } from "./library.ts";
 
 declare const host: {
   kvGet(key: string): string | undefined;
   kvSet(key: string, val: string | null): void;
   secretGet(key: string): string | undefined;
-  cacheGet(key: string): string;
-  cacheSet(key: string, val: string): void;
   nowMillis(): number;
 };
 
@@ -37,22 +46,6 @@ export interface Credits {
   actors: string[];
 }
 
-interface TmdbItem {
-  id: number;
-  title?: string;
-  name?: string;
-  release_date?: string;
-  first_air_date?: string;
-  poster_path?: string;
-  backdrop_path?: string;
-  overview?: string;
-  vote_average?: number;
-  genres?: Array<{ name: string }>;
-  production_countries?: Array<{ name: string }>;
-  created_by?: Array<{ name: string }>;
-  credits?: { cast?: Array<{ name: string }>; crew?: Array<{ name: string; job?: string }> };
-}
-
 export function metaKey(w: Work): string {
   return `${w.series ? "tv" : "movie"}:${titleKey(w.title)}:${w.year || ""}`;
 }
@@ -61,21 +54,9 @@ export function keptMeta(): Record<string, Meta> {
   return parseJSON<Record<string, Meta>>(host.kvGet(KV_TMDB)) || {};
 }
 
-async function request<T>(prefs: Prefs, path: string, params: Record<string, string>): Promise<T | null> {
-  const key = (host.secretGet(SEC_TMDB_KEY) || "").trim();
-  if (!key) return null;
-  const base = prefs.tmdbApiBase ? normalizeBaseUrl(prefs.tmdbApiBase).baseUrl : DEFAULT_TMDB_API;
-  const query = new URLSearchParams({ language: "zh-CN", ...params });
-  const headers: Record<string, string> = { Accept: "application/json" };
-  if (key.startsWith("eyJ")) headers.Authorization = `Bearer ${key}`;
-  else query.set("api_key", key);
-  const resp = await fetch(`${base}/3/${path}?${query}`, { headers, signal: AbortSignal.timeout(TIMEOUT_MS) });
-  if (!resp.ok) throw new Error(`TMDB HTTP ${resp.status}`);
-  return (await resp.json()) as T;
-}
-
-function imageUrl(path: string | undefined, size: string): string | undefined {
-  return path ? `https://image.tmdb.org/t/p/${size}${path}` : undefined;
+function config(prefs: Prefs): TmdbConfig {
+  const apiKey = (host.secretGet(SEC_TMDB_KEY) || "").trim();
+  return { apiKey, apiBase: prefs.tmdbApiBase, timeoutMs: TIMEOUT_MS };
 }
 
 async function search(w: Work, prefs: Prefs): Promise<Meta> {
@@ -83,7 +64,7 @@ async function search(w: Work, prefs: Prefs): Promise<Meta> {
   const params: Record<string, string> = { query: w.title };
   // A series' files often carry the year of the season, not of the show.
   if (w.year && !w.series) params.year = String(w.year);
-  const page = await request<{ results?: TmdbItem[] }>(prefs, `search/${kind}`, params);
+  const page = await tmdbGet<{ results?: TmdbItem[] }>(config(prefs), `search/${kind}`, params);
   const results = page?.results || [];
   const want = titleKey(w.title);
   const it = results.find((r) => titleKey(r.title || r.name || "") === want) || results[0];
@@ -93,10 +74,10 @@ async function search(w: Work, prefs: Prefs): Promise<Meta> {
     id: it.id,
     title: it.title || it.name,
     year: Number((it.release_date || it.first_air_date || "").slice(0, 4)) || undefined,
-    poster: imageUrl(it.poster_path, "w500"),
-    backdrop: imageUrl(it.backdrop_path, "w1280"),
+    poster: tmdbImage(it.poster_path, "w500"),
+    backdrop: tmdbImage(it.backdrop_path, "w1280"),
     overview: (it.overview || "").slice(0, 400) || undefined,
-    score: it.vote_average ? Math.round(it.vote_average * 10) / 10 : undefined,
+    score: tmdbScore(it),
   };
 }
 
@@ -145,19 +126,11 @@ export function forgetMeta(): void {
 
 export async function loadCredits(w: Work, meta: Meta | undefined, prefs: Prefs): Promise<Credits | null> {
   if (!meta?.id) return null;
-  const path = `${w.series ? "tv" : "movie"}/${meta.id}`;
-  let it = parseJSON<TmdbItem>(host.cacheGet("tmdb:" + path));
-  if (!it) {
-    it = await request<TmdbItem>(prefs, path, { append_to_response: "credits" }).catch(() => null);
-    if (!it) return null;
-    host.cacheSet("tmdb:" + path, JSON.stringify(it));
-  }
-  const names = (list?: Array<{ name: string }>) => [...new Set((list || []).map((p) => p.name))];
-  const directors = names(it.credits?.crew?.filter((c) => c.job === "Director"));
+  const it = await tmdbDetail(config(prefs), w.series ? "tv" : "movie", meta.id);
+  if (!it) return null;
   return {
-    genres: names(it.genres),
-    area: names(it.production_countries).join(" / "),
-    directors: directors.length > 0 ? directors : names(it.created_by),
-    actors: names(it.credits?.cast).slice(0, 12),
+    genres: tmdbNames(it.genres),
+    area: tmdbNames(it.production_countries).join(" / "),
+    ...tmdbPeople(it),
   };
 }

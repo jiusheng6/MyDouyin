@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"hash/fnv"
 	"os"
@@ -319,13 +320,15 @@ func (t *tvboxMode) Sources(ctx context.Context) (any, error) {
 		Lives         []tvboxLiveView `json:"lives"`
 		ActiveSubID   string          `json:"activeSubId"`
 		TMDBKey       string          `json:"tmdbKey"`
-		Sites         []tvboxSiteView `json:"sites"`
-		SkippedType3  []string        `json:"skippedType3"`
-		LocalType3    []string        `json:"localType3,omitempty"`
-		EngineURL     string          `json:"engineUrl"`
-		FilterAds     bool            `json:"filterAds"`
+		// Depots are the 仓 of an active subscription that lists several (#1849).
+		Depots       []tvboxSubView  `json:"depots"`
+		Sites        []tvboxSiteView `json:"sites"`
+		SkippedType3 []string        `json:"skippedType3"`
+		LocalType3   []string        `json:"localType3,omitempty"`
+		EngineURL    string          `json:"engineUrl"`
+		FilterAds    bool            `json:"filterAds"`
 	}{
-		Subscriptions: []tvboxSubView{}, Disks: []tvboxDiskView{}, Lives: []tvboxLiveView{}, Sites: []tvboxSiteView{},
+		Subscriptions: []tvboxSubView{}, Disks: []tvboxDiskView{}, Lives: []tvboxLiveView{}, Depots: []tvboxSubView{}, Sites: []tvboxSiteView{},
 		SkippedType3: []string{}, ActiveSubID: active.ID, TMDBKey: st.TMDBKey, EngineURL: st.CompanionURL,
 		FilterAds: st.AdsFiltered(),
 	}
@@ -344,10 +347,16 @@ func (t *tvboxMode) Sources(ctx context.Context) (any, error) {
 		out.Lives = append(out.Lives, tvboxLiveView{ID: l.ID, Name: l.Name, URL: l.URL, UserAgent: l.UserAgent})
 	}
 	t.mu.Unlock()
-	if cfg == nil && t.e.settings.Get().TVBoxLocalT3 {
-		cfg, _ = t.config(ctx)
+	if cfg == nil {
+		// Its 仓 and sites are to pick from here; one that does not answer must not keep the list from showing.
+		lctx, cancel := context.WithTimeout(ctx, tvboxSourcesWait)
+		cfg, _ = t.config(lctx)
+		cancel()
 	}
 	if cfg != nil {
+		for i, d := range cfg.Depots {
+			out.Depots = append(out.Depots, tvboxSubView{ID: d.URL, Name: tvFirst(d.Name, fmt.Sprintf("仓库 %d", i+1)), URL: d.Address(), Active: d.URL == cfg.ActiveDepot})
+		}
 		for _, l := range cfg.Lives {
 			out.Lives = append(out.Lives, tvboxLiveView{ID: liveSourceKey(l), Name: l.Name, URL: l.URL, UserAgent: headerValue(l.Headers, "User-Agent"), FromSub: true})
 		}
@@ -359,7 +368,7 @@ func (t *tvboxMode) Sources(ctx context.Context) (any, error) {
 			} else if local {
 				out.LocalType3 = append(out.LocalType3, s.Name)
 			}
-			out.Sites = append(out.Sites, tvboxSiteView{Key: s.Key, Name: s.Name, Type: s.Type.Label(), Searchable: s.CanSearch(), Active: s.Key == site.Key})
+			out.Sites = append(out.Sites, tvboxSiteView{Key: s.Key, Name: s.Name, Type: s.TypeLabel(), Searchable: s.CanSearch(), Active: s.Key == site.Key})
 		}
 		out.SkippedType3 = append(out.SkippedType3, cfg.Diag.SkippedNames...)
 	}
@@ -545,6 +554,33 @@ func (t *tvboxMode) ActivateSource(_ context.Context, id string) error {
 		return nil
 	}
 	return errNotFound("没有这个订阅")
+}
+
+// ActivateDepot makes id, one of Sources' depots, the 仓 in use once it loads.
+func (t *tvboxMode) ActivateDepot(ctx context.Context, id string) error {
+	t.cfgMu.Lock()
+	defer t.cfgMu.Unlock()
+	st := t.store.LoadState()
+	sub, ok := activeSubscription(st)
+	if !ok {
+		return errTVBoxNoSource()
+	}
+	ctx, cancel := context.WithTimeout(ctx, tvboxConfigTimeout)
+	defer cancel()
+	cfg, err := t.svc.LoadSubscription(ctx, sub, id)
+	if err != nil {
+		return ErrUpstream(errors.New(tvbox.SubscriptionErrorMessage(err)))
+	}
+	if !cfg.InDepot(id) { // another one stood in
+		t.setConfig("", nil) // the client keeps the parse rules of what it loaded last
+		return ErrUpstream(errors.New("这个仓打不开，仍使用原来的仓"))
+	}
+	st.ActiveDepotURL, st.ActiveSiteKey = cfg.ActiveDepot, ""
+	if err := t.store.SaveState(st); err != nil {
+		return err
+	}
+	t.setConfig(subConfigKey(sub, cfg.ActiveDepot), cfg)
+	return nil
 }
 
 type tvboxDiskEntry struct {

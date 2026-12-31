@@ -29,7 +29,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
@@ -69,7 +68,7 @@ fun VerifyDialog(vm: AppViewModel) {
         var loaded by remember { mutableStateOf(false) }
         var pageError by remember { mutableStateOf("") }
         var unsigned by remember { mutableIntStateOf(0) } // answers in a row that no verification would change
-        Dialog(onDismissRequest = vm::closeVerification, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        ScaledDialog(onDismissRequest = vm::closeVerification, properties = DialogProperties(usePlatformDefaultWidth = false)) {
             Column(
                 Modifier.widthIn(max = 1000.dp).fillMaxWidth(0.95f).fillMaxHeight(0.94f)
                     .background(TvColors.surface, RoundedCornerShape(20.dp)).padding(16.dp),
@@ -97,7 +96,7 @@ fun VerifyDialog(vm: AppViewModel) {
                             webChromeClient = WebChromeClient()
                             webViewClient = object : WebViewClient() {
                                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
-                                    request.isForMainFrame && !site.allowsNavigation(request.url.toString())
+                                    request.isForMainFrame && !site.ownsUrl(request.url.toString())
 
                                 override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) = keepCodecsUnprobed(view, url)
 
@@ -196,6 +195,6 @@ internal fun readProbe(evaluated: String): Probe? {
     )
 }
 
-private suspend fun WebView.eval(js: String): String = suspendCancellableCoroutine { cont ->
+internal suspend fun WebView.eval(js: String): String = suspendCancellableCoroutine { cont ->
     evaluateJavascript(js) { cont.resume(it ?: "null") }
 }

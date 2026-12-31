@@ -155,6 +155,29 @@ func TestNonHEIFCoverUnchanged(t *testing.T) {
 	}
 }
 
+func TestTVBoxPosterErrorsAreNotCacheableImages(t *testing.T) {
+	c := startCore(t, Config{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/jpeg")
+		switch r.URL.Path {
+		case "/blocked":
+			io.WriteString(w, "<html>blocked</html>")
+		case "/limited":
+			w.WriteHeader(http.StatusTooManyRequests)
+		}
+	}))
+	defer srv.Close()
+	for _, path := range []string{"/blocked", "/empty", "/limited"} {
+		resp, _ := coverBytes(t, c, c.env.ImageURL(ModeTVBox, srv.URL+path), "")
+		if resp.StatusCode != http.StatusBadGateway || resp.Header.Get("Cache-Control") == "private, max-age=86400" {
+			t.Errorf("%s: %s, cache=%q", path, resp.Status, resp.Header.Get("Cache-Control"))
+		}
+		if path == "/limited" && resp.Header.Get("X-Upstream-Status") != "429" {
+			t.Error("missing upstream 429 in poster diagnostics")
+		}
+	}
+}
+
 func TestImageProxySplitRoutingDomesticDirectOverseasProxied(t *testing.T) {
 	trustImageHosts(t)
 	var jpegIn bytes.Buffer

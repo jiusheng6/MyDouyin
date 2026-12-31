@@ -6,6 +6,8 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -41,6 +43,7 @@ import dev.margbug.mydouyin.tv.core.ReadImage
 import dev.margbug.mydouyin.tv.core.Route
 import dev.margbug.mydouyin.tv.remote.RemoteState
 import dev.margbug.mydouyin.tv.ui.phone.PhoneCardStyle
+import dev.margbug.mydouyin.tv.ui.phone.ZHIHU_ANSWER_ACTIONS_TAG_PREFIX
 import dev.margbug.mydouyin.tv.ui.phone.ZHIHU_DETAIL_BODY_TAG
 import dev.margbug.mydouyin.tv.ui.phone.ZHIHU_DETAIL_META_TAG
 import dev.margbug.mydouyin.tv.ui.phone.ZHIHU_DETAIL_QDESC_TOGGLE_TAG
@@ -502,23 +505,29 @@ class PhoneZhihu1318Test {
         compose.idleMain()
         compose.onNodeWithText("收起").assertIsDisplayed()
 
-        // 5. Upvote action in bottom bar sends like interaction for active answer
-        compose.onNodeWithContentDescription("赞同").performClick()
+        // 5. Inline action bar at the bottom of answer 1 sends like interaction for answer:2001 (#1909)
+        val body = compose.onNodeWithTag(ZHIHU_DETAIL_BODY_TAG)
+        val actions0Tag = "${ZHIHU_ANSWER_ACTIONS_TAG_PREFIX}0"
+        val actions1Tag = "${ZHIHU_ANSWER_ACTIONS_TAG_PREFIX}1"
+        body.performScrollToNode(hasTestTag(actions0Tag))
+        compose.onNodeWithTag(actions0Tag).assertIsDisplayed()
+        compose.onNode(hasContentDescription("赞同") and hasAnyAncestor(hasTestTag(actions0Tag))).performClick()
         compose.awaitMain { recordedInteracts.isNotEmpty() }
         assertTrue(
             "expected upvote on active answer:2001, got ${recordedInteracts.first()}",
             recordedInteracts.first().contains("answer:2001") && recordedInteracts.first().contains("\"like\""),
         )
 
-        // 6. Scrolling down reads on into the next answer, whose author, counts and likes the bar takes over (#1585)
-        val body = compose.onNodeWithTag(ZHIHU_DETAIL_BODY_TAG)
+        // 6. Scrolling down reads on into the next answer; each answer has its own inline action bar at its bottom (#1585, #1909)
         val end = "没有更多了 · 已加载 2 / 288 个回答"
         compose.awaitMain { runCatching { body.performScrollToNode(hasText(end)) }.isSuccess }
         compose.onNodeWithText("第二条回答：从渲染管线角度补充一个关键数据。").assertIsDisplayed()
         compose.awaitMain { compose.onAllNodesWithText("15").fetchSemanticsNodes().isNotEmpty() }
-        assertEquals("in its header and in the bar", 2, compose.onAllNodesWithText("陈远舟").fetchSemanticsNodes().size)
-        compose.saveUiCapture("1585-second-answer")
-        compose.onNodeWithContentDescription("赞同").performClick()
+        compose.onNodeWithTag(actions1Tag).assertIsDisplayed()
+        // Author appears only in the answer header now (no duplicate viewport-pinned bottom bar).
+        assertEquals("only in its own header", 1, compose.onAllNodesWithText("陈远舟").fetchSemanticsNodes().size)
+        compose.saveUiCapture("1909-inline-answer-actions")
+        compose.onNode(hasContentDescription("赞同") and hasAnyAncestor(hasTestTag(actions1Tag))).performClick()
         compose.awaitMain { recordedInteracts.size == 2 }
         assertTrue("got ${recordedInteracts.last()}", recordedInteracts.last().contains("answer:2002"))
         body.performScrollToIndex(0)

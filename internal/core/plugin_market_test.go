@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -68,6 +69,7 @@ func TestPluginMarketListsInstallsUpdatesAndUninstalls(t *testing.T) {
 	mux.HandleFunc("/radio.mdp", func(w http.ResponseWriter, r *http.Request) { w.Write(radioZip) })
 	mux.HandleFunc("/dongpian.mdp", func(w http.ResponseWriter, r *http.Request) { w.Write(dongpianZip) })
 	marketSources = []string{srv.URL + "/index.json"}
+	plugin.StandInOfficialMarket(t, srv.URL+"/index.json")
 	t.Cleanup(func() { marketSources = nil })
 
 	c := startCore(t, Config{})
@@ -133,5 +135,44 @@ func TestPluginMarketListsInstallsUpdatesAndUninstalls(t *testing.T) {
 
 	if st := call(t, c, "POST", "/api/v1/plugins/market/nope/install", nil, nil); st != http.StatusNotFound {
 		t.Fatalf("install unknown plugin status = %d, want 404", st)
+	}
+}
+
+// A plugin this app is too old for is listed with the reason, not offered as
+// an update, and refused before its package is downloaded (#1902).
+func TestPluginMarketRefusesWhatTheAppIsTooOldFor(t *testing.T) {
+	downloads := 0
+	mux := http.NewServeMux()
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	mux.HandleFunc("/index.json", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `{"plugins":[
+			{"id":"newer","label":"新插件","version":"1.0.0","requires":["kit.v99"],"minAppVersion":"99.0.0","downloadUrl":%[1]q},
+			{"id":"dongpian","label":"懂片帝","version":"99.0.0","requires":["kit.v99"],"minAppVersion":"99.0.0","downloadUrl":%[1]q}]}`, srv.URL+"/p.mdp")
+	})
+	mux.HandleFunc("/p.mdp", func(w http.ResponseWriter, r *http.Request) { downloads++ })
+	marketSources = []string{srv.URL + "/index.json"}
+	plugin.StandInOfficialMarket(t, srv.URL+"/index.json")
+	t.Cleanup(func() { marketSources = nil })
+
+	c := startCore(t, Config{})
+	var resp struct {
+		Plugins []MarketPlugin `json:"plugins"`
+	}
+	call(t, c, "GET", "/api/v1/plugins/market", nil, &resp)
+	const why = "请先升级到 v99.0.0 或更高版本"
+	for id, state := range map[string]string{"newer": MarketNotInstalled, "dongpian": MarketInstalled} {
+		i := slices.IndexFunc(resp.Plugins, func(p MarketPlugin) bool { return p.ID == id })
+		if i < 0 || resp.Plugins[i].State != state || !strings.Contains(resp.Plugins[i].Unsupported, why) {
+			t.Errorf("%s in the market: %+v", id, resp.Plugins)
+		}
+	}
+	var refused struct {
+		Error struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if st := call(t, c, "POST", "/api/v1/plugins/market/newer/install", nil, &refused); st != http.StatusBadRequest || !strings.Contains(refused.Error.Message, why) || downloads != 0 {
+		t.Errorf("install: %d %+v after %d downloads", st, refused, downloads)
 	}
 }

@@ -19,6 +19,11 @@ var (
 	ErrRateLimited       = errors.New("opendy: rate limited")
 	ErrTransport         = errors.New("opendy: transport failure")
 	ErrSignerUnavailable = errors.New("opendy: signer unavailable")
+	// ErrWriteUnconfirmed means a comment or message may or may not have been
+	// posted. Check on the server before sending it again.
+	ErrWriteUnconfirmed = errors.New("opendy: write result unconfirmed")
+	// ErrMessageSelfVisible means only the sender sees the message.
+	ErrMessageSelfVisible = errors.New("opendy: message visible to the sender only")
 )
 
 // APIError represents an HTTP or Douyin business-code error from an API endpoint.
@@ -65,7 +70,7 @@ func (e *APIError) Is(target error) bool {
 
 // Retryable reports whether retrying the same request may succeed.
 func Retryable(err error) bool {
-	if err == nil {
+	if err == nil || errors.Is(err, ErrWriteUnconfirmed) {
 		return false
 	}
 	if errors.Is(err, ErrTransport) || errors.Is(err, ErrRateLimited) {
@@ -76,6 +81,17 @@ func Retryable(err error) bool {
 		return apiErr.HTTPStatus == 0 || apiErr.HTTPStatus >= 500
 	}
 	return false
+}
+
+// checkWriteStatus is checkJSONStatus for a write: a reply that cannot be read
+// does not tell whether the write ran.
+func checkWriteStatus(body []byte, path string) error {
+	err := checkJSONStatus(body, path)
+	var apiErr *APIError
+	if err == nil || errors.As(err, &apiErr) {
+		return err
+	}
+	return fmt.Errorf("%w: %s: %w", ErrWriteUnconfirmed, path, err)
 }
 
 func checkJSONStatus(body []byte, path string) error {

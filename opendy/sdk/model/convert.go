@@ -166,9 +166,9 @@ func fromWireVideo(v *wirepb.Video) *Video {
 		Height:          v.Height,
 		Meta:            v.Meta,
 		PlayAddr:        fromWireURLAddr(v.PlayAddr),
-		CoverURL:        firstString(v.Cover.URLs),
-		OriginCoverURL:  firstString(v.OriginCover.URLs),
-		DynamicCoverURL: firstString(v.DynamicCover.URLs),
+		CoverURL:        bestImageURL(v.Cover.URLs),
+		OriginCoverURL:  bestImageURL(v.OriginCover.URLs),
+		DynamicCoverURL: bestImageURL(v.DynamicCover.URLs),
 	}
 	if len(v.BitRates) > 0 {
 		out.Streams = make([]PlayStream, 0, len(v.BitRates))
@@ -348,9 +348,9 @@ func (v *rawVideo) toModel() *Video {
 		Height:          v.Height,
 		Meta:            v.Meta,
 		PlayAddr:        v.PlayAddr.toStream(),
-		CoverURL:        v.Cover.first(),
-		OriginCoverURL:  v.OriginCover.first(),
-		DynamicCoverURL: v.DynamicCover.first(),
+		CoverURL:        bestImageURL(v.Cover.URLs),
+		OriginCoverURL:  bestImageURL(v.OriginCover.URLs),
+		DynamicCoverURL: bestImageURL(v.DynamicCover.URLs),
 	}
 	if len(v.BitRates) > 0 {
 		out.Streams = make([]PlayStream, 0, len(v.BitRates))
@@ -811,6 +811,32 @@ func firstString(s []string) string {
 	for _, v := range s {
 		if v != "" {
 			return v
+		}
+	}
+	return ""
+}
+
+// bestImageURL picks a JPEG/WebP-compatible cover URL instead of index 0, which
+// App endpoints populate with VVC (image/vvic) or HEIC variants that pure-Go
+// desktop decoders cannot render. App url_list order is typically
+// [vvic, vvic, jpeg] where the JPEG URL carries se=false.
+func bestImageURL(urls []string) string {
+	for _, u := range urls {
+		if u != "" && strings.Contains(u, "se=false") {
+			return u
+		}
+	}
+	for _, u := range urls {
+		if u == "" {
+			continue
+		}
+		if strings.Contains(u, ".jpeg") || strings.Contains(u, ".jpg") || strings.Contains(u, ".webp") {
+			return u
+		}
+	}
+	for i := len(urls) - 1; i >= 0; i-- {
+		if urls[i] != "" {
+			return urls[i]
 		}
 	}
 	return ""

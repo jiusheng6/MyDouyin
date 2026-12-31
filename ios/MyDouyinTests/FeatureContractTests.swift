@@ -785,7 +785,7 @@ final class FeatureContractTests: XCTestCase {
             """.utf8))
         }
         MockURLProtocol.route("/api/v1/modes/hongguo/channels", 200, Data(#"{"channels":[{"id":"discover","title":"发现","kind":"grid"},{"id":"track","title":"追剧","kind":"grid"}]}"#.utf8))
-        MockURLProtocol.route("/api/v1/hongguo/check-updates", 200, Data(#"{"checked":2,"updated":1}"#.utf8))
+        MockURLProtocol.route("/api/v1/hongguo/check-updates", 200, Data(#"{"checked":2}"#.utf8))
         track("")
         store.selectMode(.hongguo)
         store.selectChannel("track", for: .hongguo)
@@ -800,13 +800,19 @@ final class FeatureContractTests: XCTestCase {
         await waitUntil { browseVC.view.layoutIfNeeded(); return browseVC.view.button(titled: "检查更新") != nil }
         XCTAssertFalse(texts().contains("更新至45集"))
 
+        // It checks by itself once, and says nothing when nothing is new (#1707).
+        let checks = { MockURLProtocol.captured(path: "/api/v1/hongguo/check-updates").count }
+        await waitUntil { checks() == 1 }
+        XCTAssertFalse(window.shows("已检查 2 部追剧，暂无更新"))
+
+        MockURLProtocol.route("/api/v1/hongguo/check-updates", 200, Data(#"{"checked":2,"updated":1,"producers":1}"#.utf8))
         track(#","update":"更新至45集""#)
         try XCTUnwrap(browseVC.view.button(titled: "检查更新")).sendActions(for: .touchUpInside)
         await waitUntil { browseVC.view.layoutIfNeeded(); return texts().contains("更新至45集") }
-        XCTAssertEqual(MockURLProtocol.captured(path: "/api/v1/hongguo/check-updates").count, 1)
+        XCTAssertEqual(checks(), 2)
         XCTAssertTrue(texts().contains("更新至45集"))
-        await waitUntil { window.shows("已检查 2 部追剧，1 部有更新") }
-        XCTAssertTrue(window.shows("已检查 2 部追剧，1 部有更新"))
+        await waitUntil { window.shows("已检查 2 部追剧，1 部有更新，1 家出品方上新") }
+        XCTAssertTrue(window.shows("已检查 2 部追剧，1 部有更新，1 家出品方上新"))
     }
 
     /// #1679: deleting a 红果 card that folds several seasons deletes each one's record, or the next would show in its place.

@@ -13,6 +13,8 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
+
+	"douyin/internal/securestore"
 )
 
 const (
@@ -336,6 +338,23 @@ func runtimeProfileMode() string {
 // build's plugin install lands where its window reads plugins (#504); Run
 // runs it again, which keeps what is set.
 func InitRuntimePaths() { initRuntimePaths() }
+
+// ProtectLogins has the login files sealed with this computer's key (#1743).
+// A portable folder keeps them as they are, since it may go on to another
+// computer. main runs it after InitRuntimePaths, and tests do not, so they
+// never ask for the system's key.
+func ProtectLogins() {
+	s, err := securestore.Default()
+	if err != nil {
+		log.Printf("douyin: login files stay unencrypted: %v", err)
+		return
+	}
+	if portableConfigRoot() != "" {
+		securestore.UsePlain(s)
+		return
+	}
+	securestore.Use(s)
+}
 
 func initRuntimePaths() {
 	defer initTaskMgrResourcePath()

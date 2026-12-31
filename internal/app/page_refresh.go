@@ -53,9 +53,9 @@ func (a *app) shortVideoPageRefresh() (string, bool, func()) {
 		}
 		return "换一批", a.orbit.pendingAdvance || len(src.list) == 0 && src.fetching, a.cycleOrbit
 	}
-	if p == a.feed || p == a.ttFeed {
+	if a.isFeed(p) || p == a.ttFeed {
 		if !p.grid || !p.playing {
-			return "刷新推荐", p.verifying || p.fetching && len(p.list) == 0, func() { a.refresh(p) }
+			return onOff(p == a.nearby, "刷新同城", "刷新推荐"), p.verifying || p.fetching && len(p.list) == 0, func() { a.refresh(p) }
 		}
 	}
 	if p.plays() || p.restart == nil {

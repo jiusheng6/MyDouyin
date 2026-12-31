@@ -247,6 +247,7 @@ func pluginModeInfo(m plugin.Manifest) ModeInfo {
 		IsPlugin:     true,
 		Layout:       m.Layout,
 		Player:       m.Player,
+		WebLogins:    pluginWebLogins(m),
 	}
 }
 

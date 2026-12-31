@@ -1456,7 +1456,7 @@ internal fun ComicWebViewDialog(
         onImport(cookieStr, currentUrl, ua)
     }
 
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    ScaledDialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         val containerColor = if (isTv) TvColors.surface else tokens.surface
         val borderColor = if (isTv) TvColors.border else tokens.hairline
         Column(
@@ -1648,7 +1648,7 @@ internal fun ComicPromptDialog(
         if (!submitting) onSubmit(ComicPromptReply(cancelled = true))
     }
 
-    Dialog(onDismissRequest = cancel, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    ScaledDialog(onDismissRequest = cancel, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         if (isTv && isSelect && prompt.options.isNotEmpty()) {
             LaunchedEffect(prompt.id) {
                 repeat(2) {

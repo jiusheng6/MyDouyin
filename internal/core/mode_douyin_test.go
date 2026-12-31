@@ -303,10 +303,14 @@ func TestShortCommentImages(t *testing.T) {
 }
 
 type fakeDYAPI struct {
+	watched         []string
+	watchedErr      error
 	chats           []dy.Chat
 	chatsCalls      int
 	recommend       []dy.Video
 	appPages        [][]dy.Video
+	nearbyPages     map[string][][]dy.Video
+	cities          dy.Cities
 	picksPages      map[int][][]dy.Video
 	picksErr        error
 	picksCalls      []int
@@ -341,6 +345,9 @@ type fakeDYAPI struct {
 	profileErr      error
 	postPages       map[string][][]dy.Video
 	postErr         error
+	music           dy.Music
+	musicErr        error
+	musicPages      [][]dy.Video
 
 	published []dy.PublishCommentReq
 
@@ -400,6 +407,12 @@ func (f *fakeDYAPI) Feed() ([]dy.Video, error) { return f.recommend, nil }
 
 func (f *fakeDYAPI) AppRecommend() dy.Pager[dy.Video] { return slicePager(f.appPages, nil) }
 
+func (f *fakeDYAPI) Nearby(city string) dy.Pager[dy.Video] {
+	return slicePager(f.nearbyPages[city], nil)
+}
+
+func (f *fakeDYAPI) Cities() (dy.Cities, error) { return f.cities, nil }
+
 func (f *fakeDYAPI) Picks(tab int) dy.Pager[dy.Video] {
 	f.picksCalls = append(f.picksCalls, tab)
 	return slicePager(f.picksPages[tab], f.picksErr)
@@ -435,6 +448,8 @@ func (f *fakeDYAPI) Liked(secUID string) dy.Pager[dy.Video] {
 
 func (f *fakeDYAPI) CollectedMixes() dy.Pager[dy.CollectedMix] { return nil }
 func (f *fakeDYAPI) MixVideos(string) dy.Pager[dy.Video]       { return slicePager(nil, nil) }
+func (f *fakeDYAPI) MusicInfo(string) (dy.Music, int64, error) { return f.music, 240316, f.musicErr }
+func (f *fakeDYAPI) MusicVideos(string) dy.Pager[dy.Video]     { return slicePager(f.musicPages, nil) }
 
 func (f *fakeDYAPI) Collected() dy.Pager[dy.Video] {
 	return slicePager(f.collectedPages, f.collectedErr)
@@ -539,6 +554,11 @@ func (f *fakeDYAPI) SendDirectMessage(ch dy.Chat, text string) (dy.Message, erro
 	return dy.Message{Mine: true, Text: text}, nil
 }
 
+func (f *fakeDYAPI) Watched(id, _ string, _ int) error {
+	f.watched = append(f.watched, id)
+	return f.watchedErr
+}
+
 func (f *fakeDYAPI) PublishComment(req dy.PublishCommentReq) (dy.Comment, error) {
 	f.published = append(f.published, req)
 	return dy.Comment{ID: "c-new", Author: "我", Text: req.Text}, nil
@@ -586,7 +606,7 @@ func makeDYVideos(prefix string, start, count int) []dy.Video {
 
 func TestDouyinSearchMultiSurfacesUsersLiveAndPaginatesVideos(t *testing.T) {
 	t.Parallel()
-	page1 := append(makeDYVideos("v", 1, 8), dy.Video{ID: "album1", Album: &dy.PhotoAlbum{Photos: []dy.Photo{{URL: "https://example.com/p.jpg"}}}})
+	page1 := append(makeDYVideos("v", 5, 4), dy.Video{ID: "album1", Album: &dy.PhotoAlbum{Photos: []dy.Photo{{URL: "https://example.com/p.jpg"}}}})
 	page2 := makeDYVideos("v", 9, 8)
 	page3 := makeDYVideos("v", 17, 5)
 	live1 := []dy.Video{{
@@ -621,8 +641,8 @@ func TestDouyinSearchMultiSurfacesUsersLiveAndPaginatesVideos(t *testing.T) {
 	if secs[1].Kind != "live" || len(secs[1].Items) != 1 || !secs[1].Items[0].IsLive || secs[1].NextCursor == "" {
 		t.Fatalf("unexpected live section: %+v", secs[1])
 	}
-	// Page 1 had 8 playable videos (<12), so initial search fetched page 2 automatically (16 total) and kept cursor for page 3.
-	if secs[2].Kind != "video" || len(secs[2].Items) != 16 || secs[2].NextCursor == "" {
+	// Page 1 had 4 playable videos (<6), so initial search fetched page 2 automatically (12 total) and kept cursor for page 3.
+	if secs[2].Kind != "video" || len(secs[2].Items) != 12 || secs[2].NextCursor == "" {
 		t.Fatalf("unexpected video section: len=%d next=%q", len(secs[2].Items), secs[2].NextCursor)
 	}
 
@@ -831,7 +851,7 @@ func TestDouyinDislikesKeepLatest500DistinctVideos(t *testing.T) {
 
 func TestDouyinSearchAndAuthorFeedHTTP(t *testing.T) {
 	api := &fakeDYAPI{
-		videoPages: [][]dy.Video{makeDYVideos("v", 1, 8), makeDYVideos("v", 9, 6), makeDYVideos("v", 15, 3)},
+		videoPages: [][]dy.Video{makeDYVideos("v", 5, 4), makeDYVideos("v", 9, 6), makeDYVideos("v", 15, 3)},
 		livePages: [][]dy.Video{{
 			{ID: "live:r1", Desc: "撸猫", Author: "主播", AuthorID: "sec-l", Live: &dy.Live{RoomID: "r1", WebRID: "w1", Viewers: "99", HLS: "https://example.com/l.m3u8"}},
 		}},
@@ -860,7 +880,7 @@ func TestDouyinSearchAndAuthorFeedHTTP(t *testing.T) {
 	if len(resp.Sections) != 3 || resp.Sections[0].Kind != "user" || resp.Sections[1].Kind != "live" || resp.Sections[2].Kind != "video" {
 		t.Fatalf("unexpected sections: %+v", resp.Sections)
 	}
-	if len(resp.Sections[2].Items) != 14 || resp.Sections[2].NextCursor == "" {
+	if len(resp.Sections[2].Items) != 10 || resp.Sections[2].NextCursor == "" {
 		t.Fatalf("video section len=%d next=%q", len(resp.Sections[2].Items), resp.Sections[2].NextCursor)
 	}
 
@@ -946,6 +966,8 @@ func (f *tracingDYAPI) SearchLive(q string) dy.Pager[dy.Video] {
 
 func (f *tracingDYAPI) Feed() ([]dy.Video, error)                 { return nil, nil }
 func (f *tracingDYAPI) AppRecommend() dy.Pager[dy.Video]          { return slicePager(nil, nil) }
+func (f *tracingDYAPI) Nearby(string) dy.Pager[dy.Video]          { return slicePager(nil, nil) }
+func (f *tracingDYAPI) Cities() (dy.Cities, error)                { return dy.Cities{}, nil }
 func (f *tracingDYAPI) Picks(int) dy.Pager[dy.Video]              { return slicePager(nil, nil) }
 func (f *tracingDYAPI) FollowFeed() dy.Pager[dy.Video]            { return slicePager(nil, nil) }
 func (f *tracingDYAPI) FollowLive() ([]dy.Video, error)           { return nil, nil }
@@ -955,6 +977,8 @@ func (f *tracingDYAPI) Following(string) dy.Pager[dy.User]        { return slice
 func (f *tracingDYAPI) Liked(string) dy.Pager[dy.Video]           { return slicePager(nil, nil) }
 func (f *tracingDYAPI) CollectedMixes() dy.Pager[dy.CollectedMix] { return nil }
 func (f *tracingDYAPI) MixVideos(string) dy.Pager[dy.Video]       { return slicePager(nil, nil) }
+func (f *tracingDYAPI) MusicInfo(string) (dy.Music, int64, error) { return dy.Music{}, 0, nil }
+func (f *tracingDYAPI) MusicVideos(string) dy.Pager[dy.Video]     { return slicePager(nil, nil) }
 func (f *tracingDYAPI) Collected() dy.Pager[dy.Video]             { return slicePager(nil, nil) }
 func (f *tracingDYAPI) WatchLater() dy.Pager[dy.Video]            { return slicePager(nil, nil) }
 func (f *tracingDYAPI) MyPosts(string) dy.Pager[dy.Video]         { return slicePager(nil, nil) }
@@ -980,6 +1004,7 @@ func (f *tracingDYAPI) ShareFriends() ([]dy.Sharee, error) {
 func (f *tracingDYAPI) ShareTo(dy.Video, dy.Sharee, bool) error {
 	return errors.New("unused")
 }
+func (f *tracingDYAPI) Watched(string, string, int) error { return errors.New("unused") }
 func (f *tracingDYAPI) SendDirectMessage(dy.Chat, string) (dy.Message, error) {
 	return dy.Message{}, errors.New("unused")
 }
@@ -1805,7 +1830,7 @@ func TestDouyinHiddenChannelsAndHotSearch(t *testing.T) {
 		}
 		return out
 	}
-	all := []string{"recommend", "app", "picks", "follow", "follow_live", "live", "history", "mine"}
+	all := []string{"recommend", "app", "nearby", "picks", "follow", "follow_live", "live", "history", "mine"}
 	if got := ids(); !slices.Equal(got, all) {
 		t.Fatalf("default channels = %v, want %v", got, all)
 	}
@@ -1817,7 +1842,7 @@ func TestDouyinHiddenChannelsAndHotSearch(t *testing.T) {
 	if !slices.Equal(reopened.HiddenDouyinChannels, []string{"picks", "live"}) || !reopened.HideDouyinHot {
 		t.Fatalf("reopened hidden=%v hot=%v", reopened.HiddenDouyinChannels, reopened.HideDouyinHot)
 	}
-	if got, want := ids(), []string{"recommend", "app", "follow", "follow_live", "history", "mine"}; !slices.Equal(got, want) {
+	if got, want := ids(), []string{"recommend", "app", "nearby", "follow", "follow_live", "history", "mine"}; !slices.Equal(got, want) {
 		t.Fatalf("channels with picks and live hidden = %v, want %v", got, want)
 	}
 	if hot, err := m.Hot(t.Context()); err != nil || hot != nil {
@@ -1826,7 +1851,7 @@ func TestDouyinHiddenChannelsAndHotSearch(t *testing.T) {
 
 	for _, patch := range []string{
 		`{"hiddenDouyinChannels":["bogus"]}`,
-		`{"hiddenDouyinChannels":["recommend","app","picks","follow","follow_live","live","history","mine"]}`,
+		`{"hiddenDouyinChannels":["recommend","app","nearby","picks","follow","follow_live","live","history","mine"]}`,
 	} {
 		if _, _, err := m.e.settings.Patch([]byte(patch)); err == nil {
 			t.Fatalf("Patch %s saved", patch)
@@ -1843,6 +1868,30 @@ func TestDouyinHiddenChannelsAndHotSearch(t *testing.T) {
 	if got := openSettings(legacy).Get().HiddenDouyinChannels; !slices.Equal(got, []string{"picks"}) {
 		t.Fatalf("hideDouyinPicks file opened with hidden %v, want [picks]", got)
 	}
+}
+
+// #1860: 同城 pages through the city picked, the IP address's without one, and
+// offers that one, the popular ones and the rest, each once.
+func TestDouyinNearbyCities(t *testing.T) {
+	t.Parallel()
+	shanghai, anqing := dy.City{Code: "310000", Name: "上海市"}, dy.City{Code: "340800", Name: "安庆市"}
+	m := newTestDYMode(t, &fakeDYAPI{
+		cities:      dy.Cities{Here: anqing, Hot: []dy.City{shanghai}, All: []dy.City{anqing, shanghai}},
+		nearbyPages: map[string][][]dy.Video{"": {{{ID: "here"}}}, "310000": {{{ID: "s1"}}, {{ID: "s2"}}}},
+	}, false)
+	read := func(city, cursor, want string) FeedPage {
+		t.Helper()
+		page, err := m.Feed(t.Context(), FeedQuery{Channel: "nearby", Cursor: cursor, Filter: url.Values{"city": {city}}})
+		if err != nil || len(page.Items) != 1 || page.Items[0].ID != want {
+			t.Fatalf("city %q: %+v, %v; want %s", city, page.Items, err, want)
+		}
+		return page
+	}
+	want := []FilterOption{{Label: "自动定位（安庆市）"}, {Value: "310000", Label: "上海市"}, {Value: "340800", Label: "安庆市"}}
+	if got := read("", "", "here").Filters; len(got) != 1 || got[0].Key != "city" || !slices.Equal(got[0].Options, want) {
+		t.Fatalf("filters = %+v, want %+v", got, want)
+	}
+	read("310000", read("310000", "", "s1").NextCursor, "s2")
 }
 
 func TestDouyinPickTabSettings(t *testing.T) {
@@ -2090,13 +2139,13 @@ func TestDouyinShortMetadataFields(t *testing.T) {
 		t.Fatalf("a region Douyin did not name: %+v", card.Extra)
 	}
 	v.Place, v.AINotice = "广东", "作者声明：内容由 AI 生成"
-	if card, sess := shortCard(e, ModeDouyin, v), shortSession(e, ModeDouyin, v, true); card.Extra["ipLabel"] != "广东" || sess.PubTime != "2026-12-13" || sess.IPLabel != "广东" ||
+	if card, sess := shortCard(e, ModeDouyin, v), shortSession(e, ModeDouyin, v, true); card.Extra["ipLabel"] != "广东" || sess.PubTime != "2026-12-13" || sess.PublishedAt != created.Unix() || sess.IPLabel != "广东" ||
 		card.Extra["aiNotice"] != v.AINotice || sess.AINotice != v.AINotice {
 		t.Fatalf("posted: card %+v, session %q %q", card.Extra, sess.PubTime, sess.IPLabel)
 	}
 	undated := v
 	undated.Created = time.Unix(0, 0) // what create_time 0 parses to
-	if card, sess := shortCard(e, ModeDouyin, undated), shortSession(e, ModeDouyin, undated, true); card.Extra["pubTime"] != nil || sess.PubTime != "" {
+	if card, sess := shortCard(e, ModeDouyin, undated), shortSession(e, ModeDouyin, undated, true); card.Extra["pubTime"] != nil || sess.PubTime != "" || sess.PublishedAt != 0 {
 		t.Fatalf("no time dated %v, %q", card.Extra["pubTime"], sess.PubTime)
 	}
 	act := shortActions(v, true)

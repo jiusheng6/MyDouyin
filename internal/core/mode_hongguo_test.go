@@ -1152,7 +1152,7 @@ func TestHongguoChannelsBingeSwipesAndRecommendShowsPosters(t *testing.T) {
 	for _, tab := range tabs {
 		got = append(got, tab.ID+"|"+tab.Title+"|"+tab.Kind)
 	}
-	want := []string{"recommend|刷剧|short_feed", "discover|推荐|grid", "live_action|真人剧|grid", "comic|漫剧|grid", "category|分类|grid", "rank|榜单|grid", "track|追剧|mine"}
+	want := []string{"recommend|刷剧|short_feed", "discover|推荐|grid", "live_action|真人剧|grid", "comic|漫剧|grid", "category|分类|grid", "rank|榜单|grid", "new_releases|上新|grid", "track|追剧|mine"}
 	if fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Fatalf("Channels = %v, want %v", got, want)
 	}

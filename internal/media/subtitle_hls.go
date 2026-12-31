@@ -545,7 +545,7 @@ func decodeSubtitleSegment(ctx context.Context, data []byte, ext string, seg sub
 }
 
 func decryptSubtitleSegment(data, key []byte, ivHex string, seq int64) error {
-	if err := decryptHLSSegment(data, key, ivHex, seq); err != nil {
+	if err := DecryptHLSSegment(data, key, ivHex, seq); err != nil {
 		return err
 	}
 	pad := data[len(data)-1]
@@ -555,8 +555,8 @@ func decryptSubtitleSegment(data, key []byte, ivHex string, seq int64) error {
 	return nil
 }
 
-// decryptHLSSegment decrypts an AES-128 segment in place, its padding with it.
-func decryptHLSSegment(data, key []byte, ivHex string, seq int64) error {
+// DecryptHLSSegment decrypts an AES-128 segment in place, its padding with it.
+func DecryptHLSSegment(data, key []byte, ivHex string, seq int64) error {
 	if len(key) != aes.BlockSize || len(data) == 0 || len(data)%aes.BlockSize != 0 {
 		return errors.New("HLS 音频分段加密数据无效")
 	}

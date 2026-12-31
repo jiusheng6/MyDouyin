@@ -103,7 +103,6 @@ import dev.margbug.mydouyin.tv.core.FilterGroup
 import dev.margbug.mydouyin.tv.core.MediaCard
 import dev.margbug.mydouyin.tv.core.Mode
 import dev.margbug.mydouyin.tv.core.ModeInfo
-import dev.margbug.mydouyin.tv.core.PRODUCER_AUTHOR_PREFIX
 import dev.margbug.mydouyin.tv.core.isDynamicPostCard
 import dev.margbug.mydouyin.tv.remote.KeyInput
 import dev.margbug.mydouyin.tv.remote.KeyPhase
@@ -150,13 +149,13 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.longOrNull
 
-/** Built-in modes with an `author:<id>` creator feed and a follow (iOS `creatorFeedSources`). */
-internal val CreatorFeedModes: Set<Mode> = setOf(Mode.DOUYIN, Mode.BILI, Mode.YOUTUBE, Mode.TIKTOK)
+/** Built-in modes with an `author:<id>` creator feed (iOS `creatorFeedSources`); 红果's are its 出品方 and actors. */
+internal val CreatorFeedModes: Set<Mode> = setOf(Mode.DOUYIN, Mode.BILI, Mode.YOUTUBE, Mode.TIKTOK, Mode.HONGGUO)
 
 /** A cast member tapped on a detail page, or a creator outside [CreatorFeedModes] without an author token, lists works by a name search. */
 internal fun creatorUsesNameSearch(ui: CreatorUi): Boolean =
     ui.authorId.startsWith(CAST_AUTHOR_PREFIX) ||
-        ui.source !in CreatorFeedModes && ui.authorToken.isEmpty() && !ui.authorId.startsWith(PRODUCER_AUTHOR_PREFIX)
+        ui.source !in CreatorFeedModes && ui.authorToken.isEmpty()
 
 private val DouyinRed = Color(0xFFFE2C55)
 private val Emerald = Color(0xFF10B981)
@@ -195,6 +194,8 @@ internal data class CreatorHeroInfo(
     val following: String?,
     val likes: String?,
     val works: String?,
+    /** How many use the music, on [CreatorUi.musicId]'s page. */
+    val users: String?,
     val canFollow: Boolean,
     val followed: Boolean?,
 )
@@ -210,6 +211,7 @@ internal fun creatorHeroInfo(hero: MediaCard?): CreatorHeroInfo {
         following = creatorStatText(extra, "following"),
         likes = creatorStatText(extra, "likes", "liked"),
         works = creatorStatText(extra, "worksCount", "works"),
+        users = creatorStatText(extra, "users"),
         canFollow = (extra?.get("canFollow") as? JsonPrimitive)?.booleanOrNull == true,
         followed = (extra?.get("followed") as? JsonPrimitive)?.booleanOrNull,
     )
@@ -220,6 +222,7 @@ private class CreatorPage(
     val ui: CreatorUi,
     val modeInfo: ModeInfo,
     val name: String,
+    val author: String,
     val avatarUrl: String,
     val info: CreatorHeroInfo,
     val followed: Boolean,
@@ -295,6 +298,7 @@ internal fun PhoneCreatorScreen(
             ui = ui,
             modeInfo = modeInfo,
             name = hero?.title?.ifEmpty { null } ?: hero?.author?.ifEmpty { null } ?: ui.initialName.ifEmpty { "创作者" },
+            author = hero?.author.orEmpty(),
             avatarUrl = hero?.let(coverUrl)?.ifEmpty { null }
                 ?: ui.initialAvatar.takeIf { it.isNotEmpty() }?.let { vm.imageUrl(it, ui.source) }.orEmpty(),
             info = info,
@@ -341,7 +345,9 @@ internal fun PhoneCreatorScreen(
             .fillMaxSize()
             .background(MyDouyinColors.current.canvas)
             .focusProperties { onEnter = { if (blocked) cancelFocusChange() } }
-        if (ui.videoWaterfall) {
+        if (ui.musicId.isNotEmpty()) {
+            DouyinMusicPage(p, vm, actions, rootModifier)
+        } else if (ui.videoWaterfall) {
             VideoWaterfallProfile(vm, p, actions, rootModifier)
         } else if (ui.source == Mode.DOUYIN || ui.source == Mode.TIKTOK) {
             DouyinCreatorProfile(vm, p, actions, rootModifier)
@@ -382,25 +388,25 @@ private fun CreatorPagination(p: CreatorPage, grid: LazyGridState, columns: Int,
 }
 
 /** Loading, error, empty and load-more rows shared by both grids. */
-private fun LazyGridScope.creatorStatusItems(vm: AppViewModel, p: CreatorPage, loadMore: () -> Unit) {
+private fun LazyGridScope.creatorStatusItems(vm: AppViewModel, p: CreatorPage) {
     when (val load = p.load) {
         Load.Loading -> item(key = "creator_loading", span = { GridItemSpan(maxLineSpan) }) {
-            StatusMessage(if (p.nameSearch) "正在搜索「${p.name}」的作品…" else "正在加载创作者作品…")
+            StatusMessage(if (p.nameSearch) "正在搜索「${p.name}」的作品…" else if (p.ui.musicId.isNotEmpty()) "加载中…" else "正在加载创作者作品…")
         }
         is Load.Failed -> item(key = "creator_error", span = { GridItemSpan(maxLineSpan) }) {
-            ErrorPane(vm, load.error, autoFocus = false, retry = p.retry)
+            ErrorPane(vm, load.error, autoFocus = false, mode = p.ui.source, retry = p.retry)
         }
         is Load.Ready<*> -> {
             if (p.works.isEmpty() && p.worksError != null) {
                 item(key = "creator_error", span = { GridItemSpan(maxLineSpan) }) {
-                    ErrorPane(vm, p.worksError, autoFocus = false, retry = p.retry)
+                    ErrorPane(vm, p.worksError, autoFocus = false, mode = p.ui.source, retry = p.retry)
                 }
             } else if (p.works.isEmpty()) {
                 item(key = "creator_empty", span = { GridItemSpan(maxLineSpan) }) {
-                    StatusMessage(if (p.nameSearch) "没有找到「${p.name}」的作品" else "该用户暂无可播放的视频作品")
+                    StatusMessage(if (p.nameSearch) "没有找到「${p.name}」的作品" else if (p.ui.musicId.isNotEmpty()) stringResource(R.string.dy_same_music_none) else "该用户暂无可播放的视频作品")
                 }
             } else if (!p.nameSearch) {
-                item(key = "creator_more", span = { GridItemSpan(maxLineSpan) }) { CreatorFooter(p, loadMore) }
+                item(key = "creator_more", span = { GridItemSpan(maxLineSpan) }) { CreatorFooter(vm, p) }
             }
         }
     }
@@ -411,14 +417,14 @@ private fun LazyGridScope.creatorStatusItems(vm: AppViewModel, p: CreatorPage, l
 
 /** How far the works have loaded, and the button beside it. */
 @Composable
-private fun CreatorFooter(p: CreatorPage, loadMore: () -> Unit) {
+private fun CreatorFooter(vm: AppViewModel, p: CreatorPage) {
     Column(
         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         PhoneText(p.footer.text, style = PhoneTypography.caption, color = MyDouyinColors.current.textSecondary, textAlign = TextAlign.Center)
-        p.footer.action?.let { PhoneSecondaryButton(label = it, onClick = if (p.footer.reloads) p.retry else loadMore) }
+        p.footer.action?.let { PhoneSecondaryButton(label = it, onClick = { vm.onWorksFooter(p.ui, p.footer) }) }
     }
 }
 
@@ -580,10 +586,56 @@ private fun DouyinCreatorProfile(vm: AppViewModel, p: CreatorPage, actions: Crea
             itemsIndexed(p.works, key = { i, c -> "${c.source.id}:${c.id}:$i" }) { i, card ->
                 DouyinWorkTile(card, playing = card.id == p.ui.playingId, onClick = { actions.openWork(card) }, onLongClick = { actions.workMenu(card, i) })
             }
-            creatorStatusItems(vm, p, actions.loadMore)
+            creatorStatusItems(vm, p)
         }
         CreatorNavBar(progress, p.name, overBanner = true, onBack = actions.back, onShare = actions.share)
         if (p.hasNewer) NewestWorksButton(Modifier.align(Alignment.BottomCenter), vm::showNewestWorks)
+    }
+}
+
+/** 同音乐作品 (#1886): a music's cover, title, author and how many use it, over the posts that do. */
+@Composable
+private fun DouyinMusicPage(p: CreatorPage, vm: AppViewModel, actions: CreatorActions, modifier: Modifier) {
+    val tokens = MyDouyinColors.current
+    val grid = rememberLazyGridState()
+    val title = p.name.takeIf { it != "创作者" } ?: stringResource(R.string.dy_same_music)
+    Column(modifier) {
+        SettingsSubpageHeader(stringResource(R.string.dy_same_music), actions.back, Modifier.statusBarsPadding())
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            val columns = if (maxWidth >= 680.dp) 4 else 3
+            CreatorPagination(p, grid, columns, headerItems = 1, loadMore = actions.loadMore)
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(columns),
+                state = grid,
+                modifier = Modifier.fillMaxSize(),
+                horizontalArrangement = Arrangement.spacedBy(1.5.dp),
+                verticalArrangement = Arrangement.spacedBy(1.5.dp),
+            ) {
+                item(key = "music_header", span = { GridItemSpan(maxLineSpan) }) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    ) {
+                        MediaArtworkView(url = p.avatarUrl, seed = p.ui.musicId, title = title, modifier = Modifier.size(96.dp), shape = RoundedCornerShape(12.dp))
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                PhoneIcon(PhoneIcons.Music, null, Modifier.size(18.dp), tint = tokens.textPrimary)
+                                PhoneText(title, style = PhoneTypography.sectionTitle, color = tokens.textPrimary, maxLines = 2)
+                            }
+                            if (p.author.isNotBlank()) PhoneText(p.author, style = PhoneTypography.body, color = tokens.textSecondary, maxLines = 1)
+                            p.info.users?.takeIf { it != "0" }?.let {
+                                PhoneText(stringResource(R.string.dy_same_music_users, it), style = PhoneTypography.meta, color = tokens.textSecondary, maxLines = 1)
+                            }
+                        }
+                    }
+                }
+                itemsIndexed(p.works, key = { i, c -> "${c.source.id}:${c.id}:$i" }) { i, card ->
+                    DouyinWorkTile(card, playing = false, onClick = { actions.openWork(card) }, onLongClick = { actions.workMenu(card, i) })
+                }
+                creatorStatusItems(vm, p)
+            }
+        }
     }
 }
 
@@ -744,7 +796,7 @@ private fun DouyinAvatar(p: CreatorPage, live: Boolean, onOpenLive: () -> Unit) 
 }
 
 @Composable
-private fun InlineStat(value: String, caption: String) {
+internal fun InlineStat(value: String, caption: String) {
     val tokens = MyDouyinColors.current
     Row {
         PhoneText(value, Modifier.alignByBaseline(), style = PhoneTypography.tabularMeta(17.5.sp, FontWeight.Bold), color = tokens.textPrimary, maxLines = 1)
@@ -753,7 +805,7 @@ private fun InlineStat(value: String, caption: String) {
 }
 
 @Composable
-private fun ExpandableBio(text: String, style: androidx.compose.ui.text.TextStyle, color: Color, expandLabel: String) {
+internal fun ExpandableBio(text: String, style: androidx.compose.ui.text.TextStyle, color: Color, expandLabel: String) {
     var expanded by remember(text) { mutableStateOf(false) }
     var overflow by remember(text) { mutableStateOf(false) }
     val tokens = MyDouyinColors.current
@@ -799,7 +851,7 @@ private fun DouyinWorksTab(count: String, status: String?) {
 }
 
 @Composable
-private fun DouyinWorkTile(card: MediaCard, playing: Boolean, onClick: () -> Unit, onLongClick: () -> Unit) {
+internal fun DouyinWorkTile(card: MediaCard, playing: Boolean, onClick: () -> Unit, onLongClick: () -> Unit) {
     val tokens = MyDouyinColors.current
     val pinned = (card.extra["pinned"] as? JsonPrimitive)?.booleanOrNull == true
     val stat = creatorStatText(card.extra, "likes", "viewers")?.takeIf { it != "0" }
@@ -865,7 +917,7 @@ private fun StandardCreatorProfile(vm: AppViewModel, p: CreatorPage, actions: Cr
             itemsIndexed(p.works, key = { i, c -> "${c.source.id}:${c.id}:$i" }) { i, card ->
                 WorkTile(card, if (landscape) 16f / 9f else 3f / 4f, onClick = { actions.openWork(card) }, onLongClick = { actions.workMenu(card, i) })
             }
-            creatorStatusItems(vm, p, actions.loadMore)
+            creatorStatusItems(vm, p)
         }
         CreatorNavBar(progress, p.name, overBanner = false, onBack = actions.back, onShare = actions.share)
     }
@@ -913,8 +965,8 @@ private fun VideoWaterfallProfile(vm: AppViewModel, p: CreatorPage, actions: Cre
                 Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = 24.dp)) {
                     when (val load = p.load) {
                         Load.Loading -> StatusMessage("正在加载创作者作品…")
-                        is Load.Failed -> ErrorPane(vm, load.error, autoFocus = false, retry = p.retry)
-                        is Load.Ready<*> -> if (count == 0 && !p.hasMore) StatusMessage(if (p.activeFilter["tab"] == "video") "该用户没有发过视频" else "该用户还没有帖子") else CreatorFooter(p, actions.loadMore)
+                        is Load.Failed -> ErrorPane(vm, load.error, autoFocus = false, mode = p.ui.source, retry = p.retry)
+                        is Load.Ready<*> -> if (count == 0 && !p.hasMore) StatusMessage(if (p.activeFilter["tab"] == "video") "该用户没有发过视频" else "该用户还没有帖子") else CreatorFooter(vm, p)
                     }
                 }
             }

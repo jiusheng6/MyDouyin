@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"net/url"
 	"sort"
 	"strings"
@@ -473,11 +472,8 @@ func (c *Client) LiveRoom(_ context.Context, roomIDOrHandle string) (dy.Video, e
 	if strings.Trim(roomIDOrHandle, "0123456789") != "" {
 		q = "uniqueId=" + url.QueryEscape(roomIDOrHandle)
 	}
-	b, err := c.call(http.MethodGet, "/api/live/detail/", q, "")
+	b, err := c.read("/api/live/detail/", q)
 	if err != nil {
-		return dy.Video{}, err
-	}
-	if err := checkTikTokStatus(b); err != nil {
 		return dy.Video{}, err
 	}
 	var r struct {

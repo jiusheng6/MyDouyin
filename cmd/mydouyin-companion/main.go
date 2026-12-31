@@ -17,6 +17,7 @@ import (
 
 	"douyin/internal/companiond"
 	"douyin/internal/companiond/webui"
+	"douyin/internal/securestore"
 )
 
 func main() {
@@ -37,6 +38,12 @@ func main() {
 	if *port < 1 || *port > 65535 {
 		log.Fatalf("invalid -port %d (must be 1..65535)", *port)
 	}
+
+	sealer, err := securestore.Default()
+	if err != nil {
+		log.Fatal(err)
+	}
+	securestore.Use(sealer)
 
 	srv, err := companiond.New(companiond.Config{
 		DataDir:       *dataDir,

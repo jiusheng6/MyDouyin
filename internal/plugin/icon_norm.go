@@ -2,6 +2,8 @@ package plugin
 
 import (
 	"bytes"
+	"errors"
+	"fmt"
 	"image"
 	"image/color"
 	"image/png"
@@ -42,6 +44,22 @@ func HasOpaqueIconCorners(img image.Image) bool {
 		}
 	}
 	return false
+}
+
+// CheckIconPNGTransparentCorners tells what is wrong with a plugin's icon.png
+// as its author exported it, before NormalizeIconPNG mends it.
+func CheckIconPNGTransparentCorners(raw []byte) error {
+	img, err := png.Decode(bytes.NewReader(raw))
+	if err != nil {
+		return fmt.Errorf("图标不是有效的 PNG：%w", err)
+	}
+	if b := img.Bounds(); b.Dx() < 16 || b.Dy() < 16 {
+		return fmt.Errorf("图标只有 %d×%d，建议导出 128×128", b.Dx(), b.Dy())
+	}
+	if HasOpaqueIconCorners(img) {
+		return errors.New("图标四角不透明，深色界面上会露出方角。请导出圆角外 alpha 为 0 的 PNG，不要用 qlmanage 或 sips 转 SVG，它们会垫一层白底")
+	}
+	return nil
 }
 
 // NormalizeIconPNG ensures a plugin icon PNG has clean transparent rounded

@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
@@ -35,7 +36,7 @@ func (a *app) pluginLoadGallery(p *pluginApp, pg *pluginPage) {
 		defer cancel()
 		detail, err := inst.Detail(ctx, g.card.ID)
 		a.post(func() {
-			if !a.pluginAlive(p) || p.top() != pg {
+			if !a.pluginAlive(p) || !slices.Contains(p.stack, pg) {
 				return
 			}
 			g.cancel = nil
@@ -106,7 +107,7 @@ func (a *app) pluginGalleryView(c *ui.Context, p *pluginApp, pg *pluginPage) {
 	winW, winH := a.roomSize(c)
 	inset := pluginPageInset(winW)
 	width := winW - a.pageLeft() - 2*inset
-	narrow := width < 710
+	narrow := width < pluginNarrowW
 	prefix := "pl-" + p.id + "-gallery"
 	if pluginIsTimeline(p) {
 		a.pluginTimelineGalleryView(c, p, pg)
@@ -120,7 +121,7 @@ func (a *app) pluginGalleryView(c *ui.Context, p *pluginApp, pg *pluginPage) {
 			}
 			cm = g.comments
 		}
-		a.pluginNoteLayout(c, p, prefix+"-note", g.card, g.detail, cm, g, func() {
+		a.pluginNoteLayout(c, p, prefix+"-note", g.card, g.detail, cm, g, nil, func() {
 			switch {
 			case g.err != "":
 				a.pluginErrorBanner(c, prefix, g.err, func() { a.pluginLoadGallery(p, pg) })
@@ -289,7 +290,7 @@ func (a *app) pluginGalleryPicture(c *ui.Context, p *pluginApp, g *pluginGallery
 	ui.Box(c).Absolute().Bottom(12).Right(12).Radius(14).Padding(5, 11).Background(ui.RGBA(0, 0, 0, 0.58)).PassThrough().Children(func() {
 		rawText(c, fmt.Sprintf("%d / %d", g.index+1, n)).FontSize(12).FontWeight(boldWeight(600)).TextColor(white)
 	})
-	if isInsPlugin(p) {
+	if p.socialStyle() {
 		dots := min(n, 10)
 		start := 0
 		if n > dots {

@@ -25,6 +25,7 @@ import (
 	"douyin/internal/live/pandalive"
 	"douyin/internal/netproxy"
 	"douyin/internal/plugin"
+	"douyin/internal/tvbox"
 	"douyin/internal/yt"
 )
 
@@ -68,6 +69,7 @@ func (c *Core) routes() http.Handler {
 	mode("GET /api/v1/modes", c.listModes)
 	mux.HandleFunc("GET /api/v1/modes/{mode}/icon", c.modeIcon)
 	mode("POST /api/v1/modes/{mode}/ai_search", c.modeAISearch)
+	mode("POST /api/v1/modes/{mode}/skip", c.setSkip)
 	mode("GET /api/v1/modes/{mode}/settings", c.modePluginSettings)
 	mode("POST /api/v1/modes/{mode}/settings/action", c.modePluginSettingAction)
 	mode("GET /api/v1/plugins", c.listPlugins)
@@ -113,6 +115,7 @@ func (c *Core) routes() http.Handler {
 	h("DELETE /api/v1/downloads/{jobId}", c.deleteDownload)
 	h("GET /api/v1/downloads/{jobId}/danmaku", c.downloadDanmaku)
 	mux.HandleFunc("GET /api/v1/downloads/{jobId}/file", c.downloadFile)
+	mux.HandleFunc("GET /api/v1/downloads/{jobId}/export", c.exportDownload)
 	mux.HandleFunc("GET /api/v1/downloads/{jobId}/hls/{path...}", c.downloadHLS)
 	mode("GET /api/v1/hub/bookmarks", c.bookmarks)
 	mode("PUT /api/v1/hub/bookmarks", c.bookmarks)
@@ -124,7 +127,7 @@ func (c *Core) routes() http.Handler {
 	mode("POST /api/v1/tvbox/sources/import", c.tvImportSources)
 	mode("DELETE /api/v1/tvbox/sources/{id}", c.tvRemoveSource)
 	mode("POST /api/v1/tvbox/sources/{id}/activate", c.tvActivate)
-	mode("POST /api/v1/tvbox/skip", c.tvSetSkip)
+	mode("POST /api/v1/tvbox/depots/activate", c.tvActivateDepot)
 	mode("GET /api/v1/tvbox/disk/list", c.tvDiskList)
 	mode("GET /api/v1/tvbox/live/groups", c.tvLiveGroups)
 	mode("GET /api/v1/fanqie/chapter", c.fqChapter)
@@ -162,10 +165,14 @@ func (c *Core) routes() http.Handler {
 	mode("GET /api/v1/fanqie/audio/play", c.fqAudioPlay)
 	mode("POST /api/v1/fanqie/audio/stream", c.fqAudioStream)
 	mode("DELETE /api/v1/hongguo/reservations", c.hgDeleteReservation)
+	mode("POST /api/v1/hongguo/reservations", c.hgCreateReservation)
 	mode("POST /api/v1/hongguo/sync", c.hgSync)
 	mode("POST /api/v1/hongguo/check-updates", c.hgCheckUpdates)
 	mode("GET /api/v1/hongguo/backup", c.hgExportBackup)
 	mode("POST /api/v1/hongguo/backup", c.hgImportBackup)
+	mode("POST /api/v1/hongguo/danmaku", c.hgPostDanmaku)
+	mode("POST /api/v1/hongguo/reviews", c.hgPostReview)
+	mode("POST /api/v1/hongguo/reviews/like", c.hgLikeReview)
 	mode("GET /api/v1/douyin/dms", c.dyDMInbox)
 	mode("GET /api/v1/douyin/dms/{id}", c.dyDMThread)
 	mode("POST /api/v1/douyin/dms/{id}", c.dyDMSend)
@@ -173,6 +180,10 @@ func (c *Core) routes() http.Handler {
 	mode("POST /api/v1/douyin/share", c.dyShareToFriend)
 	mux.HandleFunc("GET /api/v1/douyin/dms/video/{id}", c.dyDMVideo)
 	mux.HandleFunc("GET /api/v1/douyin/dms/picture/{id}", c.dyDMPicture)
+	mode("GET /api/v1/modes/{mode}/me", c.getMe)
+	mode("POST /api/v1/modes/{mode}/me", c.editMe)
+	mode("GET /api/v1/modes/{mode}/privacy", c.getPrivacy)
+	mode("POST /api/v1/modes/{mode}/privacy", c.setPrivacy)
 	mode("GET /api/v1/auth/status", c.authStatus)
 	mode("POST /api/v1/auth/{mode}/qr/start", c.qrStart)
 	mode("GET /api/v1/auth/{mode}/qr/poll", c.qrPoll)
@@ -369,7 +380,9 @@ func (c *Core) feed(r *http.Request) (any, error) {
 	if ho, ok := a.(historyOwner); ok {
 		account = ho.HistoryAccount()
 	}
-	if isHistory {
+	hgMode, _ := a.(*hongguoMode)
+	private := hgMode != nil && hgMode.privateHistory()
+	if isHistory && !private {
 		p.Items = c.hidden.visibleCards(p.Items, c.env.hub, account)
 	}
 	if len(p.Shelves) > 0 {
@@ -379,7 +392,9 @@ func (c *Core) feed(r *http.Request) (any, error) {
 				if incognito {
 					continue
 				}
-				sh.Items = c.hidden.visibleCards(sh.Items, c.env.hub, account)
+				if !private {
+					sh.Items = c.hidden.visibleCards(sh.Items, c.env.hub, account)
+				}
 			}
 			shown = append(shown, sh)
 		}
@@ -503,7 +518,7 @@ func resumeSec(pos, dur int) int {
 // fillResume puts the hub's record of the item into a detail the site
 // gave no resume point for, unless that record starts over (resumeSec).
 func (c *Core) fillResume(m Mode, d *Detail) {
-	if d.ResumePositionSec > 0 || d.Card.ID == "" || (m == ModeHongguo && d.Card.Episode > 0) {
+	if d.ResumePositionSec > 0 || d.Card.ID == "" || (m == ModeHongguo && (d.Card.Episode > 0 || c.privateHongguo() != nil)) {
 		return
 	}
 	it, ok := c.env.hub.Get(hubSource(m), d.Card.ID)
@@ -639,6 +654,12 @@ func (c *Core) emotes(r *http.Request) (any, error) {
 
 const searchTimeout = 12 * time.Second
 
+// stagedKey marks a search whose client shows the first sections at once and
+// asks for the others by SearchSection.RestCursor.
+type stagedKey struct{}
+
+func stagedSearch(ctx context.Context) bool { return ctx.Value(stagedKey{}) != nil }
+
 func (c *Core) search(r *http.Request) (any, error) {
 	q := r.URL.Query()
 	text := strings.TrimSpace(q.Get("q"))
@@ -646,7 +667,8 @@ func (c *Core) search(r *http.Request) (any, error) {
 		return nil, errBadRequest("缺少搜索词")
 	}
 	mode := q.Get("mode")
-	targets := c.allModes()
+	hidden := c.env.settings.Get().HiddenModes
+	targets := slices.DeleteFunc(c.allModes(), func(m Mode) bool { return slices.Contains(hidden, m) })
 	singleMode := false
 	if mode != "" && mode != "all" {
 		m, ok := c.parseMode(mode)
@@ -663,6 +685,9 @@ func (c *Core) search(r *http.Request) (any, error) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), searchTimeout)
 	defer cancel()
+	if q.Get("staged") == "1" {
+		ctx = context.WithValue(ctx, stagedKey{}, true)
+	}
 	if singleMode {
 		return map[string]any{"sections": c.searchModeMulti(ctx, targets[0], text, cursor, filter)}, nil
 	}
@@ -772,7 +797,8 @@ func (c *Core) searchMode(ctx context.Context, m Mode, q, cursor string, filter 
 	case ans := <-got:
 		if ans.err != nil {
 			sec.Error = ans.err.Error()
-			sec.ErrorCode = asError(ans.err).Code
+			e := asError(ans.err)
+			sec.ErrorCode, sec.Verify = e.Code, e.Verify
 			return sec
 		}
 		sec.Items, sec.NextCursor = ans.s.Items, ans.s.NextCursor
@@ -934,7 +960,6 @@ func (c *Core) progress(r *http.Request) (any, error) {
 	if c.env.hub.Pause().For(hubSource(p.Source)) { // 无痕模式: neither the hub nor the site hears of the play (#1151)
 		return map[string]bool{"ok": true}, nil
 	}
-	c.downloads.watched(p)
 	it := hub.Item{
 		Source: hubSource(p.Source), ID: p.ID, Episode: p.EpisodeIndex + 1, Ref: p.Ref,
 		Title: p.Card.Title, Author: p.Card.Author, UID: p.Card.AuthorID, Cover: rawCover(p.Card.Cover),
@@ -948,9 +973,18 @@ func (c *Core) progress(r *http.Request) (any, error) {
 	}
 	// A companion can record hub history without ever opening a player.
 	// Don't fetch a catalog for those sessionless, episode-less entries.
-	if p.Source == ModeHongguo && (p.SessionID != "" || p.EpisodeID != "" || loadedAdapter != nil) {
+	private := false
+	if p.Source == ModeHongguo {
+		private = c.privateHongguo() != nil
+	}
+	if p.Source == ModeHongguo && (p.SessionID != "" || p.EpisodeID != "" || loadedAdapter != nil || private) {
 		h, err := c.hongguo()
 		if err == nil {
+			if strings.HasPrefix(p.SessionID, "sess-hg-") && !strings.HasPrefix(p.SessionID, h.sessionPrefix) {
+				c.profileMu.RUnlock()
+				return map[string]bool{"ok": true}, nil
+			}
+			private = h.privateHistory()
 			err = h.report(r.Context(), p, true)
 		}
 		if err != nil {
@@ -960,8 +994,9 @@ func (c *Core) progress(r *http.Request) (any, error) {
 		it.TotalEpisodes = p.Card.TotalEpisodes
 		loadedAdapter = nil // Already recorded locally and queued for upload.
 	}
+	c.downloads.watched(p, private)
 	// The hub's history is shared with TVs and older apps, which could not open a 图文 post.
-	if d, ok := loadedAdapter.(*dyMode); !ok || !d.isPhotos(p.ID) {
+	if d, ok := loadedAdapter.(*dyMode); !private && (!ok || !d.isPhotos(p.ID)) {
 		c.env.hub.Record(it)
 	}
 	if loadedAdapter != nil {
@@ -1234,6 +1269,12 @@ func (c *Core) localHistory() []hub.Item {
 
 // filterHistory keeps the hub records the TV can reopen.
 func (c *Core) filterHistory(items []hub.Item, all []Mode) []hub.Item {
+	if h := c.privateHongguo(); h != nil {
+		items = slices.DeleteFunc(items, func(it hub.Item) bool { return it.Source == hub.Hongguo })
+		if !c.env.hub.Pause().For(hub.Hongguo) {
+			items = hub.Merge(items, h.localRecent())
+		}
+	}
 	return slices.DeleteFunc(items, func(it hub.Item) bool {
 		m, ok := parseModeIn(string(it.Source), all)
 		// The desktop's custom book sources (src:<source>:<book>) have no TV reader.
@@ -1285,6 +1326,9 @@ func (p *recentProvider) Recent(ctx context.Context) (items []hub.Item, err erro
 	done := make(chan result, 1)
 	go func() {
 		items, err := p.a.Recent(ctx)
+		if h, ok := p.a.(*hongguoMode); ok && h.privateHistory() {
+			items = nil // filterHistory adds the current account after the shared timeline is filtered.
+		}
 		done <- result{items: items, err: err}
 	}()
 	select {
@@ -1347,6 +1391,9 @@ func (c *Core) itemCard(it hub.Item) MediaCard {
 			} else {
 				card.Aspect = Aspect2x3
 			}
+			if it.ContentKind == "short_drama" { // plays in the vertical player again (#1825)
+				card.Extra["contentKind"] = it.ContentKind
+			}
 			if e, ok := plugin.ParseEpisodeRef(it.EpisodeTitle); ok && e.Season != plugin.NoSeason {
 				card.Subtitle = "看到" + e.String()
 				card.Extra["episodeLabel"] = e.Unnamed()
@@ -1365,6 +1412,24 @@ func (c *Core) itemCard(it hub.Item) MediaCard {
 func (c *Core) deleteHistory(r *http.Request) (any, error) {
 	q := r.URL.Query()
 	src, id := q.Get("source"), q.Get("id")
+	if src == string(ModeHongguo) || src == "" {
+		if h := c.privateHongguo(); h != nil {
+			if id != "" {
+				return map[string]bool{"ok": true}, h.RemoveHistory(id)
+			}
+			if err := h.hist.ClearHistory(); err != nil {
+				return nil, err
+			}
+			if src == "" {
+				for _, m := range c.allModes() {
+					if m != ModeHongguo {
+						c.env.hub.Clear(hubSource(m))
+					}
+				}
+			}
+			return map[string]bool{"ok": true}, nil
+		}
+	}
 	switch {
 	case src == "" && id == "":
 		c.env.hub.Clear("")
@@ -1412,8 +1477,7 @@ func (c *Core) authStatus(r *http.Request) (any, error) {
 			if a := c.signInMode(m); a != nil {
 				states[i] = a.Auth(ctx)
 			} else {
-				// Permit the first import before the first feed visit.
-				states[i] = AuthState{CanImport: m == ModeTikTok}
+				states[i] = c.signedOutState(m)
 			}
 		}(i, m)
 	}
@@ -1433,6 +1497,13 @@ func (c *Core) qrStart(r *http.Request) (any, error) {
 	_, a, err := c.pathMode(r)
 	if err != nil {
 		return nil, err
+	}
+	var body struct {
+		Site string `json:"site"` // one of the mode's QRLogins
+	}
+	_ = json.NewDecoder(io.LimitReader(r.Body, 1<<10)).Decode(&body)
+	if s, ok := a.(siteQRStarter); ok && body.Site != "" {
+		return s.QRStartSite(r.Context(), body.Site)
 	}
 	return a.QRStart(r.Context())
 }
@@ -1513,6 +1584,45 @@ func (c *Core) verified(r *http.Request) (any, error) {
 	return map[string]bool{"ok": true}, nil
 }
 
+// SkipRule is POST /api/v1/modes/{mode}/skip: the seconds left out at either end
+// of each episode of the title ID, both 0 for none. The desktop keeps the same.
+type SkipRule struct {
+	ID       string `json:"id"`
+	IntroSec int    `json:"introSec"`
+	OutroSec int    `json:"outroSec"`
+}
+
+// skipSetter is a mode whose titles take a SkipRule (PlaySession.CanSetSkip).
+type skipSetter interface {
+	SetSkip(id string, rule tvbox.SkipRule) error
+}
+
+func (c *Core) setSkip(r *http.Request) (any, error) {
+	m, a, err := c.pathMode(r)
+	if err != nil {
+		return nil, err
+	}
+	var in SkipRule
+	if err := decodeBody(r, &in); err != nil {
+		return nil, err
+	}
+	in.IntroSec, in.OutroSec = max(in.IntroSec, 0), max(in.OutroSec, 0)
+	s, ok := a.(skipSetter)
+	if !ok {
+		return nil, errNoSkip
+	}
+	if err := s.SetSkip(in.ID, tvbox.SkipRule{IntroSec: in.IntroSec, OutroSec: in.OutroSec}); err != nil {
+		return nil, err
+	}
+	c.downloads.update(m, in.ID, func(it *DownloadItem) bool {
+		it.SkipIntroSec, it.SkipOutroSec = in.IntroSec, in.OutroSec
+		return true
+	})
+	return in, nil
+}
+
+var errNoSkip = ErrUnsupported("这个平台不能设置片头片尾")
+
 func (c *Core) emitAuth(ctx context.Context, m Mode, a adapter) {
 	st := a.Auth(ctx)
 	c.env.events.Emit(EvAuthUpdated, map[string]any{"mode": m, "signedIn": st.SignedIn, "account": st.Account})
@@ -1561,7 +1671,9 @@ func (c *Core) changeAccount(r *http.Request, change func(accountSwitcher, conte
 	if err := change(as, r.Context(), r.PathValue("id")); err != nil {
 		return nil, err
 	}
-	if a.Auth(r.Context()) != before { // removing a saved account that is not in use changes nothing
+	// Two family members can have the same display name.
+	h, ok := a.(*hongguoMode)
+	if a.Auth(r.Context()) != before || ok && h.login.CurrentAccount().BizUserID != h.acct.CurrentAccount().BizUserID {
 		c.emitAuth(r.Context(), m, a)
 	}
 	return accountsResponse{Accounts: as.Accounts(r.Context())}, nil

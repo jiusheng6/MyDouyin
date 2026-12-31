@@ -191,8 +191,7 @@ func TestHGWatchedSummarySingleEpisodeDurationParity1277(t *testing.T) {
 	hgShows(t, tt, []string{"已看完 (1)", "已看完：1 部，共 1 集"}, nil)
 }
 
-// #1277: Followed completed dramas survive local non-favorite history pruning
-// and stay counted identically across 我的追剧 and 最近观看, while hgWatchedSummary
+// #1277: Followed completed dramas stay counted identically across 我的追剧 and 最近观看, while hgWatchedSummary
 // deduplicates any repeated SeriesID entries.
 func TestHGWatchedSummaryDedupeAndFollowedRetention1277(t *testing.T) {
 	t.Parallel()
@@ -210,8 +209,8 @@ func TestHGWatchedSummaryDedupeAndFollowedRetention1277(t *testing.T) {
 	tt.Frame()
 	h := a.hg
 
-	// Follow and finish 3 dramas first, then watch >205 unfollowed unfinished dramas
-	// to trigger local non-favorite pruning. Followed completed dramas must remain
+	// Follow and finish 3 dramas first, then watch 205 unfollowed unfinished dramas,
+	// all of which 最近观看 keeps (#1841). Followed completed dramas must remain
 	// in both 我的追剧 and 最近观看 with identical completed counts.
 	for i := 1; i <= 3; i++ {
 		s := hg.Series{ID: fmt.Sprintf("fav-%d", i), Title: fmt.Sprintf("追完剧%d", i), EpisodeCount: 20}
@@ -230,6 +229,6 @@ func TestHGWatchedSummaryDedupeAndFollowedRetention1277(t *testing.T) {
 	tt.Frame()
 	hgShows(t, tt, []string{"已看完 (3)", "已看完：3 部，共 60 集"}, nil)
 
-	hgClick(t, tt, "最近观看 (203)")
+	hgClick(t, tt, "最近观看 (208)")
 	hgShows(t, tt, []string{"已看完 (3)", "已看完：3 部，共 60 集"}, nil)
 }

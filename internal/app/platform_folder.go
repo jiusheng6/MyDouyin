@@ -12,10 +12,10 @@ import (
 	livepkg "douyin/internal/live"
 )
 
-// Only keep the group id. Uninstalling or hiding a plugin must take effect
+// Only keep the group key. Uninstalling or hiding a plugin must take effect
 // even while this view is open.
 type platformFolder struct {
-	id    modeGroupID
+	key   string
 	query string
 }
 
@@ -36,8 +36,8 @@ func shortlistModes(modes []appMode, primary appMode, limit int) []appMode {
 }
 
 func (a *app) platformMore(c *ui.Context, g modeGroup, height float32, hidden int) {
-	title := tl("更多") + " · " + tl(g.name)
-	b := ui.ButtonBase(c.Key("more:" + g.id.String())).Row().Height(height).PaddingX(9).Gap(5).Center().Radius(9).
+	title := tl("更多") + " · " + tl(a.modeGroupName(g))
+	b := ui.ButtonBase(c.Key("more:" + g.key)).Row().Height(height).PaddingX(9).Gap(5).Center().Radius(9).
 		Label(rawStr(title)).Tooltip(rawStr(title))
 	b.Background(onOff(b.Hovered() || b.FocusVisible(), pal.press, pal.hover))
 	b.Children(func() {
@@ -48,7 +48,7 @@ func (a *app) platformMore(c *ui.Context, g modeGroup, height float32, hidden in
 		a.edge = modeDock{}
 		a.brandHoverAt = time.Time{}
 		a.brandMenuOpen = true
-		a.brandFolder = &platformFolder{id: g.id}
+		a.brandFolder = &platformFolder{key: g.key}
 	}
 }
 
@@ -68,7 +68,7 @@ func (a *app) renderPlatformFolder(c *ui.Context, g modeGroup, f *platformFolder
 		if iconButton(c.Key("back"), iconBack, 16, pal.text, "返回").Size(30, 30).Clicked() {
 			a.brandFolder = nil
 		}
-		ui.Text(c, tl(g.name)).FontSize(14).FontWeight(boldWeight(700)).TextColor(pal.strong).Grow(1).SingleLine()
+		ui.Text(c, tl(a.modeGroupName(g))).FontSize(14).FontWeight(boldWeight(700)).TextColor(pal.strong).Grow(1).SingleLine()
 		rawText(c, strconv.Itoa(count)).FontSize(12).TextColor(pal.muted)
 	})
 	if count > 6 {
@@ -94,7 +94,7 @@ func (a *app) renderPlatformFolder(c *ui.Context, g modeGroup, f *platformFolder
 	}
 	pandaSelected := panda && a.mode == modeLive && a.ml != nil && a.ml.discoverOpen && a.ml.platformFilter == livepkg.PlatformPandaLive
 	cols := onOff(w < 335, 1, 2)
-	ui.Scroll(c.Key("folder-grid:" + g.id.String() + ":" + q)).FillWidth().MaxHeight(max(44, min(304, h-175))).Gap(5).Children(func() {
+	ui.Scroll(c.Key("folder-grid:" + g.key + ":" + q)).FillWidth().MaxHeight(max(44, min(304, h-175))).Gap(5).Children(func() {
 		if len(matches) == 0 {
 			ui.Text(c, tl("没有匹配的平台")).FontSize(13).TextColor(pal.muted).Padding(14)
 		}

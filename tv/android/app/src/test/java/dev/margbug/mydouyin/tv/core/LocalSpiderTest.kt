@@ -139,8 +139,18 @@ class LocalSpiderTest {
         @JvmStatic fun context(): Context? = null
     }
 
+    /** A guard JAR whose DEX did not unpack: its context is set, its loader is not. */
+    object UnloadedInit {
+        private var app: Context? = null
+        @JvmStatic fun init(context: Context) { app = context; error("DEX not unpacked") }
+        @JvmStatic fun context(): Context? = app
+        @JvmStatic fun loader(): URLClassLoader? = null
+    }
+
     @Test fun pluginContextMustBeReadyBeforeConstruction() = runBlocking {
         serve(jar())
+        pluginInit = UnloadedInit::class.java
+        call(params()).let { assertEquals("init" to "Init.loader returned null", it.field("stage") to it.field("error")) }
         pluginInit = BrokenInit::class.java
         assertEquals("init", call(params()).field("stage"))
         pluginInit = ApplicationInit::class.java

@@ -51,6 +51,19 @@ func (r *Resolver) Set(raw string) error {
 	return nil
 }
 
+// UsesAutoProxy excludes an explicit user override and direct connections.
+func (r *Resolver) UsesAutoProxy(rawURL string) bool {
+	if r != nil && r.override.Load() != nil {
+		return false
+	}
+	req, err := http.NewRequest(http.MethodGet, rawURL, nil)
+	if err != nil {
+		return false
+	}
+	u, err := r.Proxy(req)
+	return err == nil && u != nil
+}
+
 // Proxy returns the proxy URL for req.
 func (r *Resolver) Proxy(req *http.Request) (*url.URL, error) {
 	if r != nil {

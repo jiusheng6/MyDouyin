@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"sync"
+
+	"douyin/internal/securestore"
 )
 
 const minRedactSecretLen = 3
@@ -59,7 +61,7 @@ func (s *secretStore) ensureLoadedLocked() {
 	if s.profileDir == "" || s.fileName == "" {
 		return
 	}
-	raw, err := os.ReadFile(filepath.Join(s.profileDir, s.fileName))
+	raw, err := securestore.ReadFile(filepath.Join(s.profileDir, s.fileName))
 	if err != nil {
 		return
 	}
@@ -89,7 +91,7 @@ func (s *secretStore) saveLocked() error {
 	if err != nil {
 		return err
 	}
-	return writeFileAtomic0600(path, raw)
+	return securestore.WriteFile(path, raw)
 }
 
 func (s *secretStore) get(key string) (string, bool) {

@@ -70,6 +70,18 @@ class ContractJsonTest {
         assertEquals(Mode.TVBOX, mode.id)
         assertEquals("#0EA5E9", mode.accentColor)
         assertEquals(PluginPlayer("vertical", "cover", "hidden"), fixture("pluginModeInfo", ModeInfo.serializer()).player)
+        assertEquals(
+            listOf(
+                WebLogin(
+                    title = "网页登录", hint = "点右上角的「登录」", url = "https://notes.example/login",
+                    domains = listOf("notes.example", "notes.test"), popupHosts = listOf("qq.com"),
+                    sessionCookies = listOf("session"), requiredCookies = listOf("session", "csrf"), visitorSession = true,
+                    settleSec = 3, tokenJs = "localStorage.token", userAgent = "Notes/1.0", nativeUserAgent = true, proxied = true,
+                ),
+            ),
+            fixture("pluginModeInfo", ModeInfo.serializer()).webLogins,
+        )
+        assertEquals(listOf(QrLogin("main", "主站扫码登录")), fixture("pluginModeInfo", ModeInfo.serializer()).qrLogins)
         val modes = fixture("modesResponse", ModesResponse.serializer()).modes
         assertEquals(listOf(Mode.TVBOX, Mode.LIVE), modes.map { it.id })
 
@@ -101,6 +113,7 @@ class ContractJsonTest {
         assertEquals(ErrorAction.LOGIN, feed.itemsError?.action)
         val photo = fixture("playSession", PlaySession.serializer()).photos.single()
         assertEquals(1080 to 1440, photo.width to photo.height)
+        assertEquals("http://127.0.0.1:43211/clip.mp4" to 2800L, photo.liveUrl to photo.liveMs)
 
         val detail = fixture("detail", Detail.serializer())
         assertEquals("BV1xx411c7mD", detail.card!!.id)
@@ -126,7 +139,9 @@ class ContractJsonTest {
         val session = fixture("playSession", PlaySession.serializer())
         assertEquals("12345", session.authorId)
         assertEquals("2026-12-13" to "广东", session.pubTime to session.ipLabel)
+        assertEquals(1797159120L, session.publishedAt)
         assertEquals("作者声明：内容由 AI 生成", session.aiNotice)
+        assertTrue(session.liveDvr)
         assertEquals(req.audioQuality, session.audioQualities.single { it.active }.id)
         assertEquals(req.audioTrack, session.audioTracks.single { it.active }.id)
         assertEquals(listOf("ja.3", "en.4"), session.audioTracks.map { it.id })
@@ -170,12 +185,14 @@ class ContractJsonTest {
         assertEquals("行者书单", comments.searchWord)
         assertFalse(comments.canPost)
         assertEquals(listOf("广东", "作者"), listOf(comment.location, comment.replyTo))
+        assertEquals("c0", comment.replyToReplyId)
         assertTrue(comment.liked && comment.pinned && comment.vip && comment.isAuthor && comment.translatable)
         assertEquals(6, comment.level)
         assertEquals(CommentSegment("emote", "[doge]", "https://example.com/doge.png", size = 2), comment.segments[1])
         val reply: CommentReply = comment.replies.single()
         assertEquals(listOf("r1", "https://example.com/avatar.jpg", "观众", "刚刚", "浙江"), listOf(reply.id, reply.avatar, reply.replyTo, reply.timeText, reply.location))
         assertEquals(2L, reply.likeCount)
+        assertEquals("c1", reply.replyToReplyId)
         assertEquals("mention", reply.segments.first().kind)
 
         val postReq = fixture("commentPostRequest", CommentPostRequest.serializer())
@@ -210,10 +227,13 @@ class ContractJsonTest {
         assertEquals("true", liveReq["keepLive"]!!.jsonPrimitive.content)
 
         val search = fixture("searchResponse", SearchResponse.serializer())
-        assertEquals(Mode.BILI, search.sections.single().source)
-        assertEquals("video", search.sections.single().kind)
-        assertEquals("2", search.sections.single().nextCursor)
-        assertTrue(search.sections.single().localType3.isEmpty())
+        val (found, held) = search.sections
+        assertEquals(Mode.BILI, found.source)
+        assertEquals("video", found.kind)
+        assertEquals("2", found.nextCursor)
+        assertTrue(found.localType3.isEmpty())
+        assertEquals("need_verify", held.errorCode)
+        assertEquals("https://www.tiktok.com/explore", held.verify?.pageUrl)
         val tvboxSearch = fixture("tvboxSearch", SearchSection.serializer())
         assertEquals(listOf("本机站"), tvboxSearch.localType3)
         assertEquals(listOf("伴侣站"), tvboxSearch.skippedType3)
@@ -258,6 +278,7 @@ class ContractJsonTest {
         val sources = fixture("tvboxSources", TvboxSources.serializer())
         assertEquals(listOf("本机站"), sources.localType3)
         assertTrue(CoreJson.decodeFromString(TvboxSources.serializer(), "{}").localType3.isEmpty())
+        assertEquals(listOf("一号仓" to true), sources.depots.map { it.name to it.active })
         assertEquals("sub-1", sources.activeSubId)
         assertEquals("sub-1", sources.subscriptions.single().id)
         assertEquals("admin" to "/影视", sources.disks.single().let { it.username to it.rootPath })
@@ -292,12 +313,23 @@ class ContractJsonTest {
         assertEquals("user1", biliAuth.account)
         assertFalse(biliAuth.multiAccount)
         assertTrue(auth.modes["youtube"]!!.multiAccount)
+        val hongguo = auth.modes.getValue("hongguo")
+        assertTrue(hongguo.multiAccount && hongguo.canQr && hongguo.signedIn)
         assertTrue(biliAuth.canQr && !biliAuth.canImport)
         assertTrue(auth.modes["live"]!!.canImport)
         val accounts: List<SavedAccount> = fixture("authAccounts", AccountsResponse.serializer()).accounts
         assertEquals(listOf("dev-a", "dev-b"), accounts.map { it.id })
         assertEquals("@alice", accounts.single { it.active }.handle)
         assertEquals("", accounts[1].avatar)
+
+        val me = fixture("myProfile", MyProfile.serializer())
+        assertEquals("alan" to 98000L, me.handle to me.likes)
+        assertEquals(20 to 242, me.maxName to me.maxSignature)
+        assertEquals("审核通过后展示", fixture("profileEdited", ProfileEdited.serializer()).note)
+        val privacy: List<PrivacySetting> = fixture("privacySettings", PrivacySettings.serializer()).settings
+        assertEquals(PrivacySetting("online_status", 4, listOf(1, 4)), privacy.first())
+        assertEquals("""{"name":"岚"}""", CoreJson.encodeToString(ProfileEdit.serializer(), ProfileEdit(name = "岚")))
+        assertEquals("""{"key":"comment","value":1}""", CoreJson.encodeToString(PrivacyChange.serializer(), PrivacyChange("comment", 1)))
 
         val chapter = fixture("readChapter", ReadChapter.serializer())
         assertEquals(listOf("落雪了。", "天黑了。"), chapter.paragraphs)
@@ -345,7 +377,7 @@ class ContractJsonTest {
         assertTrue(activateRes.ok && activateRes.appliedSnapshot && !activateRes.online)
         assertEquals("MyDouyin NAS", activateRes.peerName)
         assertEquals(CompanionSyncResult(3, 42), fixture("companionSyncResult", CompanionSyncResult.serializer()))
-        assertEquals(HongguoUpdatesResult(4, 2), fixture("hongguoUpdatesResult", HongguoUpdatesResult.serializer()))
+        assertEquals(HongguoUpdatesResult(4, 2, 1), fixture("hongguoUpdatesResult", HongguoUpdatesResult.serializer()))
         assertEquals(listOf("mine（脚本有错）"), fixture("companionSyncSkipped", CompanionSyncResult.serializer()).skippedPlugins)
         assertEquals(InstalledPlugin("mine", "我的插件", "1.0.0"), fixture("pluginInstallResult", PluginInstallResult.serializer()).plugin)
     }
@@ -384,9 +416,10 @@ class ContractJsonTest {
         assertTrue(item.fileUrl.endsWith("/api/v1/downloads/dl-1/file?token=abc"))
         assertEquals("/api/v1/downloads/dl-1/danmaku", item.danmakuEndpoint)
         assertEquals(listOf(12, 145, 620, 90, 60), listOf(item.totalEpisodes, item.positionSec, item.durationSec, item.skipIntroSec, item.skipOutroSec))
+        assertTrue(item.canSetSkip)
         assertTrue(item.watched)
-        val skip = fixture("tvSkipRule", TvSkipRule.serializer())
-        assertEquals(fixtures["tvSkipRule"], CoreJson.parseToJsonElement(CoreJson.encodeToString(TvSkipRule.serializer(), skip)))
+        val skip = fixture("skipRule", SkipRule.serializer())
+        assertEquals(fixtures["skipRule"], CoreJson.parseToJsonElement(CoreJson.encodeToString(SkipRule.serializer(), skip)))
 
         val event = CoreEvent.parse(raw("eventDownloadUpdated"))
         val updated = (event as CoreEvent.DownloadUpdated).download
@@ -495,7 +528,7 @@ class ContractJsonTest {
         val core = fixtures["settings"]!!.jsonObject
         val s = CoreJson.decodeFromString(TvSettings.serializer(), core.toString())
         assertEquals(listOf("剧透"), s.danmakuBlock)
-        assertTrue(s.danmakuBehindHeader && s.showAINotice)
+        assertTrue(s.danmakuBehindHeader && s.showAINotice && s.autoNextShuffle && s.douyinPauseAtEnd && s.douyinCompactRail)
         assertEquals(VideoScaleMode.FIT_CENTER, s.shortVideoScale)
         assertEquals(Mode.TVBOX, s.defaultMode)
         assertFalse(s.tvboxUseProxy)
@@ -540,6 +573,7 @@ class ContractJsonTest {
         assertTrue(s.refreshOnEnter)
         assertTrue(s.biliSponsor)
         assertEquals("https://bsb.example.com", s.biliSponsorServer)
+        assertEquals(mapOf("intro" to "manual", "filler" to "off"), s.biliSponsorPolicy)
         val back = CoreJson.parseToJsonElement(CoreJson.encodeToString(TvSettings.serializer(), s)) as JsonObject
         assertEquals(core.keys, back.keys)
         core.forEach { (k, v) ->

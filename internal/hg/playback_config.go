@@ -44,6 +44,7 @@ const (
 	defaultPlaybackVersionCode  = "74332"
 	defaultPlaybackVersionName  = "7.4.3.32"
 	defaultPlaybackDeviceLevel  = 1
+	defaultPlaybackDRScene      = "player"
 )
 
 type PlaybackRoute string
@@ -69,6 +70,10 @@ type PlaybackConfig struct {
 	VersionCode   string          `json:"version_code,omitempty"`
 	VersionName   string          `json:"version_name,omitempty"`
 	DeviceLevel   *int            `json:"device_level,omitempty"`
+	// DRScene optionally overrides the V5 multi_video_model dr_scene field.
+	// Empty keeps the stable default ("player"); allowed values are player,
+	// preload, mixed_detail and default.
+	DRScene string `json:"dr_scene,omitempty"`
 }
 
 type SignedPlaybackConfig struct {
@@ -131,7 +136,8 @@ func (c PlaybackConfig) Equal(other PlaybackConfig) bool {
 		c.StatusValue() == other.StatusValue() &&
 		cmp.Or(c.VersionCode, defaultPlaybackVersionCode) == cmp.Or(other.VersionCode, defaultPlaybackVersionCode) &&
 		cmp.Or(c.VersionName, defaultPlaybackVersionName) == cmp.Or(other.VersionName, defaultPlaybackVersionName) &&
-		c.DeviceLevelValue() == other.DeviceLevelValue()
+		c.DeviceLevelValue() == other.DeviceLevelValue() &&
+		c.DRSceneValue() == other.DRSceneValue()
 }
 
 // Flags decodes FlagsHex (2-byte or 8-byte hex) into the 8-byte x-medusa field 10 buffer.
@@ -160,6 +166,11 @@ func (c PlaybackConfig) DeviceLevelValue() int {
 		return *c.DeviceLevel
 	}
 	return defaultPlaybackDeviceLevel
+}
+
+// DRSceneValue returns the configured V5 dr_scene, defaulting to "player".
+func (c PlaybackConfig) DRSceneValue() string {
+	return cmp.Or(c.DRScene, defaultPlaybackDRScene)
 }
 
 func (c PlaybackConfig) PathFor(route PlaybackRoute) string {
@@ -338,6 +349,11 @@ func validatePlaybackConfig(cfg PlaybackConfig) error {
 	}
 	if cfg.VersionName != "" && !isVersionName(cfg.VersionName, 1, 20) {
 		return fmt.Errorf("hg: invalid playback config version_name %q", cfg.VersionName)
+	}
+	switch cfg.DRScene {
+	case "", "player", "preload", "mixed_detail", "default":
+	default:
+		return fmt.Errorf("hg: invalid playback config dr_scene %q", cfg.DRScene)
 	}
 	return nil
 }

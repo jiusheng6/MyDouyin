@@ -22,7 +22,7 @@ func (c *Client) ProbeSites(ctx context.Context, sites []Site, onDone func(SiteP
 	var targets []Site
 	spiders := c.companionReady()
 	for _, s := range sites {
-		if (s.Type.Supported() || s.Type == SiteSpider && spiders) && s.API != "" {
+		if (s.Type.Supported() || s.Type == SiteSpider && (spiders || s.IsJSSpider())) && s.API != "" {
 			targets = append(targets, s)
 		}
 	}

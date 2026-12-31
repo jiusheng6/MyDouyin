@@ -137,6 +137,14 @@ func TestTVMKVMultiAudioAndEmbeddedSubtitlesUI(t *testing.T) {
 	if !tt.HasText("第一行\n第二行 & 字幕") {
 		t.Fatalf("expected embedded UTF-8 subtitle at 2s, got texts: %q", tt.Texts())
 	}
+	// 清屏, left on in another mode, has no switch on MyTV's bar: the subtitle
+	// the menu shows as chosen stays (#1746).
+	a.setClear(true)
+	tt.Frame()
+	if !tt.HasText("第一行\n第二行 & 字幕") {
+		t.Fatalf("清屏 took the embedded subtitle off: %q", tt.Texts())
+	}
+	a.setClear(false)
 
 	// 2. Live streaming cue arrival after seeking to 10s (no static reload needed).
 	p0.Seek(10 * time.Second)

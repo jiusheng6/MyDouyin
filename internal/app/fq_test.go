@@ -664,6 +664,16 @@ func TestFanqieMallCategoryLoadsDefaultAndPreservesTabs(t *testing.T) {
 			_, _ = w.Write([]byte(`{"code":0,"data":[{"category_id":747,"label":"主分类","name":"女频悬疑"},{"category_id":1140,"label":"主分类","name":"东方仙侠"}]}`))
 			return
 		}
+		if q := r.URL.Query(); r.URL.Path == "/api/author/library/book_list/v0/" && q.Get("category_id") == "-1" {
+			_, _ = fmt.Fprintf(w, `{"code":0,"data":{"book_list":[{"book_id":"720%s%s","book_name":"\ue47a"}],"has_more":true}}`, q.Get("gender"), strings.TrimPrefix(q.Get("creation_status"), "-"))
+			return
+		}
+		if r.URL.Path == "/reading/bookapi/multi-detail/v" {
+			id := r.URL.Query().Get("book_id")
+			name := map[string]string{"72011": "全站男频书", "72010": "全站男频完结书", "72000": "全站女频完结书"}[id]
+			_, _ = fmt.Fprintf(w, `{"code":0,"data":[{"book_id":%q,"book_name":%q,"author":"作者","word_number":"730324","score":"9.5"}]}`, id, name)
+			return
+		}
 		_, _ = w.Write([]byte(`{"code":0,"data":{"list":[]}}`))
 	}))
 	defer webSrv.Close()
@@ -703,6 +713,7 @@ func TestFanqieMallCategoryLoadsDefaultAndPreservesTabs(t *testing.T) {
 			cfg.WebBaseURL = webSrv.URL
 			cfg.SearchBaseURL = webSrv.URL
 			cfg.HTTPClient = webSrv.Client()
+			cfg.AppAPIOrigin = webSrv.URL
 			cfg.OHGTransport = ohgTr
 			cfg.QPS = 100
 			cfg.Burst = 100
@@ -737,6 +748,17 @@ func TestFanqieMallCategoryLoadsDefaultAndPreservesTabs(t *testing.T) {
 	waitFQ(t, a, tt, func() bool { return !a.fq.mallCat.list.loading && tt.HasText("奇幻男频书") }, "switch to male tab")
 	if a.fq.mallCat.catID != "1141" || len(a.fq.mallCat.filters) != 0 || len(a.fq.mallCat.tabs) != 3 {
 		t.Fatalf("unexpected male tab state: catID=%q filters=%v tabs=%v", a.fq.mallCat.catID, a.fq.mallCat.filters, a.fq.mallCat.tabs)
+	}
+
+	// #1818: 全部 lists every category's books, filtered, and stays on over a tab switch.
+	a.fqSelectMallCategory(fq.AllCategoriesID)
+	waitFQ(t, a, tt, func() bool { return !a.fq.mallCat.list.loading && tt.HasText("全站男频书") }, "all categories")
+	a.fqSelectMallCategoryFilter("creation_status", "0", false)
+	waitFQ(t, a, tt, func() bool { return !a.fq.mallCat.list.loading && tt.HasText("全站男频完结书") }, "all categories, finished")
+	a.fqSelectMallCategoryTab("0")
+	waitFQ(t, a, tt, func() bool { return !a.fq.mallCat.list.loading && tt.HasText("全站女频完结书") }, "all categories, female tab")
+	if a.fq.mallCat.catID != fq.AllCategoriesID || !tt.HasText("30万字以下") {
+		t.Fatalf("all categories: catID=%q texts=%q", a.fq.mallCat.catID, tt.Texts())
 	}
 }
 

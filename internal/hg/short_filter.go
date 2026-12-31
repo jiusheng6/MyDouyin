@@ -24,11 +24,10 @@ func withShortFilterPicks(ctx context.Context, picks map[string][]string) contex
 }
 
 // applyShortFilterPicks returns req, or for a 分类 request under
-// withShortFilterPicks a copy that selects the picks, signed again as the
-// signature covers the body.
+// withShortFilterPicks a copy that selects the picks.
 func applyShortFilterPicks(ctx context.Context, req *sdk.Request) (*sdk.Request, error) {
 	picks, _ := ctx.Value(shortFilterPicksKey{}).(map[string][]string)
-	base, rawQuery, _ := strings.Cut(req.URL, "?")
+	base, _, _ := strings.Cut(req.URL, "?")
 	if len(picks) == 0 || !strings.HasSuffix(base, shortFilterPath) {
 		return req, nil
 	}
@@ -49,14 +48,21 @@ func applyShortFilterPicks(ctx context.Context, req *sdk.Request) (*sdk.Request,
 	if err != nil {
 		return nil, err
 	}
+	return resign(req, shortFilterPath, wire)
+}
 
+// resign is req, a POST to path, with the body wire, signed again as the
+// signature covers the body.
+func resign(req *sdk.Request, path string, wire []byte) (*sdk.Request, error) {
+	base, rawQuery, _ := strings.Cut(req.URL, "?")
 	// The query goes out in the order the SDK wrote it; signing adds the
 	// two time fields again.
 	var pairs [][2]string
 	values := map[string]string{}
 	for part := range strings.SplitSeq(rawQuery, "&") {
 		k, v, _ := strings.Cut(part, "=")
-		if k, err = url.QueryUnescape(k); err != nil {
+		k, err := url.QueryUnescape(k)
+		if err != nil {
 			return nil, err
 		}
 		if v, err = url.QueryUnescape(v); err != nil {
@@ -69,9 +75,9 @@ func applyShortFilterPicks(ctx context.Context, req *sdk.Request) (*sdk.Request,
 	}
 	ticket, err := strconv.ParseInt(values["_rticket"], 10, 64)
 	if err != nil {
-		return nil, fmt.Errorf("hg: short filter ticket: %w", err)
+		return nil, fmt.Errorf("hg: request ticket: %w", err)
 	}
-	query, signed := hgsign.SignPOST(shortFilterPath, pairs, ticket, values["device_id"], values["version_name"], wire, nil)
+	query, signed := hgsign.SignPOST(path, pairs, ticket, values["device_id"], values["version_name"], wire, nil)
 	out := *req
 	out.URL, out.Body = base+"?"+query, wire
 	out.Headers = maps.Clone(req.Headers)

@@ -182,8 +182,7 @@ class PlayerWheelTest {
         assertEquals(ShortPhase.OPTIONS, (vm.remote as RemoteState.ShortFeed).phase)
         assertWheelPassesThrough()
         compose.runMain {
-            vm.intent(UiIntent.PickedFromList)
-            vm.onKey(KeyInput(RemoteKey.RIGHT, KeyPhase.UP))
+            vm.intent(UiIntent.OpenSideDrawer)
         }
         assertEquals(ShortPhase.SIDE_DRAWER, (vm.remote as RemoteState.ShortFeed).phase)
         assertWheelPassesThrough()

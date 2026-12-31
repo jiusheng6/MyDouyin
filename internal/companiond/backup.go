@@ -18,6 +18,7 @@ import (
 	"douyin/internal/fq"
 	livepkg "douyin/internal/live"
 	"douyin/internal/plugin"
+	"douyin/internal/securestore"
 	"douyin/internal/tvbox"
 	"douyin/internal/xm"
 )
@@ -745,7 +746,7 @@ func (s *Server) pluginExtraStatePayloads() (secrets, origins, kvs map[string][]
 		if !localFileExists(path) {
 			return nil, nil
 		}
-		raw, rerr := os.ReadFile(path)
+		raw, rerr := securestore.ReadFile(path)
 		if rerr != nil {
 			return nil, rerr
 		}
@@ -793,7 +794,7 @@ func (s *Server) pluginBackupPayloads() (indexIDs []string, histories map[string
 			}
 		}
 		if sp := s.pluginSessionPath(id); localFileExists(sp) {
-			raw, serr := os.ReadFile(sp)
+			raw, serr := securestore.ReadFile(sp)
 			if serr != nil {
 				return nil, nil, nil, serr
 			}
@@ -836,7 +837,7 @@ func (s *Server) restorePluginSessionBackup(id string, payload []byte) error {
 	}
 	dest := s.pluginSessionPath(id)
 	if !companion.InspectPluginSession(id, trimmed).LoggedIn {
-		if existing, err := os.ReadFile(dest); err == nil && companion.InspectPluginSession(id, existing).LoggedIn {
+		if existing, err := securestore.ReadFile(dest); err == nil && companion.InspectPluginSession(id, existing).LoggedIn {
 			return nil
 		}
 	}
@@ -854,12 +855,12 @@ func (s *Server) restorePluginStateFileBackup(id, suffix string, payload []byte,
 	}
 	dest := filepath.Join(s.douyinDir(), id+suffix)
 	if requireSecrets && !companion.HasPluginSecrets(trimmed) {
-		if existing, err := os.ReadFile(dest); err == nil && companion.HasPluginSecrets(existing) {
+		if existing, err := securestore.ReadFile(dest); err == nil && companion.HasPluginSecrets(existing) {
 			return nil
 		}
 		return nil
 	}
-	kept, _ := os.ReadFile(dest)
+	kept, _ := securestore.ReadFile(dest)
 	merged, _, err := companion.MergePluginState(suffix, kept, trimmed)
 	if err != nil {
 		return errBadInput(fmt.Sprintf("插件 %s 状态备份格式无效：%v", id, err))

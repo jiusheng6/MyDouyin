@@ -14,4 +14,9 @@ func init() {
 	enText["评论底栏"] = "Comments footer"
 	enText["进入收藏夹 ›"] = "Open folder ›"
 	enText["最近的记录里还没有，可以继续往前找"] = "Nothing in your recent activity yet. You can look further back."
+	enText["说明"] = "Note"
+	enText["提示"] = "Tip"
+	enText["重要"] = "Important"
+	enText["警告"] = "Warning"
+	enText["当心"] = "Caution"
 }

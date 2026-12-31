@@ -13,7 +13,7 @@ var enTextSessionVault = map[string]string{
 	"请输入解密密码":                       "Please enter the decryption password",
 	"密码错误或备份文件已损坏，未修改本地登录状态":        "Incorrect password or corrupted backup file; local sign-in state was not modified",
 	"该加密会话文件中不包含有效的登录会话":            "This encrypted session file contains no valid login sessions",
-	"聚合直播（虎牙 / 斗鱼）":                 "Live Hub (Huya / Douyu)",
+	"聚合直播（虎牙 / 斗鱼 / Twitch / SOOP）": "Live Hub (Huya / Douyu / Twitch / SOOP)",
 	"影视网盘（TVBox）":                   "Netdisk Drives (TVBox)",
 	"加密会话文件包含无效路径，已取消导入":            "Encrypted session file contains invalid paths; import canceled",
 	"选择加密登录会话文件":                    "Select encrypted login session file",

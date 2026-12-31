@@ -2,6 +2,7 @@ package dev.margbug.mydouyin.tv.ui.phone
 
 import android.content.ActivityNotFoundException
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts.CreateDocument
 import androidx.activity.result.contract.ActivityResultContracts.OpenDocument
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloat
@@ -48,6 +49,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.margbug.mydouyin.tv.core.CAP_SETTINGS
+import dev.margbug.mydouyin.tv.core.CoreJson
 import dev.margbug.mydouyin.tv.core.Mode
 import dev.margbug.mydouyin.tv.core.PluginMarketItem
 import dev.margbug.mydouyin.tv.ui.AppViewModel
@@ -67,6 +69,11 @@ import dev.margbug.mydouyin.tv.ui.designsystem.PhoneSecondaryButton
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneText
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneTypography
 import dev.margbug.mydouyin.tv.ui.theme.LocalAccent
+import dev.margbug.mydouyin.tv.ui.valueOrNull
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.encodeToString
 
 private fun parseAccent(hex: String): Color? =
     runCatching { Color(android.graphics.Color.parseColor(if (hex.startsWith("#")) hex else "#$hex")) }.getOrNull()
@@ -82,7 +89,33 @@ internal fun PhonePluginMarketScreen(vm: AppViewModel, onBack: () -> Unit) {
     var filter by rememberSaveable { mutableStateOf(PluginFilter.ALL) }
     val resolver = LocalContext.current.contentResolver
     val file = rememberLauncherForActivityResult(OpenDocument()) { uri -> uri?.let { store.installFile(DocumentBody(resolver, it)) } }
-    var confirmUninstall by remember { mutableStateOf<PluginMarketItem?>(null) }
+    var confirmUninstall by remember { mutableStateOf<List<PluginMarketItem>>(emptyList()) }
+    var showSources by rememberSaveable { mutableStateOf(false) }
+    val sources = vm.settings.pluginMarketURLs
+    fun addSources(text: String): Boolean {
+        val found = marketUrlsIn(text)
+        if (found.isEmpty()) vm.showToast("没有找到 http(s) 开头的订阅链接")
+        else vm.setPluginMarketUrls((sources + found).distinct()) { store.refresh() }
+        return found.isNotEmpty()
+    }
+    val importFile = rememberLauncherForActivityResult(OpenDocument()) { uri ->
+        if (uri != null) scope.launch {
+            withContext(Dispatchers.IO) { runCatching { resolver.openInputStream(uri)!!.use { it.readBytes().decodeToString() } } }
+                .fold(::addSources) { vm.showToast("读取订阅文件失败") }
+        }
+    }
+    val exportFile = rememberLauncherForActivityResult(CreateDocument("application/json")) { uri ->
+        if (uri != null) scope.launch {
+            val json = CoreJson.encodeToString(mapOf("pluginMarketURLs" to sources))
+            val saved = withContext(Dispatchers.IO) { runCatching { resolver.openOutputStream(uri, "wt")!!.use { it.write(json.toByteArray()) } }.isSuccess }
+            vm.showToast(if (saved) "已导出 ${sources.size} 个插件订阅" else "导出订阅失败")
+        }
+    }
+    fun pick(launch: () -> Unit) = try {
+        launch()
+    } catch (_: ActivityNotFoundException) {
+        vm.showToast("未找到系统文件选择器，请先安装文件管理器")
+    }
 
     LaunchedEffect(store) { store.refresh() }
 
@@ -110,15 +143,29 @@ internal fun PhonePluginMarketScreen(vm: AppViewModel, onBack: () -> Unit) {
                         PhoneSecondaryButton(
                             label = if (installing) "正在安装…" else "从本地文件安装（.zip）",
                             onClick = {
-                                if (installing) return@PhoneSecondaryButton
-                                try {
-                                    file.launch(arrayOf("*/*")) // file managers do not know .mdp
-                                } catch (_: ActivityNotFoundException) {
-                                    vm.showToast("未找到系统文件选择器，请先安装文件管理器")
-                                }
+                                if (!installing) pick { file.launch(arrayOf("*/*")) } // file managers do not know .mdp
                             },
                             leadingIcon = PhoneIcons.Plus,
                             height = 38.dp,
+                        )
+                        val updates = store.load.valueOrNull.orEmpty().inBatch(PluginState.UPDATE_AVAILABLE)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            PhoneSecondaryButton(
+                                label = if (sources.isEmpty()) "插件订阅" else "插件订阅（${sources.size}）",
+                                onClick = { showSources = !showSources }, height = 38.dp,
+                            )
+                            if (updates.isNotEmpty()) PhonePrimaryButton(label = "更新全部（${updates.size}）", onClick = { store.installAll(updates) }, height = 38.dp)
+                        }
+                        if (showSources) MarketSources(
+                            sources = sources,
+                            plugins = store.load.valueOrNull.orEmpty(),
+                            warning = store.warning,
+                            onAdd = ::addSources,
+                            onRemove = { url -> vm.setPluginMarketUrls(sources - url) { store.refresh() } },
+                            onInstall = store::installAll,
+                            onUninstall = { confirmUninstall = it },
+                            onImport = { pick { importFile.launch(arrayOf("*/*")) } },
+                            onExport = { pick { exportFile.launch("mydouyin-plugin-sources.json") } },
                         )
                     }
                 }
@@ -145,7 +192,7 @@ internal fun PhonePluginMarketScreen(vm: AppViewModel, onBack: () -> Unit) {
                                 item = item,
                                 busy = item.id in store.busy,
                                 onInstall = { store.install(item) },
-                                onUninstall = { confirmUninstall = item },
+                                onUninstall = { confirmUninstall = listOf(item) },
                             )
                         }
                     }
@@ -162,32 +209,92 @@ internal fun PhonePluginMarketScreen(vm: AppViewModel, onBack: () -> Unit) {
         }
     }
 
-    confirmUninstall?.let { item ->
+    if (confirmUninstall.isNotEmpty()) {
+        val items = confirmUninstall
         PhoneRootSheet {
-            PhoneBottomSheet(onDismiss = { confirmUninstall = null }) {
-                val sheet = this
-                Column(
-                    Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 20.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    PhoneText("卸载「${item.label}」？", style = PhoneTypography.sheetTitle)
-                    PhoneText(
-                        "它的模式会从切换面板消失。市场里的插件可以随时重装，本地插件要重新导入。",
-                        style = PhoneTypography.caption,
-                        color = tokens.textSecondary,
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        PhoneSecondaryButton(label = "取消", onClick = { sheet.dismiss() }, modifier = Modifier.weight(1f), height = 44.dp)
-                        PhonePrimaryButton(
-                            label = "卸载",
-                            onClick = { sheet.dismiss { store.uninstall(item) } },
-                            modifier = Modifier.weight(1f),
-                            accent = tokens.danger,
-                            onAccent = Color.White,
-                        )
+            UninstallSheet(
+                title = if (items.size == 1) "卸载「${items[0].label}」？" else "卸载这 ${items.size} 个插件？",
+                detail = if (items.size == 1) "" else items.joinToString("、") { it.label } + "。",
+                onDismiss = { confirmUninstall = emptyList() },
+                onConfirm = { if (items.size == 1) store.uninstall(items[0]) else store.uninstallAll(items) },
+            )
+        }
+    }
+}
+
+/** Asks before plugins are uninstalled, from the market or 切换平台's trash (#1908). */
+@Composable
+internal fun UninstallSheet(title: String, detail: String, onDismiss: () -> Unit, onConfirm: () -> Unit) {
+    val tokens = MyDouyinColors.current
+    PhoneBottomSheet(onDismiss = onDismiss) {
+        val sheet = this
+        Column(
+            Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            PhoneText(title, style = PhoneTypography.sheetTitle)
+            PhoneText(
+                detail + "对应的模式会从切换面板消失。市场里的插件可以随时重装，本地插件要重新导入。",
+                style = PhoneTypography.caption,
+                color = tokens.textSecondary,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                PhoneSecondaryButton(label = "取消", onClick = { sheet.dismiss() }, modifier = Modifier.weight(1f), height = 44.dp)
+                PhonePrimaryButton(
+                    label = "卸载",
+                    onClick = { sheet.dismiss(onConfirm) },
+                    modifier = Modifier.weight(1f),
+                    accent = tokens.danger,
+                    onAccent = Color.White,
+                )
+            }
+        }
+    }
+}
+
+/** 插件订阅 (#1828): the user's own market indexes, each with what it carries and one tap for all of it. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun MarketSources(
+    sources: List<String>,
+    plugins: List<PluginMarketItem>,
+    warning: String,
+    onAdd: (String) -> Boolean,
+    onRemove: (String) -> Unit,
+    onInstall: (List<PluginMarketItem>) -> Unit,
+    onUninstall: (List<PluginMarketItem>) -> Unit,
+    onImport: () -> Unit,
+    onExport: () -> Unit,
+) {
+    val tokens = MyDouyinColors.current
+    var draft by rememberSaveable { mutableStateOf("") }
+    fun add() { if (onAdd(draft)) draft = "" }
+    PhoneCard(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(MyDouyinRadius.group)) {
+        Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            SettingsTextField(draft, { draft = it }, "插件市场 index.json 链接", ::add, Modifier.fillMaxWidth())
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                PhonePrimaryButton(label = "添加订阅", onClick = ::add, height = 36.dp)
+                PhoneSecondaryButton(label = "导入", onClick = onImport, height = 36.dp)
+                if (sources.isNotEmpty()) PhoneSecondaryButton(label = "导出", onClick = onExport, height = 36.dp)
+            }
+            if (warning.isNotEmpty()) PhoneText("有来源读取失败：$warning", style = PhoneTypography.meta, color = tokens.danger)
+            sources.forEach { url ->
+                val carried = plugins.filter { it.source == url }
+                val fresh = carried.inBatch(PluginState.NOT_INSTALLED)
+                val updates = carried.inBatch(PluginState.UPDATE_AVAILABLE)
+                val installed = carried.filter { it.pluginState != PluginState.NOT_INSTALLED && !it.replacesOfficial }
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PhoneText(url, style = PhoneTypography.caption)
+                    PhoneText("${carried.size} 个插件 · 已安装 ${installed.size}", style = PhoneTypography.meta, color = tokens.textTertiary)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (fresh.isNotEmpty()) PhoneSecondaryButton(label = "安装全部（${fresh.size}）", onClick = { onInstall(fresh) }, height = 34.dp)
+                        if (updates.isNotEmpty()) PhoneSecondaryButton(label = "更新（${updates.size}）", onClick = { onInstall(updates) }, height = 34.dp)
+                        if (installed.isNotEmpty()) PhoneSecondaryButton(label = "卸载全部（${installed.size}）", onClick = { onUninstall(installed) }, height = 34.dp, contentColor = tokens.danger)
+                        PhoneSecondaryButton(label = "移除订阅", onClick = { onRemove(url) }, height = 34.dp)
                     }
                 }
             }
+            PhoneText("订阅里的插件由第三方提供，只添加你信任的链接。移除订阅不会卸载已装的插件。", style = PhoneTypography.meta, color = tokens.textTertiary)
         }
     }
 }
@@ -243,6 +350,7 @@ private fun PluginMarketCard(
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                         MarketPill(item.statusLabel, statusColor)
                         if (item.official) MarketPill("官方", accent)
+                        if (item.source.isNotEmpty()) MarketPill(if (item.replacesOfficial) "订阅 · 会替换官方版" else "订阅", if (item.replacesOfficial) tokens.danger else tokens.textSecondary)
                     }
                 }
             }

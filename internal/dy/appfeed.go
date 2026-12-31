@@ -4,10 +4,13 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"douyin/internal/media"
 
@@ -23,6 +26,7 @@ import (
 // the web /tab/feed/ does not have.
 type appFeed struct {
 	client *osdk.Client
+	room   func(ctx context.Context, roomID, secUID string) (Video, error) // a room on air by its ID, with its web_rid
 
 	mu      sync.Mutex
 	session *osdk.FeedSession
@@ -30,7 +34,8 @@ type appFeed struct {
 }
 
 // appFeedEmptyPages is how many pages in a row may bring nothing to show
-// before the list ends: the desktop takes one empty batch for the end.
+// before the list stops: App 推荐 never ends, so it stops with the reason,
+// where 同城 may have run out (#1777).
 const appFeedEmptyPages = 8
 
 // sessionFor is the feed of the login cookies hold. Another login starts its
@@ -60,30 +65,30 @@ func (f *appFeed) page(cookies []Cookie, refresh bool) ([]Video, error) {
 	for range appFeedEmptyPages {
 		p, err := next(context.Background())
 		if err != nil {
-			return nil, appFeedError(err)
+			return nil, appFeedError("App 推荐", err)
 		}
-		if vs := appVideos(p.Items); len(vs) > 0 {
+		if vs := f.videos(p.Items); len(vs) > 0 {
 			return vs, nil
 		}
 		next = s.Next
 	}
-	return nil, nil
+	return nil, appFeedError("App 推荐", osdk.ErrEmptyResponse)
 }
 
-// appFeedError is what the user reads for err, whose own text names the SDK's
-// English status. Douyin's verification page is the web's and does not lift
+// appFeedError is what the user reads for err from the App's list named, whose
+// own text names the SDK's English status. Douyin's verification page is the web's and does not lift
 // what it holds back from the App, so that points to 推荐 instead.
-func appFeedError(err error) error {
-	log.Printf("dy: App 推荐: %v", err)
+func appFeedError(list string, err error) error {
+	log.Printf("dy: %s: %v", list, err)
 	switch {
 	case errors.Is(err, osdk.ErrNeedLogin):
 		return ErrNeedLogin
 	case errors.Is(err, osdk.ErrVerifyRequired), errors.Is(err, osdk.ErrRateLimited):
-		return errors.New("抖音暂时限制了 App 推荐，请稍后再试，或先看「推荐」")
+		return fmt.Errorf("抖音暂时限制了「%s」，请稍后再试，或先看「推荐」", list)
 	case errors.Is(err, osdk.ErrTransport):
-		return errors.New("连不上抖音的 App 推荐，请检查网络后重试")
+		return fmt.Errorf("连不上抖音的「%s」，请检查网络后重试", list)
 	}
-	return errors.New("抖音没有给出 App 推荐，请稍后再试，或先看「推荐」")
+	return fmt.Errorf("抖音没有给出「%s」，请稍后再试，或先看「推荐」", list)
 }
 
 // appFeedSource builds the App feed once. It sends through the client's own
@@ -104,7 +109,7 @@ func (c *Client) appFeedSource() (*appFeed, error) {
 	if err != nil {
 		return nil, err
 	}
-	c.appFeed = &appFeed{client: sdk}
+	c.appFeed = &appFeed{client: sdk, room: c.liveRoomReflowPreview}
 	return c.appFeed, nil
 }
 
@@ -125,6 +130,40 @@ func (c *Client) AppRecommend() Pager[Video] {
 	}
 }
 
+// appRoomWait is how long a page waits for its rooms' addresses.
+const appRoomWait = 3 * time.Second
+
+// videos decodes a page's entries. The App may give a live room without the
+// web_rid that its chat, 弹幕 and address on live.douyin.com go by, so that is
+// asked for; a room it is not found for still plays.
+func (f *appFeed) videos(items []omodel.Aweme) []Video {
+	vs := appVideos(items)
+	ctx, cancel := context.WithTimeout(context.Background(), appRoomWait)
+	defer cancel()
+	var wg sync.WaitGroup
+	if f.room == nil {
+		return vs
+	}
+	for _, v := range vs {
+		if v.Live == nil || v.Live.WebRID != "" || v.Live.RoomID == "" {
+			continue
+		}
+		wg.Go(func() {
+			r, err := f.room(ctx, v.Live.RoomID, v.AuthorID)
+			if err != nil {
+				log.Printf("dy: web_rid of live room %s: %v", v.Live.RoomID, err)
+				return
+			}
+			if r.Live == nil {
+				return
+			}
+			v.Live.WebRID, v.Live.OwnerID = r.Live.WebRID, cmp.Or(v.Live.OwnerID, r.Live.OwnerID)
+		})
+	}
+	wg.Wait()
+	return vs
+}
+
 // appVideos decodes the App's entries as the web's lists are (videos), leaving
 // out live rooms without the HLS address their cards play from.
 func appVideos(items []omodel.Aweme) []Video {
@@ -133,6 +172,10 @@ func appVideos(items []omodel.Aweme) []Video {
 		for _, v := range videos([]aweme{webAweme(it)}) {
 			if v.Live != nil && v.Live.HLS == "" {
 				continue
+			}
+			if v.Live != nil && v.Live.RoomID == "" && it.LiveRoom.RoomID != 0 {
+				v.Live.RoomID = strconv.FormatInt(it.LiveRoom.RoomID, 10)
+				v.ID = "live:" + v.Live.RoomID
 			}
 			if v.Live == nil {
 				v.AuthorHandle = it.Author.Handle()
@@ -198,9 +241,16 @@ func webAweme(a omodel.Aweme) aweme {
 				}
 			}
 		}
-		if al.Music != nil {
-			m := alloc(&w.Music)
-			m.Title, m.PlayURL = al.Music.Title, addr{URLs: al.Music.PlayURLs}
+	}
+	music := a.Music
+	if a.PhotoAlbum != nil {
+		music = cmp.Or(a.PhotoAlbum.Music, music)
+	}
+	if music != nil {
+		m := alloc(&w.Music)
+		m.Title, m.Author, m.PlayURL = music.Title, music.Author, addr{URLs: music.PlayURLs}
+		if music.ID != 0 {
+			m.ID = flexID(strconv.FormatInt(music.ID, 10))
 		}
 	}
 	if m := a.Mix; m != nil {

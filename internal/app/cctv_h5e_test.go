@@ -9,6 +9,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"douyin/internal/media"
 )
 
 type fakeCCTVH5EPage struct {
@@ -55,7 +57,7 @@ func TestCCTVH5EIdleDestroyAndReopen(t *testing.T) {
 				page: &fakeCCTVH5EPage{
 					evalFn: func(_ context.Context, script string) (any, error) {
 						switch {
-						case script == cctvH5EInstall:
+						case script == media.H5EInstall:
 							return "ok", nil
 						case script == cctvH5EStopPageMedia:
 							stopped.Add(1)

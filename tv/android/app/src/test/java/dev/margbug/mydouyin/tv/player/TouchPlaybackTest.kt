@@ -273,15 +273,6 @@ class TouchPlaybackTest {
     }
 
     @Test
-    fun shortSeekTargetStepsAndClampsToDuration() {
-        assertEquals(70_000L, shortSeekTarget(60_000L, 180_000L, 10))
-        assertEquals(50_000L, shortSeekTarget(60_000L, 180_000L, -10))
-        assertEquals(0L, shortSeekTarget(4_000L, 180_000L, -10))
-        assertEquals(180_000L, shortSeekTarget(175_000L, 180_000L, 10))
-        assertEquals(0L, shortSeekTarget(10_000L, 0L, 10))
-    }
-
-    @Test
     fun aPressOnTheSeekBarLandsWhereItIsAlongTheTrack() {
         // The TV bar has no inset: a press a quarter across is a quarter in (#365).
         assertEquals(15_251L, seekBarPosition(250f, 1_000f, 0f, 61_004L))

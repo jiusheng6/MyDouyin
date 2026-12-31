@@ -65,12 +65,14 @@ import androidx.compose.ui.unit.sp
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import coil3.compose.AsyncImage
+import dev.margbug.mydouyin.tv.image.savedPost
 import dev.margbug.mydouyin.tv.core.MediaCard
 import dev.margbug.mydouyin.tv.core.Mode
 import dev.margbug.mydouyin.tv.core.PostBlock
 import dev.margbug.mydouyin.tv.core.authorToken
 import dev.margbug.mydouyin.tv.core.isPhotoNote
 import dev.margbug.mydouyin.tv.image.downloadImages
+import dev.margbug.mydouyin.tv.image.saveImagesLabel
 import dev.margbug.mydouyin.tv.ui.AppViewModel
 import dev.margbug.mydouyin.tv.ui.DynamicPostContent
 import dev.margbug.mydouyin.tv.ui.LocalImageLoader
@@ -206,11 +208,11 @@ internal fun PhoneDynamicPostSheet(vm: AppViewModel) {
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 item("author") { AuthorRow(vm, post) }
-                if (images.size > 1) {
+                if (images.isNotEmpty()) {
                     item("save-all") {
                         PhoneSecondaryButton(
-                            "保存全部 ${images.size} 张图片",
-                            { vm.downloadImages(images) },
+                            saveImagesLabel(images.size),
+                            { vm.downloadImages(images, vm.savedPost(ui.card)) },
                             leadingIcon = PhoneIcons.Download,
                         )
                     }
@@ -280,7 +282,7 @@ internal fun PhoneDynamicPostSheet(vm: AppViewModel) {
                 onDismiss = { vm.setDynamicPostFullscreen(false) },
                 core = vm.client,
                 onPageChange = { vm.selectDynamicPostImage(it, images.size) },
-                onSaveImages = { vm.downloadImages(it) },
+                onSaveImages = { vm.downloadImages(it, vm.savedPost(ui.card), images) },
             )
         }
         if (commentsOpen && core != null && commentsTarget != null) {

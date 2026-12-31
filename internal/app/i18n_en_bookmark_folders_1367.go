@@ -5,6 +5,7 @@ func init() {
 		"选择本地收藏夹":            "Choose local folders",
 		"选择本地收藏夹 %s":         "Choose local folders for %s",
 		"加入本地收藏夹…":           "Add to local folder…",
+		"加入本地收藏夹":            "Add to local bookmarks",
 		"还没有收藏夹，在下面新建一个":     "No folders yet. Create one below",
 		"不选也会留在「本地收藏」里":      "With none chosen it still stays in Local bookmarks",
 		"已收藏到 %s 个收藏夹":       "Saved to %s folders",

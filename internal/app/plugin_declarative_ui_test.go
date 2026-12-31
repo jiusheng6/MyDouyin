@@ -1,10 +1,22 @@
 package app
 
 import (
+	"encoding/json"
+	"strings"
 	"testing"
 
 	"douyin/internal/plugin"
 )
+
+// builtinManifest is the manifest.json shipped for the built-in plugin id.
+func builtinManifest(id string) plugin.Manifest {
+	b, _ := plugin.BuiltinBundle(id)
+	var m plugin.Manifest
+	if err := json.Unmarshal(b.ManifestJSON, &m); err != nil {
+		panic(id + ": " + err.Error())
+	}
+	return m
+}
 
 func TestPluginDeclarativeUIThirdPartyPixelfedChannelsAndCardSlots(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
@@ -251,8 +263,8 @@ export async function browseCatalog(q: any) {
 	if p == nil || p.id != "pixelfed" {
 		t.Fatalf("activePlugin = %+v, want pixelfed", p)
 	}
-	if isInsPlugin(p) {
-		t.Fatal("pixelfed must not be treated as ins plugin")
+	if p.socialStyle() {
+		t.Fatal("pixelfed has no social_home channel, its pages must not take the social style")
 	}
 
 	env.wait(t, "pixelfed stream channel loaded", func() bool {
@@ -319,5 +331,126 @@ export async function browseCatalog(q: any) {
 		if !tt.HasText(want) {
 			t.Fatalf("profile view missing %q; texts=%q", want, tt.Texts())
 		}
+	}
+}
+
+// openThirdParty installs a plugin the host has never heard of and shows it.
+func openThirdParty(t *testing.T, id, manifest, script string) (*pluginTestEnv, *pluginApp) {
+	t.Helper()
+	t.Setenv("HOME", t.TempDir())
+	env := newPluginTestEnv(t)
+	t.Cleanup(env.a.pluginsClose)
+	env.tt.SetSize(1440, 960)
+	if _, err := env.a.applyInstalledBundle(plugin.Bundle{
+		ID: id, ManifestJSON: []byte(manifest), Files: map[string][]byte{"plugin.ts": []byte(script)},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	env.a.switchMode(pluginMode(id))
+	return env, env.a.activePlugin()
+}
+
+func wantTexts(t *testing.T, env *pluginTestEnv, want ...string) {
+	t.Helper()
+	for _, w := range want {
+		if !env.tt.HasText(w) {
+			t.Errorf("missing %q; texts=%q", w, env.tt.Texts())
+		}
+	}
+}
+
+func TestPluginDeclarativeUIThirdPartyForumTimeline(t *testing.T) {
+	env, p := openThirdParty(t, "lemmy", `{
+		"id": "lemmy", "version": "1.0.0", "name": "Lemmy", "label": "Lemmy", "group": "video_community",
+		"layout": "timeline", "entry": "plugin.ts",
+		"capabilities": ["home", "catalog", "detail", "comments", "comment_post", "interact"],
+		"channels": [
+			{"id": "home", "title": "首页", "kind": "grid"},
+			{"id": "explore", "title": "社区", "kind": "grid", "filters": [{"key": "category", "label": "社区", "options": [
+				{"value": "rust", "label": "Rust 圈"}, {"value": "go+zig", "label": "系统语言"}]}]}
+		],
+		"timeline": {
+			"handlePrefix": "u/", "showDistinctTitle": true, "composer": false,
+			"exploreIcon": "search", "exploreHeading": "Lemmy 热门", "communityPrefix": "c/",
+			"postUrls": ["https://lemmy.example/c/{community}/post/{id}", "https://lemmy.example/post/{id}"],
+			"voteBar": true, "threadReplies": true,
+			"commentSorts": [{"value": "", "label": "活跃"}, {"value": "Old", "label": "最早"}],
+			"profileStats": [{"value": "fans", "label": "积分"}]
+		}
+	}`, `
+		const post = { id: "42", title: "Borrow checker tips", description: "Prefer owned values at boundaries.",
+			content_kind: "gallery", actors: ["ferris"], author_id: "ferris", author_handle: "ferris", area: "c/rust" };
+		export function browseCatalog() { return { cards: [post], page: 1, has_more: false }; }
+		export function detail() { return { card: post, description: post.description }; }
+		export function comments(_id: string, cursor: string) {
+			return { comments: [{ id: "r1", author: "gopher", author_id: "gopher", author_handle: "gopher",
+				text: cursor === "Old" ? "oldest reply" : "active reply" }], has_more: false };
+		}
+		export function postComment() { return {}; }
+		export function interact() { return {}; }
+		export function userProfile(id: string) { return { id, name: "Ferris", fans: 77, posts: 5 }; }
+	`)
+	env.wait(t, "the post in the list", func() bool { return env.tt.HasText("Borrow checker tips") })
+	wantTexts(t, env, "Prefer owned values at boundaries.", "u/ferris", "c/rust", "Lemmy 热门", "c/go 等 2 个社区")
+	if pluginTimelineDockIcon(p, "explore") != iconSearch {
+		t.Error("exploreIcon is not used")
+	}
+	card := plugin.CatalogCard{ID: "42", Area: "c/rust"}
+	if got := timelinePostURLFor(p, card, nil); got != "https://lemmy.example/c/rust/post/42" {
+		t.Errorf("post address = %q", got)
+	}
+
+	if err := env.tt.Click("Borrow checker tips"); err != nil {
+		t.Fatal(err)
+	}
+	env.wait(t, "the replies", func() bool { return env.tt.HasText("active reply") })
+	wantTexts(t, env, "u/gopher", "活跃", "最早", "赞同")
+	if err := env.tt.Click("最早"); err != nil {
+		t.Fatal(err)
+	}
+	env.wait(t, "the replies in the other order", func() bool { return env.tt.HasText("oldest reply") })
+
+	env.a.pluginOpenUser(p, plugin.NoteUser{ID: "ferris", Name: "Ferris"})
+	env.wait(t, "the profile", func() bool { return env.tt.HasText("77 积分") })
+	if env.tt.HasText("正在关注") {
+		t.Errorf("the profile shows a microblog's counts: %q", env.tt.Texts())
+	}
+}
+
+func TestPluginDeclarativeUIThirdPartySocialHome(t *testing.T) {
+	env, p := openThirdParty(t, "fediverse", `{
+		"id": "fediverse", "version": "1.0.0", "name": "Fediverse", "label": "Fediverse", "group": "video_community",
+		"layout": "waterfall", "entry": "plugin.ts",
+		"capabilities": ["home", "catalog", "detail", "search"],
+		"channels": [
+			{"id": "timeline", "title": "动态", "kind": "grid", "view": "masonry", "viewOptions": {"cardStyle": "social_home"}},
+			{"id": "account", "title": "我的主页", "kind": "grid", "view": "profile"}
+		]
+	}`, `
+		const cards = [
+			{ id: "p1", title: "Harbour", description: "Harbour at dawn", content_kind: "gallery", actors: ["mira"], author_id: "mira", remarks: "3图" },
+			{ id: "p2", title: "Ferry", description: "Ferry clip", playable: true, actors: ["mira"], author_id: "mira" },
+		];
+		export function browseCatalog() { return { cards, page: 1, has_more: false }; }
+		export function detail(id: string) { return { card: cards.find((c) => c.id === id) }; }
+		export function userProfile(id: string) { return { id, name: "Mira Sol", red_id: "mira", desc: "Analog only", posts: 9, fans: 12, follows: 3 }; }
+	`)
+	env.wait(t, "the home channel", func() bool { return env.tt.HasText("Harbour at dawn") })
+	wantTexts(t, env, "mira", "3图", "Reels")
+
+	if err := env.tt.Click("我的主页"); err != nil {
+		t.Fatal(err)
+	}
+	env.wait(t, "the profile channel", func() bool { return env.tt.HasText("Analog only") })
+	wantTexts(t, env, "Mira Sol", "帖子", "粉丝")
+
+	// Another user's page and the search take the social style too.
+	env.a.pluginOpenUser(p, plugin.NoteUser{ID: "mira", Name: "mira"})
+	env.wait(t, "the user's page", func() bool { return env.tt.HasText("Analog only") && env.tt.HasText("Harbour at dawn") })
+	wantTexts(t, env, "帖子", "Reels")
+	env.a.pluginSearchFor(p, "harbour")
+	env.wait(t, "the search", func() bool { return env.tt.HasText("共找到 2 条相关帖子") })
+	if texts := strings.Join(env.tt.Texts(), "\n"); strings.Contains(texts, "笔记") {
+		t.Errorf("a note site's words on a social plugin: %q", texts)
 	}
 }

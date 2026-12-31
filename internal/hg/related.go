@@ -52,8 +52,9 @@ type RelatedOptions struct {
 	PreloadedSeasons []Season
 	// PreloadedRecommends avoids a redundant SeriesRecommend RPC when already loaded.
 	PreloadedRecommends []Series
-	// WithProducer finds the 出品方 of the series, with one more search when
-	// its title is not what the adaptations are searched by (#1651).
+	// WithProducer finds the 出品方 of a series whose detail names none, with
+	// one more search when its title is not what the adaptations are searched
+	// by (#1651).
 	WithProducer bool
 	// Timeout bounds ResolveRelated when ctx has no shorter deadline.
 	// Defaults to DefaultRelatedTimeout when <= 0.
@@ -69,6 +70,7 @@ type RelatedWorks struct {
 	ComicRecs   []Series
 	Recommends  []Series
 	Producer    string
+	ProducerID  string
 }
 
 // OtherAdaptations returns Adaptations excluding the current series.
@@ -100,6 +102,7 @@ func (r RelatedWorks) Clone() RelatedWorks {
 		ComicRecs:   cloneSeriesSlice(r.ComicRecs),
 		Recommends:  cloneSeriesSlice(r.Recommends),
 		Producer:    r.Producer,
+		ProducerID:  r.ProducerID,
 	}
 	for i, a := range r.Adaptations {
 		a.Series = cloneSeries(a.Series)
@@ -415,7 +418,7 @@ func ResolveRelated(ctx context.Context, svc Service, s Series, opts RelatedOpti
 			}
 		}()
 	}
-	if opts.WithProducer && s.Title != searchQuery {
+	if opts.WithProducer && s.ProducerID == "" && s.Title != searchQuery {
 		wg.Go(func() {
 			page, _ := safeOptional(func() (Page[Series], error) { return svc.Search(rctx, s.Title, "", SearchAll) })
 			titleHits = page.Items
@@ -625,6 +628,7 @@ func ResolveRelated(ctx context.Context, svc Service, s Series, opts RelatedOpti
 	}
 	return RelatedWorks{
 		Producer:    producer,
+		ProducerID:  s.ProducerID,
 		Novel:       novel,
 		Seasons:     seasons,
 		Adaptations: adaptations,
@@ -675,6 +679,11 @@ func resolveComicRecs(
 		add(item, true)
 	}
 	// Priority 2: Comic entries already present in SeriesRecommend.
+	// Live note (2026-12-29): official video_recommend_book also answers for
+	// 漫剧 seriesID (code=0, 10 cards), and its book_id items hydrate through
+	// multi_video_detail into real series cards, but many are related
+	// content_type=1 dramas rather than 1004 motion comics. So comic filtering
+	// here and the discover/search fallbacks below remain necessary.
 	for _, rec := range recommends {
 		if IsMotionComic(rec) || cachedIDs[rec.ID] {
 			add(rec, true)

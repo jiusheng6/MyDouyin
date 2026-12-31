@@ -17,6 +17,7 @@ import (
 	"douyin/internal/hub"
 	"douyin/internal/media"
 	"douyin/internal/rr"
+	"douyin/internal/tvbox"
 )
 
 func init() { constructors[ModeRenren] = newRenrenMode }
@@ -108,7 +109,7 @@ func (r *renrenMode) Feed(ctx context.Context, q FeedQuery) (FeedPage, error) {
 	case q.Channel == rrChRank:
 		return r.rank(ctx, q)
 	case q.Channel == rrChMine:
-		return r.mine(ctx)
+		return r.mine(ctx, q.Cursor)
 	}
 	return FeedPage{}, errNotFound("未知频道：" + q.Channel)
 }
@@ -243,10 +244,22 @@ func (r *renrenMode) rank(ctx context.Context, q FeedQuery) (FeedPage, error) {
 	return out, nil
 }
 
-// mine is 追剧: the account's favorites and its watch history.
-func (r *renrenMode) mine(ctx context.Context) (FeedPage, error) {
+// rrFavCursor and a page number is where the 我的追剧 shelf goes on.
+const rrFavCursor = "fav:"
+
+// mine is 追剧: the account's favorites and its watch history. A cursor is the
+// favorites shelf's own, and reads its next page (#1850).
+func (r *renrenMode) mine(ctx context.Context, cursor string) (FeedPage, error) {
 	if !r.svc.LoggedIn() {
 		return FeedPage{}, ErrNeedLogin("登录人人视频后查看追剧")
+	}
+	if rest, ok := strings.CutPrefix(cursor, rrFavCursor); ok {
+		page := adaptAtoi(rest)
+		favs, err := r.svc.Favorites(ctx, page, rrPageSize)
+		if err != nil {
+			return FeedPage{}, rrError(err)
+		}
+		return FeedPage{Items: r.cards(favs.Items), NextCursor: rrFavCursor + strconv.Itoa(page+1), HasMore: favs.HasMore}, nil
 	}
 	var (
 		wg   sync.WaitGroup
@@ -280,7 +293,7 @@ func (r *renrenMode) mine(ctx context.Context) (FeedPage, error) {
 		hcards = append(hcards, c)
 	}
 	return FeedPage{Shelves: []Shelf{
-		{ID: "favorites", Title: "我的追剧", Aspect: Aspect2x3, Items: r.cards(favs.Items)},
+		{ID: "favorites", Title: "我的追剧", Aspect: Aspect2x3, Items: r.cards(favs.Items), HasMore: favs.HasMore, Cursor: rrFavCursor + "2"},
 		{ID: "history", Title: "观看历史", Aspect: Aspect2x3, Items: adaptCards(hcards)},
 	}}, nil
 }
@@ -327,9 +340,26 @@ func (r *renrenMode) drama(ctx context.Context, id, quality string) (rr.DramaDet
 	if d, ok := r.details.get(key); ok {
 		return d, nil
 	}
+	// The page says nothing of the account's 收藏, the seasons or the likes: those come beside it (#1850).
+	var (
+		wg      sync.WaitGroup
+		seasons []rr.Season
+		fav     bool
+		likes   int
+		serr    error
+	)
+	wg.Go(func() {
+		sctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		seasons, fav, likes, serr = r.svc.DramaSecondary(sctx, id)
+	})
 	d, err := r.svc.DramaPage(ctx, id, quality, true)
+	wg.Wait()
 	if err != nil {
 		return d, rrError(err)
+	}
+	if serr == nil {
+		d.Seasons, d.Favorite, d.LikeCount = seasons, fav, likes
 	}
 	r.details.put(key, d)
 	return d, nil
@@ -597,9 +627,11 @@ func (r *renrenMode) Play(ctx context.Context, scope *PlayScope, req PlayRequest
 	for _, q := range pb.Qualities {
 		s.Qualities = append(s.Qualities, Quality{ID: q.Code, Label: rrQualityLabel(q, signedIn, vip), Active: q.Code == pb.Quality})
 	}
-	if r.e.settings.Get().SkipIntroOutro {
-		s.SkipIntroSec = int(pb.OpeningLength.Seconds())
+	rule := tvbox.LoadDramaSkip(r.e.profileDir, rrSkipSource, req.ID)
+	if rule == (tvbox.SkipRule{}) {
+		rule.IntroSec = int(pb.OpeningLength.Seconds())
 	}
+	s.CanSetSkip, s.SkipIntroSec, s.SkipOutroSec = true, rule.IntroSec, rule.OutroSec
 	s.ResumePositionSec = r.resume(ctx, req.ID, ep.SID)
 	// A VIP starting fresh skips the baked-in pre-roll, as on the desktop.
 	if s.ResumePositionSec == 0 && pb.StartingLength > 0 && r.svc.CurrentAccount().IsVIP {
@@ -613,6 +645,15 @@ func (r *renrenMode) Play(ctx context.Context, scope *PlayScope, req PlayRequest
 		s.NextCard = &next
 	}
 	return s, nil
+}
+
+// rrSkipSource names 人人 in tvbox.LoadDramaSkip, as on the desktop.
+const rrSkipSource = "renren"
+
+// SetSkip keeps the intro and outro to skip in a drama's episodes; without a
+// rule the site's own intro length holds.
+func (r *renrenMode) SetSkip(id string, rule tvbox.SkipRule) error {
+	return tvbox.SaveDramaSkip(r.e.profileDir, rrSkipSource, id, rule)
 }
 
 // rrQualityLabel is q as the menu lists it, marked where the account needs a

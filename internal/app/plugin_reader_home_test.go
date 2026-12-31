@@ -208,6 +208,63 @@ type fakeBookPlugin struct {
 	glyph    bool      // chapter 2 is a sentence with a rare character set as a picture
 	glyphURL string
 	signIn   bool // chapters only read after signing in
+	notes    []plugin.ChapterNote
+}
+
+func (f *fakeBookPlugin) ChapterNotes(context.Context, string, string) ([]plugin.ChapterNote, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.notes), nil
+}
+
+func (f *fakeBookPlugin) AddChapterNote(_ context.Context, bookID, itemID string, paragraph int, note string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.notes = append(f.notes, plugin.ChapterNote{
+		ID: fmt.Sprint("n", len(f.notes)), Paragraph: paragraph, Thought: note != "", Note: note, Text: fmt.Sprint(bookID, itemID, "的划线", len(f.notes)),
+	})
+	return nil
+}
+
+func (f *fakeBookPlugin) RemoveChapterNote(_ context.Context, n plugin.ChapterNote) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.notes = slices.DeleteFunc(f.notes, func(x plugin.ChapterNote) bool { return x.ID == n.ID })
+	return nil
+}
+
+// 书签 in a 微信读书 book highlights the paragraph being read, keeps a thought
+// on it and lists both as the service has them (#1785).
+func TestReaderPluginNotes1785(t *testing.T) {
+	t.Parallel()
+	fake := &fakeBookPlugin{}
+	env, p := newBookPluginEnv(t, fake)
+	env.a.pluginOpenCardFor(p, plugin.CatalogCard{ID: "b1", Title: "一本书"})
+	env.wait(t, "the book", func() bool { return env.a.fqHosted() && env.a.fq.reader.chapter != nil && env.a.fq.reader.pendingPara < 0 })
+	rd := &env.a.fq.reader
+	click := func(s string) {
+		t.Helper()
+		if err := env.tt.Click(s); err != nil {
+			t.Fatalf("%v in %q", err, env.tt.Texts())
+		}
+	}
+	click("书签")
+	env.wait(t, "an empty list", func() bool { return env.tt.HasText("这一章还没有划线或想法") })
+	para := rd.currentParagraphIndex()
+	click("划线这一段")
+	env.wait(t, "the highlight", func() bool { return env.tt.HasText("b1c2的划线0") })
+	click("写想法（仅自己可见）")
+	if len(rd.notes.list) != 1 {
+		t.Fatalf("an empty thought was kept: %+v", rd.notes.list)
+	}
+	rd.bmNote = "记一笔"
+	click("写想法（仅自己可见）")
+	env.wait(t, "the thought", func() bool { return env.tt.HasText("记一笔") && rd.bmNote == "" })
+	if got := rd.notes.list; len(got) != 2 || got[0].Paragraph != para || got[1].Paragraph != para || para < 35 {
+		t.Fatalf("notes %+v, reading paragraph %d", got, para)
+	}
+	click("删除想法")
+	env.wait(t, "the thought gone", func() bool { return len(rd.notes.list) == 1 && !rd.notes.busy })
 }
 
 func (f *fakeBookPlugin) Detail(_ context.Context, id string) (plugin.WorkDetail, error) {

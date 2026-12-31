@@ -184,6 +184,7 @@ class TvSingleModeSearchAndContextMenuTest {
             isAccessible = true
             invoke(vm, CoreUi.Ready)
         }
+        vm.listWebLogins()
         vm.selectMode(initialMode)
         return vm
     }
@@ -217,7 +218,7 @@ class TvSingleModeSearchAndContextMenuTest {
         assertEquals("one", section?.items?.single()?.id)
         composeRule.onNodeWithText("去抖音验证").performClick()
         composeRule.runMain {
-            assertEquals(Mode.DOUYIN, vm.webLogin?.site?.mode)
+            assertEquals(Mode.DOUYIN, vm.webLogin?.mode)
             val target = android.net.Uri.parse(requireNotNull(vm.webLogin).startUrl)
             assertEquals("www.douyin.com", target.host)
             assertEquals(listOf("search", "分页"), target.pathSegments)
@@ -230,6 +231,18 @@ class TvSingleModeSearchAndContextMenuTest {
             vm.clearInput()
             assertNull(vm.search.submission)
         }
+    }
+
+    /** #1876: results of 全部 already found leave out a platform hidden since. */
+    @Test
+    @Config(sdk = [35])
+    fun hidingAPlatformDropsItFromTheResultsShown() {
+        val vm = createReadyVm(Mode.BILI)
+        composeRule.runMain { vm.openGlobalSearch(); vm.submitSearch("猫", allSources = true) }
+        composeRule.awaitMain { vm.search.submission?.load?.valueOrNull?.sections?.singleOrNull()?.source == Mode.DOUYIN }
+        composeRule.runMain { vm.toggleModeVisibility(Mode.DOUYIN) }
+        composeRule.awaitMain { vm.search.submission?.load?.valueOrNull?.sections?.isEmpty() == true }
+        assertEquals(listOf("all:猫"), searchRequests)
     }
 
     @Test
@@ -494,7 +507,7 @@ class TvSingleModeSearchAndContextMenuTest {
         val cards = vm.feeds[vm.feedKey(Mode.DOUYIN, "recommend")]!!.load.valueOrNull!!.items
         composeRule.runMain {
             vm.intent(UiIntent.FocusedContent)
-            vm.onCardFocused(cards[1], "${vm.feedKey(Mode.DOUYIN, "recommend")}/grid/${cards[1].id}/1", cards, vm.feedKey(Mode.DOUYIN, "recommend"))
+            vm.onCardFocused(cards[1], "${vm.feedKey(Mode.DOUYIN, "recommend")}/grid/${cardKeys(cards)[1]}", cards, vm.feedKey(Mode.DOUYIN, "recommend"))
         }
         pumpFrames()
 
@@ -529,7 +542,7 @@ class TvSingleModeSearchAndContextMenuTest {
         val histCard = vm.history.valueOrNull!!.first()
         composeRule.runMain {
             vm.intent(UiIntent.FocusedContent)
-            vm.onCardFocused(histCard, "history/${histCard.source.id}/${histCard.id}/0", vm.history.valueOrNull!!, null)
+            vm.onCardFocused(histCard, "history/${cardKeys(listOf(histCard)).single()}", vm.history.valueOrNull!!, null)
             vm.onKey(KeyInput(RemoteKey.MENU, KeyPhase.DOWN))
         }
         pumpFrames()

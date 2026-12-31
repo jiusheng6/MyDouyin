@@ -1,6 +1,6 @@
 {
   "id": "zhihu",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "name": "MyZhihu",
   "label": "知乎",
   "aliases": ["zhihu", "myzhihu", "zh", "知乎", "zhuanlan"],
@@ -32,6 +32,8 @@
   "auth": {
     "preferWebQR": true,
     "warmupUrl": "https://www.zhihu.com/explore",
+    "sessionCookies": ["z_c0"],
+    "popupHosts": ["qq.com", "weibo.com"],
     "clearCookies": [
       "z_c0",
       "q_c1",

@@ -487,7 +487,7 @@ func TestSiteRedirectsMatchReleaseMirrors(t *testing.T) {
 		return ""
 	}
 	for _, name := range []string{
-		"mobile-latest.json", "mydouyin-tv-0.4.11-universal.apk", "mydouyin-tv-api22-0.4.11-universal.apk",
+		"mobile-latest.json", "sidestore-source.json", "mydouyin-tv-0.4.11-universal.apk", "mydouyin-tv-api22-0.4.11-universal.apk",
 		"mydouyin-ios-0.4.11-unsigned.ipa", "companion-latest.json", "update-windows-amd64.json",
 		"mydouyin-setup-0.3.32-amd64.exe", "mydouyin_0.3.32_amd64.deb", "SHA256SUMS", "tvbox-engine.json", "hg-playback.json",
 	} {

@@ -117,7 +117,7 @@ curl -fsSL https://github.com/jiusheng6/MyDouyin/releases/download/companion-lat
 >
 > 引擎默认有 60 秒启动就绪时间。低功耗 NAS（如 Celeron J4025）仍报「T3 引擎 … 内未就绪」时，可设置环境变量 `MYDOUYIN_TVBOX_READY_TIMEOUT=120`（秒，也可写 `2m`）。
 >
-> 带壳的影视源要先由引擎脱壳。引擎 1.3.3 自带的 Linux 脱壳组件无法加载，伴侣会在安装或启动引擎时在后台自动换成可用版本（约 15 MB，先从阿里云 Maven 镜像下载，30 秒没有数据就换 Maven 中央仓库，并校验 SHA-256）。引擎不等它，没有壳的源照常可用；网络断断续续时会接着下，直到换好，原因写在容器日志里。停止引擎或伴侣时下载结束，下次启动引擎再继续，已下完的文件不重下。
+> 带壳的影视源要先由引擎脱壳。引擎 1.3.3 自带的 Linux 脱壳组件无法加载（1.6.1 起的安装包已换好），伴侣会在安装或启动引擎时在后台自动换成可用版本（约 15 MB，先从阿里云 Maven 镜像下载，30 秒没有数据就换 Maven 中央仓库，并校验 SHA-256）。引擎不等它，没有壳的源照常可用；网络断断续续时会接着下，直到换好，原因写在容器日志里。停止引擎或伴侣时下载结束，下次启动引擎再继续，已下完的文件不重下。
 >
 > 换好后不用重启引擎，重试即可。只有一种例外：aowu 壳的源如果在换好之前已经打开过，引擎会记住没脱壳的结果，报错会提示停止并重新启动引擎。
 >
@@ -164,6 +164,27 @@ journalctl -u mydouyin-companion -n 30 --no-pager
 ```
 
 获取口令后，在同一局域网用电脑或手机浏览器访问 `http://NAS_IP:43221`，输入口令即可登录管理台。
+
+## 加密保存登录信息（可选）
+
+数据卷里的登录 Cookie、Token、WebDAV 密码和配对密钥默认是明文，只有 `0600` 权限。容器里没有系统钥匙串，要加密需自己提供一把密钥：
+
+```bash
+openssl rand -hex 32 > mydouyin.key
+chown 10001:10001 mydouyin.key && chmod 400 mydouyin.key
+```
+
+```yaml
+environment:
+  MYDOUYIN_SECRET_KEY_FILE: /run/mydouyin.key
+volumes:
+  - ./mydouyin.key:/run/mydouyin.key:ro
+```
+
+- 重启后，已有的明文文件在第一次读取时自动换成密文。也可以用 `MYDOUYIN_SECRET_KEY` 直接传入密钥。`mydouyin-web` 和 Linux 桌面版用同样的变量。
+- 密钥不要放进数据目录，否则备份数据时会一起带走，等于没有加密。
+- 密钥丢了，登录信息就解不开，只能重新登录。密钥格式不对或文件读不到时，服务会直接报错退出。
+- 能登录这台 NAS 并读到密钥的人仍能解开数据。管理口令文件 `admin-token` 要供你查看，不加密。
 
 ## 端口分工与安全建议
 

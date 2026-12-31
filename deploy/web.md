@@ -30,6 +30,7 @@ curl -fsS http://127.0.0.1:8080/healthz
 | `MYDOUYIN_WEB_PASSWORD` | 空 | Web 访问口令，监听非回环地址时必填。会话 Cookie 设有 HttpOnly 和 SameSite=Lax，最长 30 天，退出或服务重启后失效 |
 | `MYDOUYIN_WEB_ALLOW_NO_PASSWORD` | 空 | 设为 `1` 时允许在非回环地址无口令运行，仅用于已有反代鉴权的部署。无口令时 Web 不能配对或同步伴侣 |
 | `MYDOUYIN_DATA_DIR` | `/data` | 平台登录、历史、配置与缓存。修改路径时同步调整卷挂载 |
+| `MYDOUYIN_SECRET_KEY_FILE` | 空 | 加密保存登录信息的密钥文件，见 [伴侣部署指南](README.md#加密保存登录信息可选) |
 | `MYDOUYIN_PROXY` | 空 | 服务器默认代理，可用 HTTP、HTTPS、SOCKS5 或 SOCKS5H。网页「设置」的自定义代理优先。容器中的 `127.0.0.1` 指容器自身 |
 | `MYDOUYIN_WEB_TRANSCODE_H264` | `auto` | 浏览器解不了 HEVC（H.265）时由 NAS 用 ffmpeg 转成 H.264。`auto` 只在浏览器不支持 HEVC 或播放 1 秒仍无画面时转，`force` 转所有 HEVC 视频，`off` 关闭（也接受 `1`/`true`、`0`/`false`） |
 | `TZ` | `Asia/Shanghai` | 容器时区 |

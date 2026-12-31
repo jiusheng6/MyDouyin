@@ -18,10 +18,12 @@ type liveWindow struct {
 	menus                   barMenus // its bar menus (#1296)
 	id                      uint64
 	app                     *app
+	home                    *liveApp // lists it; another tab's may be app.ml (#1810)
 	win                     *mygo.Window
 	cell                    *liveCell
 	pinned, winFS, chatOpen bool
 	awayMin, awayOff        bool
+	chatOver, buttonsHide   bool // 互动 lies over the picture; see syncButtons
 	winBg, toast            string
 	blurClick               blurResumeClick
 	closed                  bool
@@ -63,7 +65,7 @@ func (cell *liveCell) detachSurface() {
 func (a *app) liveNewWindow(cell *liveCell) *liveWindow {
 	l := a.ml
 	l.nextWinID++
-	lw := &liveWindow{id: l.nextWinID, app: a, cell: cell}
+	lw := &liveWindow{id: l.nextWinID, app: a, home: l, cell: cell}
 	cell.owner, cell.idx = lw, -1
 	l.windows = append(l.windows, lw)
 	return lw
@@ -130,6 +132,7 @@ func (lw *liveWindow) dockToMain() {
 		return
 	}
 	a, cell := lw.app, lw.cell
+	a.showSession(&browserTab{mode: modeLive, ml: lw.home})
 	l := a.ml
 	i := slices.IndexFunc(l.cells[:], func(c *liveCell) bool { return !c.hasRoom() })
 	if i < 0 {
@@ -139,9 +142,6 @@ func (lw *liveWindow) dockToMain() {
 		a.liveClosePip()
 	}
 	l.cells[i].clearRoom()
-	if a.mode != modeLive {
-		a.switchMainMode(modeLive)
-	}
 	cell.detachSurface()
 	lw.dismissPandaSave()
 	lw.cell = nil
@@ -170,11 +170,7 @@ func (lw *liveWindow) close() {
 	lw.dismissPandaSave()
 	lw.closed = true
 	a := lw.app
-	if l := a.ml; l != nil {
-		if i := slices.Index(l.windows, lw); i >= 0 {
-			l.windows = slices.Delete(l.windows, i, i+1)
-		}
-	}
+	lw.home.windows = slices.DeleteFunc(lw.home.windows, func(w *liveWindow) bool { return w == lw })
 	if cell := lw.cell; cell != nil {
 		cell.detachSurface()
 		cell.clearRoom()
@@ -250,7 +246,7 @@ func (a *app) liveFollowWindows(follow func(videoPlayer)) {
 	}
 }
 
-const liveMinWidth, liveMinHeight = 480, 300
+const liveMinWidth, liveMinHeight = 480, 270
 
 func (a *app) liveWindowBounds(work mygo.Rectangle) mygo.Rectangle {
 	var taken []mygo.Rectangle
@@ -395,6 +391,7 @@ func (lw *liveWindow) menu(m *ui.Menu) {
 	a.liveStreamMenu(m, cell)
 	a.liveDelaySubmenu(m, cell)
 	liveOrientationSubmenu(m, cell)
+	m.Submenu(tl("屏幕尺寸"), lw.sizeMenu)
 	m.Separator()
 	if m.Item(tl("置顶窗口")).Checked(lw.pinned).Shortcut(ui.Cmd|ui.Shift, ui.KeyT).Chosen() {
 		lw.togglePin()
@@ -450,7 +447,15 @@ func (lw *liveWindow) shortcuts(c *ui.Context, root ui.Element) {
 	root.OnShortcut(0, ui.KeySpace, play)
 	c.OnShortcut(0, ui.KeySpace, play)
 	c.OnShortcut(0, ui.KeyF, once(lw.toggleFullScreen))
+	c.OnShortcut(ui.Alt, ui.KeyEnter, once(lw.toggleFullScreen))
+	for _, s := range liveWinSizes {
+		c.OnShortcut(s.mods, s.key, once(func() { lw.resize(s) }))
+	}
+	c.OnShortcut(0, ui.Key5, once(lw.toggleMaximize))
+	c.OnShortcut(0, ui.Key6, once(lw.toggleMaximize)) // PotPlayer's 最大化|还原
 	c.OnShortcut(0, ui.KeyR, once(func() { a.liveReloadForCell(cell) }))
+	c.OnShortcut(liveRotateKey.mods, liveRotateKey.key, once(func() { a.liveRotateCell(cell) }))
+	c.OnShortcut(liveResetRotationKey.mods, liveResetRotationKey.key, once(func() { a.liveResetCellRotation(cell) }))
 	c.OnShortcut(0, ui.KeyD, once(func() { a.liveToggleDelayMenu(cell) }))
 	if cell.supportsDanmaku() {
 		c.OnShortcut(0, ui.KeyB, once(func() { a.liveToggleDanmakuForCell(cell) }))
@@ -461,39 +466,157 @@ func (lw *liveWindow) shortcuts(c *ui.Context, root ui.Element) {
 	a.appMuteKeys(c)
 }
 
-const liveWindowBarH = 42
+const (
+	liveWindowBarH  = 42
+	liveWindowChatW = 304
+)
 
-func (lw *liveWindow) topBar(c *ui.Context) {
+// liveWinSize is a choice of 屏幕尺寸, on PotPlayer's keys: times the
+// picture's own size, a share of the screen, or, neither set, the window's
+// width with the height that fits the picture.
+type liveWinSize struct {
+	label         string
+	mods          ui.Modifiers
+	key           ui.Key
+	times, screen float64
+}
+
+var liveWinSizes = []liveWinSize{
+	{"0.5 倍", 0, ui.Key1, 0.5, 0},
+	{"1 倍（原始大小）", 0, ui.Key2, 1, 0},
+	{"1.5 倍", 0, ui.Key3, 1.5, 0},
+	{"2 倍", 0, ui.Key4, 2, 0},
+	{"显示器 30%", ui.Alt, ui.Key1, 0, 0.30},
+	{"显示器 45%", ui.Alt, ui.Key2, 0, 0.45},
+	{"显示器 60%", ui.Alt, ui.Key3, 0, 0.60},
+	{"显示器 75%", ui.Alt, ui.Key4, 0, 0.75},
+}
+
+// bounds is where a window at cur goes for a picture w×h pixels beside
+// chatW of 互动: about the same centre, whole on the screen.
+func (s liveWinSize) bounds(w, h, chatW int, cur mygo.Rectangle, d mygo.Display) mygo.Rectangle {
+	pw, ph, work := float64(w), float64(h), d.WorkArea
+	fit := func(share float64) float64 {
+		return min(float64(work.Width-chatW)*share/pw, float64(work.Height)*share/ph)
+	}
+	k := float64(cur.Width-chatW) / pw
+	if s.times > 0 {
+		k = s.times / d.ScaleFactor
+	} else if s.screen > 0 {
+		k = fit(s.screen)
+	}
+	k = min(k, fit(1))
+	r := mygo.Rectangle{Width: max(liveMinWidth, int(math.Round(pw*k))+chatW), Height: max(liveMinHeight, int(math.Round(ph*k)))}
+	r.X, r.Y = cur.X+(cur.Width-r.Width)/2, cur.Y+(cur.Height-r.Height)/2
+	return insideWork(r, work)
+}
+
+func (lw *liveWindow) resize(s liveWinSize) {
+	w, vp := lw.win, lw.cell.pl.vp
+	if w == nil || vp == nil || lw.fullScreen() {
+		return
+	}
+	pw, ph := vp.Size()
+	pw, ph = rotatedVideoSize(pw, ph, lw.cell.rotation.turns)
+	if pw <= 0 || ph <= 0 { // no picture yet
+		return
+	}
+	if w.IsMaximized() {
+		w.Unmaximize()
+	}
+	chatW := 0
+	if lw.chatOpen {
+		chatW = int(liveWindowChatW * lw.app.fitZoom())
+	}
+	cur := w.ContentBounds()
+	w.SetContentBounds(s.bounds(pw, ph, chatW, cur, mygo.Screen.DisplayMatching(cur)))
+}
+
+func (lw *liveWindow) toggleMaximize() {
+	if lw.win != nil && !lw.fullScreen() {
+		lw.win.ToggleMaximize()
+	}
+}
+
+func (lw *liveWindow) sizeMenu(m *ui.Menu) {
+	full, cell := lw.fullScreen(), lw.cell
+	for i, s := range liveWinSizes {
+		if i == 4 {
+			m.Separator()
+		}
+		if m.Item(tl(s.label)).Shortcut(s.mods, s.key).Disabled(full).Chosen() {
+			lw.resize(s)
+		}
+	}
+	m.Separator()
+	if m.Item(tl("窗口贴合画面比例")).Disabled(full).Chosen() {
+		lw.resize(liveWinSize{})
+	}
+	if m.Item(tl("铺满去黑边")).Checked(cell.isCover()).Chosen() {
+		cell.videoFit = onOff(cell.isCover(), "contain", "cover")
+	}
+	m.Separator()
+	if m.Item(tl("最小化")).Chosen() && lw.win != nil {
+		lw.win.Minimize()
+	}
+	if m.Item(tl("最大化 / 还原")).Shortcut(0, ui.Key5).Disabled(full).Chosen() {
+		lw.toggleMaximize()
+	}
+	if m.Item(tl(onOff(full, "退出全屏", "全屏播放"))).Shortcut(ui.Alt, ui.KeyEnter).Chosen() {
+		lw.toggleFullScreen()
+	}
+}
+
+// topBar floats over the picture, showing and hiding with the bar below it.
+func (lw *liveWindow) topBar(c *ui.Context, alpha float32, want bool) {
 	w, _ := c.Size()
-	row := ui.Row(c.Key("live-win-title")).Height(liveWindowBarH).Gap(8).AlignItems(ui.Center).Background(pal.raised)
-	playerTitleRow(c, row, 12, 12).Children(func() {
+	row := ui.Row(c.Key("live-win-title")).Absolute().Top(0).Left(0).Right(0).Height(liveWindowBarH).Gap(8).AlignItems(ui.Center).
+		Opacity(alpha).Gradient(ui.RGBA(0, 0, 0, 0.72), ui.RGBA(0, 0, 0, 0), 180).DragWindow()
+	if !want {
+		row.PassThrough()
+	}
+	bar := c.TitleBar()
+	right := bar.Right
+	if lw.chatOpen { // 互动 is at the window's right, under its buttons
+		right = onOff(lw.chatOver, float32(liveWindowChatW), 0)
+	}
+	row.Padding(0, 12+right, 0, 12+bar.Left).Children(func() {
 		livePlatformBadge(c, lw.cell.platform, 18).Tooltip(tl(livePlatformLabel(lw.cell.platform)))
 		if lw.cell.plan.IsAdult {
 			pandaAgeBadge(c)
 		}
-		rawText(c, lw.cell.displayTitle()).FontSize(13).FontWeight(boldWeight(600)).TextColor(pal.strong).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+		rawText(c, lw.cell.displayTitle()).FontSize(13).FontWeight(boldWeight(600)).TextColor(white).SingleLine().Grow(1).Shrink(1).MinWidth(0)
 		if lw.cell.platform == livepkg.PlatformPandaLive {
 			lw.app.pandaPlayerSave(c, lw.app.ml, lw.cell, fmt.Sprintf("live-win-%d", lw.id))
 		}
-		if livepkg.IsDesktopOnly(lw.cell.platform) && iconButton(c.Key("live-win-browser"), iconLink, 14, pal.text, "在浏览器中观看").Tooltip(tl("在浏览器中观看")).Clicked() {
+		if livepkg.IsDesktopOnly(lw.cell.platform) && iconButton(c.Key("live-win-browser"), iconLink, 14, white, "在浏览器中观看").Tooltip(tl("在浏览器中观看")).Clicked() {
 			lw.app.liveOpenBrowser(lw.cell)
 		}
 		if lw.cell.showQuality(false, false, w) {
 			lw.app.liveCellQualityMenu(c, lw.app.ml, lw.cell, "live-win", false, w)
 		}
-		if chip(c.Key("live-win-dock"), "收回主窗口", false).Label(tl("收回主窗口")).Clicked() {
+		if chip(c.Key("live-win-dock"), "收回主窗口", true).Label(tl("收回主窗口")).Clicked() {
 			lw.dockToMain()
 			return
 		}
 		label := onOff(lw.pinned, "取消置顶", "置顶")
-		if iconButton(c.Key("live-win-pin"), onOff(lw.pinned, iconPinFilled, iconPin), 15, onOff(lw.pinned, pal.accent, pal.text), label).Tooltip(tl(label)).Clicked() {
+		if iconButton(c.Key("live-win-pin"), onOff(lw.pinned, iconPinFilled, iconPin), 15, onOff(lw.pinned, pal.accent, white), label).Tooltip(tl(label)).Clicked() {
 			lw.togglePin()
 		}
 		// Beside the window's own close button at the right, a second would be one too many.
-		if c.TitleBar().Right == 0 && iconButton(c.Key("live-win-close"), iconClose, 15, pal.muted, "关闭窗口").Tooltip(tl("关闭窗口")).Clicked() {
+		if bar.Right == 0 && iconButton(c.Key("live-win-close"), iconClose, 15, white, "关闭窗口").Tooltip(tl("关闭窗口")).Clicked() {
 			lw.close()
 		}
 	})
+}
+
+// syncButtons hides Windows' minimize, maximize and close buttons with the
+// title bar; over 互动 they stay.
+func (lw *liveWindow) syncButtons(shown bool) {
+	if hide := !shown && !lw.chatOpen; lw.win != nil && hide != lw.buttonsHide {
+		lw.buttonsHide = hide
+		lw.win.SetWindowButtonsAutoHide(hide)
+	}
 }
 
 func (lw *liveWindow) view(c *ui.Context) {
@@ -517,7 +640,7 @@ func (lw *liveWindow) view(c *ui.Context) {
 	}
 	zoom := a.fitZoom()
 	c.SetZoom(zoom)
-	syncPlayerTitleBar(lw.win, liveWindowBarH, zoom, pal.dark)
+	syncPlayerTitleBar(lw.win, liveWindowBarH, zoom, pal.dark || !lw.chatOpen) // light on the picture
 	c.SetTheme(&t)
 	key := fmt.Sprintf("live-win-%d", lw.id)
 	root := ui.Column(c.Key(key)).Fill().Font(t.Font)
@@ -529,21 +652,23 @@ func (lw *liveWindow) view(c *ui.Context) {
 	a.syncAwake()
 	cell.surface.begin(lw.win)
 	defer cell.surface.end()
+	lw.chatOver = root.Bounds().W < 640
 	root.Children(func() {
-		if !lw.fullScreen() {
-			lw.topBar(c)
-		}
-		if lw.closed {
-			return
-		}
 		ui.Row(c.Key(key + "-body")).Grow(1).MinHeight(0).AlignItems(ui.Stretch).Children(func() {
 			ui.Column(c.Key(key + "-picture")).Grow(1).MinWidth(0).Children(func() { a.liveCellStage(c, a.ml, cell, key) })
 			if lw.chatOpen && !lw.closed {
-				chat := ui.Row(c.Key(key + "-chat")).Width(304).AlignItems(ui.Stretch)
-				if root.Bounds().W < 640 {
+				chat := ui.Column(c.Key(key + "-chat")).Width(liveWindowChatW)
+				if lw.chatOver {
 					chat.Absolute().Top(0).Bottom(0).Right(0)
 				}
-				chat.Children(func() { a.liveCellChat(c, a.ml, cell, func() { lw.chatOpen = false }) })
+				chat.Children(func() {
+					if c.TitleBar().Right > 0 { // clear of the window's buttons
+						ui.Box(c.Key(key + "-chat-top")).Height(liveWindowBarH).Background(pal.raised).DragWindow()
+					}
+					ui.Row(c.Key(key + "-chat-body")).Grow(1).MinHeight(0).AlignItems(ui.Stretch).Children(func() {
+						a.liveCellChat(c, a.ml, cell, func() { lw.chatOpen = false })
+					})
+				})
 			}
 		})
 	})

@@ -1,6 +1,6 @@
 {
   "id": "xhs",
-  "version": "0.2.13",
+  "version": "0.2.15",
   "name": "MyXHS",
   "label": "小红书",
   "aliases": [
@@ -14,6 +14,10 @@
   "group": "video_community",
   "accentColor": "#FF2442",
   "layout": "waterfall",
+  "profile": {
+    "idLabel": "小红书号：",
+    "locationLabel": "IP属地："
+  },
   "entry": "plugin.ts",
   "icon": "icon.svg",
   "iconPng": "icon.png",
@@ -36,6 +40,10 @@
     "cookieDomains": [
       "rednote.com"
     ],
+    "sessionCookies": [
+      "web_session"
+    ],
+    "visitorSession": true,
     "clearCookies": [
       "web_session",
       "web_session_sec",

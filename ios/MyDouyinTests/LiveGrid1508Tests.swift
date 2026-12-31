@@ -20,7 +20,7 @@ final class LiveGrid1508Tests: XCTestCase {
         MockURLProtocol.route("/api/v1/modes/live/feed", 200, Data(#"{"items":[]}"#.utf8))
         harness.store.setLiveGridLayout(.single)
         let vc = LongPlayerViewController(
-            card: room(harness, "a"), episodeIndex: 0, multiLive: false, liveList: liveList.map { room(harness, $0) },
+            card: room(harness, "a"), episodeIndex: 0, multiLive: false, playlist: liveList.map { room(harness, $0) },
             store: harness.store, router: harness.router
         )
         window = harness.show(vc)

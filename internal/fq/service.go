@@ -714,8 +714,39 @@ func (s *Service) Categories(ctx context.Context, categoryID string) (*CategoryP
 	return front, nil
 }
 
+// AllCategoriesID is CategoryLanding's category for the books of every one.
+const AllCategoriesID = "-1"
+
+// libraryFilters are what AllCategoriesID can be filtered by, the first option
+// of each on until another is picked.
+var libraryFilters = []FilterGroup{
+	{Key: "creation_status", Options: []FilterOption{{"全部", "-1"}, {"完结", "0"}, {"连载中", "1"}}},
+	{Key: "sort", Options: []FilterOption{{"热门", "0"}, {"最新", "1"}, {"字数", "2"}}},
+	{Key: "word_count", Options: []FilterOption{{"全部", "-1"}, {"30万字以下", "0"}, {"30万-50万", "1"}, {"50万-100万", "2"}, {"100万-200万", "3"}, {"200万以上", "4"}}},
+}
+
+// allCategories is CategoryLanding for AllCategoriesID, which openhongguo's
+// landing page turns away (PARAM_INVALID): the website's library has it (#1818).
+func (s *Service) allCategories(ctx context.Context, tab string, filters map[string]string, cursor string) (*CategoryPage, error) {
+	offset, _ := strconv.Atoi(cursor)
+	ids, hasMore, err := s.web.Library(ctx, tab, filters, offset)
+	if err != nil {
+		return nil, err
+	}
+	pg := &CategoryPage{CategoryID: AllCategoriesID, Filters: libraryFilters, HasMore: hasMore, NextOffset: offset + libraryPageSize, SourceName: SourceWeb}
+	if len(ids) > 0 {
+		if pg.Items, err = s.app.FetchBooks(ctx, ids); err != nil {
+			return nil, err
+		}
+	}
+	return pg, nil
+}
+
 // CategoryLanding queries a filtered novel category page via openhongguo.
 func (s *Service) CategoryLanding(ctx context.Context, categoryID, tab string, filters map[string]string, cursor string) (*CategoryPage, error) {
+	if categoryID == AllCategoriesID {
+		return s.allCategories(ctx, tab, filters, cursor)
+	}
 	if s.ohg == nil {
 		return nil, ErrUnavailable
 	}

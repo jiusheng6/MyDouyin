@@ -32,8 +32,6 @@ import {
   jellyfinRequest,
   landscapeThumbUrl,
   normalizeAuthMode,
-  normalizeBaseUrl,
-  parseJSON,
   PlayStrategy,
   primaryPosterUrl,
   savedCredentials,
@@ -50,8 +48,11 @@ import {
   ticksToSec,
   userRoute,
 } from "./api.ts";
-import { DanmakuItem, fetchDanmakuForItem } from "./danmu.ts";
+import { fetchDanmakuForItem } from "./danmu.ts";
 import { enrichItemWithTmdb } from "./tmdb.ts";
+import { DanmakuItem } from "mydouyin:kit/danmu";
+import { normalizeBaseUrl } from "mydouyin:kit/http";
+import { htmlToText, parseJSON } from "mydouyin:kit/text";
 
 declare const host: {
   secretGet(key: string): string | undefined;
@@ -443,7 +444,7 @@ function mapJellyfinItemToCard(conn: ActiveConnection, item: JellyfinItem, opts?
     poster_url: poster,
     backdrop_url: backdrop,
     remarks: remarkParts.join(" · "),
-    description: (item.Overview || "").trim(),
+    description: htmlToText(item.Overview || ""),
     score: item.CommunityRating && item.CommunityRating > 0 ? item.CommunityRating.toFixed(1) : "",
     playable: item.Type !== "BoxSet",
     cover_aspect: opts?.landscape ? "16:9" : "2:3",

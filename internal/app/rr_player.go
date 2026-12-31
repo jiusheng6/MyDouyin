@@ -3010,7 +3010,7 @@ func (a *app) rrRecommendDrawerBody(c *ui.Context, r *rrApp, rp *rrPlayer) {
 		} else if d.CornerMark != "" {
 			badge = d.CornerMark
 		}
-		if sideRow(c, "rrrec:"+d.ID, rrFirstNonEmpty(d.Title, d.ID), d.CoverURL != "", cover, badge, rp.drawerW, false, func() {
+		if a.sideRow(c, "rrrec:"+d.ID, rrFirstNonEmpty(d.Title, d.ID), d.CoverURL != "", cover, badge, a.watchedOn(hub.Renren, d.ID, d.EpisodeTotal), rp.drawerW, false, func() {
 			var parts []string
 			if lbl := d.DramaTypeLabel(); lbl != "" {
 				parts = append(parts, lbl)

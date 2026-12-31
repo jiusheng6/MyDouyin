@@ -107,11 +107,25 @@ func (c *Client) resolveLocalPlayback(ctx context.Context, episodeID string, con
 	if pb, ok := c.batch.take(episodeID, dev.DeviceID, cfg, time.Now()); ok {
 		return pb, nil
 	}
+
+	pureCtx := ctx
+	var pureCancel context.CancelFunc
+	if c.nativeSignerEnabled() {
+		pureCtx, pureCancel = contextWithNativeReserve(ctx)
+		defer pureCancel()
+	}
+
 	if contentType == ContentTypePUGC {
-		res := c.runPlaybackPass(ctx, dev, episodeID, strconv.Itoa(ContentTypePUGC), 1, cfg, true)
+		res := c.runPlaybackPass(pureCtx, dev, episodeID, strconv.Itoa(ContentTypePUGC), 1, cfg, true)
 		if res.err == nil {
 			c.noteContentType(episodeID, ContentTypePUGC)
 			return res.pb, nil
+		}
+		if ctx.Err() == nil {
+			if pb, ok := c.resolveNativeLocalPlayback(ctx, dev, episodeID, strconv.Itoa(ContentTypePUGC), 1, cfg, true); ok {
+				c.noteContentType(episodeID, ContentTypePUGC)
+				return pb, nil
+			}
 		}
 		return Playback{}, res.err
 	}
@@ -120,7 +134,7 @@ func (c *Client) resolveLocalPlayback(ctx context.Context, episodeID string, con
 	if contentType > 0 {
 		ctKey = strconv.Itoa(contentType)
 	}
-	res := c.runPlaybackPass(ctx, dev, episodeID, ctKey, 0, cfg, false)
+	res := c.runPlaybackPass(pureCtx, dev, episodeID, ctKey, 0, cfg, false)
 	if res.err == nil {
 		if contentType > 0 {
 			c.noteContentType(episodeID, contentType)
@@ -130,19 +144,36 @@ func (c *Client) resolveLocalPlayback(ctx context.Context, episodeID string, con
 	if ctx.Err() != nil {
 		return Playback{}, ctx.Err()
 	}
-	if !res.contentUnavailable {
-		return Playback{}, res.err
+
+	pugcTried := false
+	var pugcRes playbackPassResult
+	if res.contentUnavailable && pureCtx.Err() == nil {
+		pugcTried = true
+		pugcRes = c.runPlaybackPass(pureCtx, dev, episodeID, strconv.Itoa(ContentTypePUGC), 1, cfg, true)
+		if pugcRes.err == nil {
+			c.noteContentType(episodeID, ContentTypePUGC)
+			return pugcRes.pb, nil
+		}
+		if ctx.Err() != nil {
+			return Playback{}, ctx.Err()
+		}
 	}
 
-	pugcRes := c.runPlaybackPass(ctx, dev, episodeID, strconv.Itoa(ContentTypePUGC), 1, cfg, true)
-	if pugcRes.err == nil {
-		c.noteContentType(episodeID, ContentTypePUGC)
-		return pugcRes.pb, nil
+	// With SignerURL configured, native-signed local routes run after the
+	// pure-Go local passes and before client.go's remoteSDK fallback. Their
+	// failure never replaces the pure-Go error classification.
+	if ctx.Err() == nil && !isTerminalPlaybackError(res.err) {
+		if pb, ok := c.resolveNativeLocalPlayback(ctx, dev, episodeID, ctKey, 0, cfg, false); ok {
+			if contentType > 0 {
+				c.noteContentType(episodeID, contentType)
+			}
+			return pb, nil
+		}
 	}
-	if ctx.Err() != nil {
-		return Playback{}, ctx.Err()
+	if pugcTried {
+		return Playback{}, cmp.Or(pugcRes.err, res.err)
 	}
-	return Playback{}, cmp.Or(pugcRes.err, res.err)
+	return Playback{}, res.err
 }
 
 type playbackRouteOpts struct {
@@ -423,6 +454,13 @@ func (c *Client) runPlaybackPass(ctx context.Context, dev deviceIdentity, episod
 		}
 	}
 
+	// Extra local-only candidate (not in cfg.Routes): single-model video_tab GET.
+	// Only report it on success so gateway-error attempt accounting and device
+	// recovery guards keep seeing the configured routes' outcomes.
+	if pb, ok := c.tryVideoTabSingleRoute(ctx, dev, episodeID, ctKey, idType, cfg, prof, undecodable != nil); ok {
+		return playbackPassResult{pb: pb}
+	}
+
 	// Keep empty responses visible alongside unsupported streams (#141).
 	// A network failure on another route can explain why fallback failed.
 	if len(attempts) > 0 && !contentMissing {
@@ -448,8 +486,18 @@ func isTerminalPlaybackError(err error) bool {
 		errors.Is(err, sdk.ErrDRMProtected)
 }
 
-func (c *Client) doPlaybackRoute(
-	ctx context.Context,
+type playbackRouteSpec struct {
+	method      string
+	path        string
+	query       string
+	headers     map[string]string
+	bodyBytes   []byte
+	gzipped     bool
+	now         int64
+	versionCode string
+}
+
+func buildPlaybackRouteSpec(
 	dev deviceIdentity,
 	route PlaybackRoute,
 	episodeID, ctKey string,
@@ -457,27 +505,20 @@ func (c *Client) doPlaybackRoute(
 	cfg PlaybackConfig,
 	prof hgsign.SignProfile,
 	opts playbackRouteOpts,
-) ([]byte, PlaybackAttempt, error) {
-	path := cfg.PathFor(route)
+) (playbackRouteSpec, error) {
+	path := playbackAttemptPath(cfg, route)
 	if path == "" {
-		return nil, PlaybackAttempt{}, fmt.Errorf("hg: unsupported playback route %q", route)
+		return playbackRouteSpec{}, fmt.Errorf("hg: unsupported playback route %q", route)
 	}
 	versionCode := cmp.Or(cfg.VersionCode, defaultPlaybackVersionCode)
 	versionName := cmp.Or(cfg.VersionName, defaultPlaybackVersionName)
 	now := time.Now().UnixMilli()
+	spec := playbackRouteSpec{path: path, now: now, versionCode: versionCode}
 
-	var (
-		method    string
-		query     string
-		headers   map[string]string
-		bodyBytes []byte
-		gzipped   bool
-		err       error
-	)
-
+	var err error
 	switch route {
 	case RouteV5Player, RouteV5:
-		method = http.MethodPost
+		spec.method = http.MethodPost
 		ids := opts.ids
 		if len(ids) == 0 {
 			ids = []string{episodeID}
@@ -501,39 +542,39 @@ func (c *Client) doPlaybackRoute(
 				"video_platform":            1024,
 			},
 			"mixed_video_id_map": map[string][]string{ctKey: ids},
-			"dr_scene":           "player",
+			"dr_scene":           cfg.DRSceneValue(),
 		})
 		if merr != nil {
-			return nil, PlaybackAttempt{}, merr
+			return playbackRouteSpec{}, merr
 		}
-		bodyBytes, err = gzipBytes(rawJSON)
+		spec.bodyBytes, err = gzipBytes(rawJSON)
 		if err != nil {
-			return nil, PlaybackAttempt{}, err
+			return playbackRouteSpec{}, err
 		}
-		gzipped = true
+		spec.gzipped = true
 		pairs := playbackV5Pairs(dev, versionCode, versionName)
 		if opts.osPlayer {
 			pairs = setQueryPair(pairs, "player_so_load", "0")
 		}
-		query, headers, err = hgsign.SignPlaybackV5(pairs, now, bodyBytes, prof, nil)
+		spec.query, spec.headers, err = hgsign.SignPlaybackV5(pairs, now, spec.bodyBytes, prof, nil)
 		if err != nil {
-			return nil, PlaybackAttempt{}, err
+			return playbackRouteSpec{}, err
 		}
 
-	case RouteVideoTab:
-		method = http.MethodGet
+	case RouteVideoTab, routeVideoTabSingle:
+		spec.method = http.MethodGet
 		pairs := playbackVideoTabPairs(dev, episodeID, strconv.Itoa(idType), cfg)
 		if opts.osPlayer {
 			pairs = setQueryPair(pairs, "device_level", "0")
 			pairs = setQueryPair(pairs, "use_os_player", "1")
 		}
-		query, headers, err = hgsign.SignPlaybackV5(pairs, now, nil, prof, nil)
+		spec.query, spec.headers, err = hgsign.SignPlaybackV5(pairs, now, nil, prof, nil)
 		if err != nil {
-			return nil, PlaybackAttempt{}, err
+			return playbackRouteSpec{}, err
 		}
 
 	case RouteLegacy:
-		method = http.MethodPost
+		spec.method = http.MethodPost
 		biz := map[string]any{
 			"video_id_type":             idType,
 			"need_all_video_definition": true,
@@ -543,21 +584,45 @@ func (c *Client) doPlaybackRoute(
 			biz["device_level"] = 0
 			biz["use_os_player"] = true
 		}
-		bodyBytes, err = json.Marshal(map[string]any{
+		spec.bodyBytes, err = json.Marshal(map[string]any{
 			"video_id":  episodeID,
 			"biz_param": biz,
 		})
 		if err != nil {
-			return nil, PlaybackAttempt{}, err
+			return playbackRouteSpec{}, err
 		}
 		pairs := playbackLegacyPairs(dev, versionCode, versionName)
 		if opts.osPlayer {
 			pairs = setQueryPair(pairs, "player_so_load", "0")
 		}
-		query, headers = hgsign.SignPlaybackLegacy(path, pairs, now, dev.DeviceID, versionName, bodyBytes, prof, nil)
+		spec.query, spec.headers = hgsign.SignPlaybackLegacy(path, pairs, now, dev.DeviceID, versionName, spec.bodyBytes, prof, nil)
 
 	default:
-		return nil, PlaybackAttempt{}, fmt.Errorf("hg: unsupported playback route %q", route)
+		return playbackRouteSpec{}, fmt.Errorf("hg: unsupported playback route %q", route)
+	}
+	return spec, nil
+}
+
+func (spec playbackRouteSpec) fullURL(base string) string {
+	if spec.query == "" {
+		return base + spec.path
+	}
+	return base + spec.path + "?" + spec.query
+}
+
+func (c *Client) doPlaybackRoute(
+	ctx context.Context,
+	dev deviceIdentity,
+	route PlaybackRoute,
+	episodeID, ctKey string,
+	idType int,
+	cfg PlaybackConfig,
+	prof hgsign.SignProfile,
+	opts playbackRouteOpts,
+) ([]byte, PlaybackAttempt, error) {
+	spec, err := buildPlaybackRouteSpec(dev, route, episodeID, ctKey, idType, cfg, prof, opts)
+	if err != nil {
+		return nil, PlaybackAttempt{}, err
 	}
 
 	c.mu.RLock()
@@ -568,36 +633,50 @@ func (c *Client) doPlaybackRoute(
 		hc = newFallbackHTTPClient(direct)
 	}
 
-	var bodyReader io.Reader
-	if bodyBytes != nil {
-		bodyReader = bytes.NewReader(bodyBytes)
-	}
-	req, err := http.NewRequestWithContext(ctx, method, base+path+"?"+query, bodyReader)
+	req, err := newPlaybackRouteHTTPRequest(ctx, spec.fullURL(base), spec, dev)
 	if err != nil {
 		return nil, PlaybackAttempt{}, err
 	}
-	for k, v := range headers {
+	return executePlaybackRouteRequest(hc, req, route, spec.path)
+}
+
+func newPlaybackRouteHTTPRequest(ctx context.Context, fullURL string, spec playbackRouteSpec, dev deviceIdentity) (*http.Request, error) {
+	var bodyReader io.Reader
+	if spec.bodyBytes != nil {
+		bodyReader = bytes.NewReader(spec.bodyBytes)
+	}
+	req, err := http.NewRequestWithContext(ctx, spec.method, fullURL, bodyReader)
+	if err != nil {
+		return nil, err
+	}
+	for k, v := range spec.headers {
 		req.Header.Set(k, v)
+	}
+	if spec.method == http.MethodPost && req.Header.Get("Content-Type") == "" {
+		req.Header.Set("Content-Type", "application/json; charset=utf-8")
 	}
 	d := dev.Device.OrDefault()
 	req.Header.Set("User-Agent", fmt.Sprintf("%s/%s (Linux; U; Android %s; zh_CN; %s; Build/%s; Cronet/TTNetVersion:8d40f833 2026-03-03 QuicVersion:21ac1950 2025-11-18)",
-		appPackage, versionCode, d.OSVersion, d.Model, d.Build))
+		appPackage, spec.versionCode, d.OSVersion, d.Model, d.Build))
 	if req.Header.Get("Accept") == "" {
 		req.Header.Set("Accept", "application/json; charset=utf-8,application/x-protobuf")
 	}
 	if req.Header.Get("x-xs-from-web") == "" {
 		req.Header.Set("x-xs-from-web", "0")
 	}
-	if gzipped {
+	if spec.gzipped {
 		req.Header.Set("Content-Encoding", "gzip")
 	}
 	req.Header.Set("x-ss-dp", appAID)
 	req.Header.Set("lc", "101")
-	req.Header.Set("x-reading-request", strconv.FormatInt(now, 10)+"-"+strconv.FormatInt(int64(mrand.Int32()), 10))
+	req.Header.Set("x-reading-request", strconv.FormatInt(spec.now, 10)+"-"+strconv.FormatInt(int64(mrand.Int32()), 10))
 	req.Header.Del("Cookie")
 	req.Header.Del("x-tt-token")
 	req.Header.Del("Authorization")
+	return req, nil
+}
 
+func executePlaybackRouteRequest(hc *http.Client, req *http.Request, route PlaybackRoute, path string) ([]byte, PlaybackAttempt, error) {
 	resp, err := hc.Do(req)
 	if err != nil {
 		return nil, PlaybackAttempt{}, err

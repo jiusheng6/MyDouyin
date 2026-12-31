@@ -18,7 +18,7 @@ import dev.margbug.mydouyin.tv.core.Mode
 import dev.margbug.mydouyin.tv.core.PlayRequest
 import dev.margbug.mydouyin.tv.core.PlaySession
 import dev.margbug.mydouyin.tv.core.ProgressReport
-import dev.margbug.mydouyin.tv.core.TvSkipRule
+import dev.margbug.mydouyin.tv.core.SkipRule
 import dev.margbug.mydouyin.tv.player.PlaybackController
 import dev.margbug.mydouyin.tv.remote.RemoteState
 import dev.margbug.mydouyin.tv.ui.phone.downloadGroups
@@ -56,11 +56,11 @@ class MytvOffline1542Test {
                     // A site whose detail leaves the drama's name out.
                     val session = PlaySession(
                         "s-${r.episodeIndex}", r.source, "cms::42", streamUrl = core.server.url("/video.mp4").toString(),
-                        episodes = List(4) { Episode(it, "$it", title = "第${it + 1}集") }, currentEpisodeIndex = r.episodeIndex,
+                        episodes = List(4) { Episode(it, "$it", title = "第${it + 1}集") }, currentEpisodeIndex = r.episodeIndex, canSetSkip = true,
                     )
                     PhoneTestCore.json(CoreJson.encodeToString(session))
                 }
-                path == "/api/v1/tvbox/skip" -> PhoneTestCore.json(body)
+                path == "/api/v1/modes/tvbox/skip" -> PhoneTestCore.json(body)
                 path == "/api/v1/downloads" && req.method == "POST" -> {
                     val r = CoreJson.decodeFromString<DownloadRequest>(body)
                     PhoneTestCore.json(CoreJson.encodeToString(DownloadItem("new", r.source, r.id, title = r.title, status = "queued")))
@@ -149,8 +149,8 @@ class MytvOffline1542Test {
         compose.onNodeWithText("片尾 60s").performScrollTo().performClick()
         core.await { vm.playback.session?.skipOutroSec == 60 }
         compose.onAllNodesWithText("片头 90s · 片尾 60s").onFirst().assertExists()
-        val posted = core.requests.last { it.first.requestUrl!!.encodedPath == "/api/v1/tvbox/skip" }.second
-        assertEquals(TvSkipRule("cms::42", 90, 60), CoreJson.decodeFromString<TvSkipRule>(posted))
+        val posted = core.requests.last { it.first.requestUrl!!.encodedPath == "/api/v1/modes/tvbox/skip" }.second
+        assertEquals(SkipRule("cms::42", 90, 60), CoreJson.decodeFromString<SkipRule>(posted))
 
         // The same rule on a downloaded episode: it starts after the intro, unless left further in.
         val ruled = saved(1).copy(skipIntroSec = 90, skipOutroSec = 60)

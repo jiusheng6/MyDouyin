@@ -48,3 +48,19 @@ type DislikeOption struct {
 	Dimensions      string `json:"dimensions,omitempty"`
 	ChannelID       int    `json:"channel_id,omitempty"`
 }
+
+// City is a city 同城 can show.
+type City struct {
+	Code   string `json:"code"` // its administrative code, as 310000
+	Name   string `json:"name"`
+	EN     string `json:"en"`
+	Pinyin string `json:"cn_pinyin"` // initials, as Aqs for 安庆市
+}
+
+// CityList is every City, the popular ones, and the one of the caller's IP
+// address, whose Name is the district's.
+type CityList struct {
+	All     []City `json:"all"`
+	Hot     []City `json:"hot"`
+	Current City   `json:"current"`
+}

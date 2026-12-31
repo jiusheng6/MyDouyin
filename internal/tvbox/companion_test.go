@@ -576,8 +576,8 @@ func TestParseEnginePackage(t *testing.T) {
 		}
 	})
 
-	const jvmURL = "https://engine.example/tvbox-engine-1.3.3-jvm.zip"
-	const linuxAMD64URL = "https://engine.example/tvbox-engine-1.3.3-linux-amd64.zip"
+	const jvmURL = "https://engine.example/tvbox-engine-1.6.1-jvm.zip"
+	const linuxAMD64URL = "https://engine.example/tvbox-engine-1.6.1-linux-amd64.zip"
 	for _, plat := range []string{"linux-amd64", "linux-arm64"} {
 		t.Run(plat+" falls back to jvm", func(t *testing.T) {
 			manifest := fmt.Sprintf(`{"packages":{"darwin-arm64":{"url":%q,"sha256":%q},"jvm":{"url":%q,"sha256":%q}}}`, goodURL, goodSum, jvmURL, goodSum)
@@ -764,6 +764,8 @@ func TestInstallOfficialEngine(t *testing.T) {
 // prints the ready line with port, and exits when stdin closes.
 func fakeJava(t *testing.T, port int, body string) (javaPath, logPath string) {
 	t.Helper()
+	t.Setenv("HOME", t.TempDir()) // a launch cleans JNA's directory under it
+	t.Setenv("XDG_CACHE_HOME", "")
 	dir := t.TempDir()
 	logPath = filepath.Join(dir, "launches.log")
 	if body == "" {
@@ -886,7 +888,7 @@ func TestCompanionLocalProcessLifecycle(t *testing.T) {
 	if runtime.GOOS == "linux" {
 		security = " -Djava.security.properties=" + javaSecurityOverrides()
 	}
-	wantArgs := fmt.Sprintf("-Djava.awt.headless=true -Djava.net.useSystemProxies=false -Xverify:all -Xms24m -Xmx768m -XX:MaxMetaspaceSize=128m -XX:+UseSerialGC -XX:MaxHeapFreeRatio=30 -XX:MinHeapFreeRatio=10 -Djava.security.manager=allow%s -jar %s --port=0 --stdin-watch=on --parent-pid=%d --fallback-proxy=http://127.0.0.1:1",
+	wantArgs := fmt.Sprintf("-Dstdout.encoding=UTF-8 -Dstderr.encoding=UTF-8 -Djava.awt.headless=true -Djava.net.useSystemProxies=false -Xverify:all -Xms24m -Xmx768m -XX:MaxMetaspaceSize=128m -XX:+UseSerialGC -XX:MaxHeapFreeRatio=30 -XX:MinHeapFreeRatio=10 -Djava.security.manager=allow%s -jar %s --port=0 --stdin-watch=on --parent-pid=%d --fallback-proxy=http://127.0.0.1:1",
 		security, filepath.Join(engine, companionJar), os.Getpid())
 	if args != wantArgs {
 		t.Fatalf("args = %q\nwant %q", args, wantArgs)
@@ -982,6 +984,44 @@ func TestCompanionEngineHome(t *testing.T) {
 				t.Errorf("writability probe left %d files in HOME", len(entries))
 			}
 		})
+	}
+}
+
+// #1857: every engine unpacks a new JNA library and a killed one leaves it. A
+// launch clears those, but not one just unpacked or anything else there.
+func TestCompanionLaunchRemovesStaleJNA(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fake java is a shell script")
+	}
+	fake := newFakeCompanion(t)
+	engine := t.TempDir()
+	writeFile(t, filepath.Join(engine, companionJar), "jar")
+	java, _ := fakeJava(t, fake.port, "")
+	cache, err := os.UserCacheDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(cache, "JNA", "temp")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-time.Hour)
+	for _, name := range []string{"jna1.tmp", "jna2.tmp", "other.tmp"} {
+		writeFile(t, filepath.Join(dir, name), "lib")
+		if name != "jna2.tmp" {
+			if err := os.Chtimes(filepath.Join(dir, name), old, old); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	c := newCompanionClient(t, Config{})
+	c.ConfigureCompanion(engine, java, "")
+	if _, err := c.StartCompanion(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	left, _ := filepath.Glob(filepath.Join(dir, "*"))
+	if len(left) != 2 || filepath.Base(left[0]) != "jna2.tmp" || filepath.Base(left[1]) != "other.tmp" {
+		t.Fatalf("left after a launch: %v", left)
 	}
 }
 
@@ -1180,8 +1220,8 @@ func TestCompanionPackageVersionAndOutdatedHint(t *testing.T) {
 		t.Fatalf("PackageVersion = %q, want 1.3.1", st.PackageVersion)
 	}
 
-	if CompareEngineVersion("1.3.3", "1.3.1") <= 0 ||
-		CompareEngineVersion("v1.3.3", "1.3.3") != 0 ||
+	if CompareEngineVersion("1.6.1", "1.3.1") <= 0 ||
+		CompareEngineVersion("v1.6.1", "1.6.1") != 0 ||
 		CompareEngineVersion("1.3.1", "1.3.10") >= 0 {
 		t.Fatal("CompareEngineVersion ordering failed")
 	}
@@ -1190,7 +1230,7 @@ func TestCompanionPackageVersionAndOutdatedHint(t *testing.T) {
 	pkg := buildZip(t, map[string]string{companionJar: engineTestJar(t, "v133")})
 	sum := sha256.Sum256(pkg)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprintf(w, `{"version":"1.3.3","packages":{%q:{"url":"http://%s/engine.zip","sha256":%q}}}`,
+		fmt.Fprintf(w, `{"version":"1.6.1","packages":{%q:{"url":"http://%s/engine.zip","sha256":%q}}}`,
 			runtime.GOOS+"-"+runtime.GOARCH, r.Host, hex.EncodeToString(sum[:]))
 	}))
 	defer srv.Close()
@@ -1199,7 +1239,7 @@ func TestCompanionPackageVersionAndOutdatedHint(t *testing.T) {
 	defer func() { engineManifestURL = oldManifest }()
 
 	latest, err := c.CompanionLatestVersion(context.Background())
-	if err != nil || latest != "1.3.3" {
+	if err != nil || latest != "1.6.1" {
 		t.Fatalf("CompanionLatestVersion = %q, %v", latest, err)
 	}
 
@@ -1264,13 +1304,13 @@ func TestSpiderErrorExplainsAndroidDexLoaders(t *testing.T) {
 			t.Fatalf("paired engine sends users to 更新引擎: %v", paired)
 		}
 
-		desktop := spiderError(site, "homeContent", rep, t3Desktop, "1.3.3")
+		desktop := spiderError(site, "homeContent", rep, t3Desktop, "1.6.1")
 		for _, want := range []string{"电脑端的 JVM 安卓源引擎暂不支持", "不必反复「更新引擎」", detail} {
 			if !strings.Contains(desktop.Error(), want) {
 				t.Fatalf("desktop engine, %s: missing %q in %v", detail, want, desktop)
 			}
 		}
-		if strings.Contains(desktop.Error(), "点击「更新引擎」") || strings.Contains(desktop.Error(), "v1.3.3") {
+		if strings.Contains(desktop.Error(), "点击「更新引擎」") || strings.Contains(desktop.Error(), "v1.6.1") {
 			t.Fatalf("desktop engine still asks for an update: %v", desktop)
 		}
 	}

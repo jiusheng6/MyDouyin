@@ -1,6 +1,6 @@
 {
   "id": "twitter",
-  "version": "0.1.3",
+  "version": "0.1.6",
   "name": "MyTwitter",
   "label": "推特",
   "aliases": [
@@ -14,11 +14,36 @@
   "group": "video_community",
   "accentColor": "#1D9BF0",
   "layout": "timeline",
+  "timeline": {
+    "showDistinctTitle": false,
+    "exploreIcon": "search",
+    "exploreHeading": "有什么新鲜事",
+    "exploreTiles": [
+      { "value": "trending", "label": "热门趋势" },
+      { "value": "AI", "label": "AI" },
+      { "value": "Technology", "label": "科技" },
+      { "value": "News", "label": "资讯" },
+      { "value": "Gaming", "label": "游戏" },
+      { "value": "Sports", "label": "体育" },
+      { "value": "Music", "label": "音乐" }
+    ],
+    "postUrls": [
+      "https://x.com/{handle}/status/{id}",
+      "https://x.com/i/web/status/{id}"
+    ]
+  },
   "homePreload": true,
   "entry": "plugin.ts",
   "icon": "icon.svg",
   "iconPng": "icon.png",
   "searchHint": "搜索推文、@用户、#话题 或粘贴 x.com / twitter.com 链接直开…",
+  "auth": {
+    "cookieDomains": ["twitter.com"],
+    "popupHosts": ["google.com", "googleusercontent.com", "gstatic.com", "apple.com", "icloud.com"],
+    "sessionCookies": ["auth_token"],
+    "requiredCookies": ["auth_token", "ct0"],
+    "nativeUserAgent": true
+  },
   "network": {
     "baseUrl": "https://x.com",
     "loginUrl": "https://x.com/i/flow/login?redirect_after_login=%2F",

@@ -6,7 +6,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"path/filepath"
 	"strings"
 	"time"
 	"unicode"
@@ -144,8 +143,8 @@ func (a *app) authorizeRemote(target remoteTarget, confirm bool) {
 	if !ok || a.quitting {
 		return
 	}
-	dir := a.liveDir()
-	if target == remotePanda && (dir == "" || !pandaLoginStorageAvailable()) {
+	pandaLogin := a.pandaLoginPath()
+	if target == remotePanda && pandaLogin == "" {
 		r.pandaStatus, a.toast = remotePandaLocal, remotePandaLocal
 		return
 	}
@@ -168,7 +167,7 @@ func (a *app) authorizeRemote(target remoteTarget, confirm bool) {
 		if gateway, ok := remotePairCookie(store, grant.origin); ok && ctx.Err() == nil {
 			if target == remotePanda {
 				msg = grant.pandaTransfer(ctx, nil, []mygo.Cookie{gateway}, func() ([]*http.Cookie, error) {
-					return loadPandaLogin(filepath.Join(dir, "pandalive-login.dpapi"))
+					return loadPandaLogin(pandaLogin)
 				})
 			} else {
 				msg = grant.tiktokTransfer(ctx, nil, []mygo.Cookie{gateway}, tiktok.ExportPersistedCookiesJSON)

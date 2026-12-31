@@ -66,6 +66,10 @@ func (f *fakeBiliDynamic) LikeCommentByType(context.Context, int, int64, int64, 
 	return nil
 }
 
+func (f *fakeBiliDynamic) DynamicUps(context.Context) ([]bili.DynamicUp, error) {
+	return []bili.DynamicUp{{Author: bili.Author{MID: 99, Name: "影视飓风", Avatar: "https://i0.hdslb.com/up.jpg"}, Updated: true}}, nil
+}
+
 func (f *fakeBiliDynamic) DynamicVideos(_ context.Context, q bili.DynamicQuery) (bili.DynamicPage, error) {
 	f.mu.Lock()
 	f.queries = append(f.queries, q)
@@ -258,6 +262,13 @@ func TestBiliDynamicFilterAndRichCardMapping(t *testing.T) {
 	}
 	if len(videoPage.Items) != 3 || videoPage.Items[0].ID != "BV1dyn000001" || videoPage.Items[1].ID != "BV1orig00001" {
 		t.Fatalf("videoPage items = %+v", videoPage.Items)
+	}
+	// The first page, and only it, leads with 最常访问, each a card its author page opens from (#1827).
+	if len(allPage.Shelves) != 0 || len(videoPage.Shelves) != 1 || videoPage.Shelves[0].Title != "最常访问" || len(videoPage.Shelves[0].Items) != 1 {
+		t.Fatalf("shelves: later page %+v, first page %+v", allPage.Shelves, videoPage.Shelves)
+	}
+	if up := videoPage.Shelves[0].Items[0]; up.AuthorID != "99" || up.Title != "影视飓风" || up.Extra["kind"] != "user" || !strings.Contains(up.Cover, "/api/v1/image?") {
+		t.Fatalf("up = %+v", up)
 	}
 
 	if ep := videoPage.Items[2]; ep.ID != "ep1002" || ep.Ref != 1002 || ep.Badge != "国创" {

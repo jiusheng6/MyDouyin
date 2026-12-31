@@ -1,9 +1,9 @@
 package core
 
 import (
-	"bufio"
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -22,6 +22,7 @@ import (
 
 	"douyin/internal/comic"
 	"douyin/internal/hg"
+	"douyin/internal/media"
 )
 
 // Offline downloads: a job plays its item the way the TV would, with split
@@ -29,7 +30,9 @@ import (
 // saves what the loopback proxy serves. A progressive stream or a one-init
 // fMP4 playlist becomes <jobId>.mp4 (.m4a/.mp3 for sound); any other HLS
 // is mirrored to <jobId>/hls/ with relative playlists. A Hongguo episode's
-// danmaku are saved beside it as <jobId>.danmaku.json. A comic's chapter is
+// danmaku are saved beside it as <jobId>.danmaku.json. A job that stops short
+// keeps what it has, <jobId>.part or the whole segments in <jobId>/hls.part,
+// for its retry to go on from (#1781). A comic's chapter is
 // saved by its comic.Manager, whose reader then finds it (#1652).
 const (
 	downloadSlots        = 2
@@ -60,6 +63,9 @@ type dlJob struct {
 	File string          `json:"file,omitempty"`
 	// Danmaku tells that the episode's danmaku were saved with it.
 	Danmaku bool `json:"danmaku,omitempty"`
+	// Part names the stream an unfinished job's files are a part of: a retry
+	// goes on from them only when it is given the same one.
+	Part string `json:"part,omitempty"`
 
 	cancel   context.CancelFunc
 	done     chan struct{} // closed when the worker returns
@@ -81,13 +87,11 @@ func openDownloads(c *Core) *downloads {
 			j.Item.Status, j.Item.Error, j.Item.UpdatedAt = DownloadFailed, downloadInterrupted, nowRFC3339()
 			dirty = true
 		}
-		if j.Item.Status != DownloadCompleted {
+		if j.Item.Status != DownloadCompleted && j.Part == "" { // before #1781 nothing was kept
 			_ = os.RemoveAll(filepath.Join(d.dir, j.Item.JobID))
+			_ = os.Remove(d.partPath(j.Item.JobID))
+			j.Item.Progress, j.Item.BytesDone = 0, 0
 		}
-	}
-	parts, _ := filepath.Glob(filepath.Join(d.dir, "*.part"))
-	for _, p := range parts {
-		_ = os.Remove(p)
 	}
 	if dirty {
 		d.mu.Lock()
@@ -120,6 +124,14 @@ func (d *downloads) saveLocked() {
 // core's port and token change at every start.
 func (d *downloads) viewLocked(j *dlJob) DownloadItem {
 	it := j.Item
+	if it.Source == ModeHongguo && it.Status == DownloadCompleted {
+		if h := d.c.privateHongguo(); h != nil {
+			entry, _ := h.hist.Get(it.ID)
+			ep := hg.Episode{ID: it.EpisodeID, Index: it.EpisodeIndex + 1, Duration: time.Duration(it.DurationSec) * time.Second}
+			it.PositionSec = int(entry.ResumePosition(ep).Seconds())
+			it.Watched = entry.HasWatched(ep.ID, ep.Index)
+		}
+	}
 	it.FilePath, it.FileURL, it.DanmakuEndpoint = "", "", ""
 	if it.Title == "" { // some MyTV sites leave the name out of a film's detail
 		h, _ := d.c.env.hub.Get(hubSource(it.Source), it.ID)
@@ -171,7 +183,7 @@ func (d *downloads) changedLocked(j *dlJob) DownloadItem {
 
 // watched keeps how far p's episode was played on its finished download, which
 // then plays on from there (#1542). One played through starts over.
-func (d *downloads) watched(p ProgressReport) {
+func (d *downloads) watched(p ProgressReport, private bool) {
 	if p.PositionSec <= 0 && !p.Finished {
 		return
 	}
@@ -180,6 +192,9 @@ func (d *downloads) watched(p ProgressReport) {
 	d.update(p.Source, p.ID, func(it *DownloadItem) bool {
 		if it.EpisodeIndex != p.EpisodeIndex || it.Status != DownloadCompleted {
 			return false
+		}
+		if private {
+			return true // Notify from the account history without changing the shared position.
 		}
 		it.PositionSec, it.DurationSec = p.PositionSec, p.DurationSec
 		if through {
@@ -214,16 +229,17 @@ func (d *downloads) add(req DownloadRequest) (DownloadItem, error) {
 	if _, ok := d.c.parseMode(string(req.Source)); !ok || req.ID == "" {
 		return DownloadItem{}, errBadRequest("缺少 source 或 id")
 	}
-	media := "video"
+	kind := "video"
 	switch {
 	case req.Source == ModeXimalaya:
-		media = "audio"
+		kind = "audio"
 	case d.c.comicManager(req.Source) != nil:
-		media = downloadComic
+		kind = downloadComic
 		req.EpisodeID = unwrapComicChapterID(req.EpisodeID)
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	stopped := ""
 	for _, j := range d.jobs {
 		r := j.Req
 		if r.Source != req.Source || r.ID != req.ID || r.EpisodeID != req.EpisodeID || r.EpisodeIndex != req.EpisodeIndex {
@@ -232,18 +248,22 @@ func (d *downloads) add(req DownloadRequest) (DownloadItem, error) {
 		if j.Item.Status == DownloadQueued || j.Item.Status == DownloadDownloading || j.Item.Status == DownloadCompleted {
 			return d.viewLocked(j), nil
 		}
-		if media == downloadComic { // its files are the chapter's, so it has one job
-			d.mu.Unlock()
-			it, err := d.retry(j.Item.JobID)
-			d.mu.Lock()
-			return it, err
+		// A comic's files are the chapter's, so it has one job; others go on with what the same choice left.
+		if kind == downloadComic || r.RouteID == req.RouteID && r.Quality == req.Quality {
+			stopped = j.Item.JobID
 		}
+	}
+	if stopped != "" {
+		d.mu.Unlock()
+		it, err := d.retry(stopped)
+		d.mu.Lock()
+		return it, err
 	}
 	now := nowRFC3339()
 	j := &dlJob{Req: req, Item: DownloadItem{
 		JobID: "dl-" + randHex(8), Source: req.Source, ID: req.ID, Title: req.Title, Subtitle: req.Subtitle,
 		Author: req.Author, Cover: req.Cover, Aspect: req.Aspect, EpisodeIndex: req.EpisodeIndex,
-		EpisodeID: req.EpisodeID, Quality: req.Quality, MediaType: media, Status: DownloadQueued, CreatedAt: now,
+		EpisodeID: req.EpisodeID, Quality: req.Quality, MediaType: kind, Status: DownloadQueued, CreatedAt: now,
 	}}
 	d.jobs = append(d.jobs, j)
 	d.startLocked(j)
@@ -294,7 +314,7 @@ func (d *downloads) retry(id string) (DownloadItem, error) {
 	if j, err = retryable(); err != nil {
 		return DownloadItem{}, err
 	}
-	j.Item.Status, j.Item.Error, j.Item.Progress, j.Item.BytesDone, j.Item.BytesTotal = DownloadQueued, "", 0, 0, 0
+	j.Item.Status, j.Item.Error = DownloadQueued, ""
 	d.startLocked(j)
 	return d.changedLocked(j), nil
 }
@@ -329,7 +349,7 @@ func (d *downloads) removeFiles(j *dlJob) {
 		return
 	}
 	_ = os.RemoveAll(filepath.Join(d.dir, j.Item.JobID))
-	_ = os.Remove(filepath.Join(d.dir, j.Item.JobID+".part"))
+	_ = os.Remove(d.partPath(j.Item.JobID))
 	_ = os.Remove(d.danmakuPath(j.Item.JobID))
 	if j.File != "" && !strings.Contains(j.File, "/") {
 		_ = os.Remove(filepath.Join(d.dir, j.File))
@@ -372,7 +392,8 @@ type dlResult struct {
 }
 
 // finish records how j's run ended, unless it was canceled or deleted
-// meanwhile; a run that stopped short leaves no files.
+// meanwhile. What a run that stopped short has stays for the retry, but a
+// comic's, whose reader would take the chapter for saved.
 func (d *downloads) finish(j *dlJob, res dlResult, err error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -383,14 +404,21 @@ func (d *downloads) finish(j *dlJob, res dlResult, err error) {
 		d.mu.Unlock() // finding the comic's library takes other locks
 		d.removeFiles(j)
 		d.mu.Lock()
+		j.Item.Progress, j.Item.BytesDone = 0, 0
+	}
+	if err == nil {
+		j.File, j.Part = res.file, ""
 	}
 	switch {
 	case j.Item.Status == DownloadCanceled: // the client was told so; a run that just finished goes too
 		if err == nil {
-			err = context.Canceled
+			if j.Item.MediaType != downloadComic {
+				d.removeFiles(j)
+			}
+			j.File, j.Item.Progress, j.Item.BytesDone = "", 0, 0
 		}
 	case err == nil:
-		j.File, j.Item.StreamType, j.Item.Status, j.Item.Progress = res.file, res.streamType, DownloadCompleted, 1
+		j.Item.StreamType, j.Item.Status, j.Item.Progress = res.streamType, DownloadCompleted, 1
 		j.Danmaku = res.danmaku
 		if res.mediaType != "" {
 			j.Item.MediaType = res.mediaType
@@ -399,12 +427,6 @@ func (d *downloads) finish(j *dlJob, res dlResult, err error) {
 		j.Item.Status, j.Item.Error = DownloadFailed, downloadInterrupted
 	default:
 		j.Item.Status, j.Item.Error = DownloadFailed, asError(err).Message
-	}
-	if err != nil {
-		if j.Item.MediaType != downloadComic {
-			d.removeFiles(j)
-		}
-		j.File, j.Danmaku = "", false
 	}
 	d.changedLocked(j)
 }
@@ -458,10 +480,31 @@ func (d *downloads) run(ctx context.Context, j *dlJob) (dlResult, error) {
 		return dlResult{}, ErrUpstream(errors.New("没有可下载的地址"))
 	}
 	d.mu.Lock()
-	j.Item.TotalEpisodes, j.Item.SkipIntroSec, j.Item.SkipOutroSec = len(s.Episodes), s.SkipIntroSec, s.SkipOutroSec
+	j.Item.TotalEpisodes = len(s.Episodes)
+	j.Item.SkipIntroSec, j.Item.SkipOutroSec, j.Item.CanSetSkip = s.SkipIntroSec, s.SkipOutroSec, s.CanSetSkip
 	d.mu.Unlock()
 	dl := &dlRun{d: d, j: j, ctx: ctx, headers: s.Headers}
-	resp, err := dl.get(s.StreamURL, 0, 0)
+	for _, rt := range s.Routes {
+		if rt.Active {
+			dl.from += "route " + rt.ID + " "
+		}
+	}
+	for _, q := range s.Qualities {
+		if q.Active {
+			dl.from += "quality " + q.ID + " "
+		}
+	}
+	if fi, serr := os.Stat(d.partPath(j.Item.JobID)); serr == nil {
+		dl.bytes = fi.Size()
+	}
+	resp, err := dl.get(s.StreamURL, dl.bytes, 0)
+	if dl.bytes > 0 && (err != nil || !dl.goesOn(resp)) {
+		if err == nil {
+			resp.Body.Close()
+		}
+		dl.bytes = 0
+		resp, err = dl.get(s.StreamURL, 0, 0)
+	}
 	if err != nil {
 		return dlResult{}, err
 	}
@@ -502,6 +545,8 @@ func (d *downloads) saveComic(ctx context.Context, j *dlJob) (dlResult, error) {
 	return dlResult{mediaType: downloadComic}, err
 }
 
+func (d *downloads) partPath(id string) string { return filepath.Join(d.dir, id+".part") }
+
 func (d *downloads) danmakuPath(id string) string {
 	return filepath.Join(d.dir, id+".danmaku.json")
 }
@@ -532,13 +577,38 @@ func (d *downloads) saveDanmaku(ctx context.Context, j *dlJob, s PlaySession) bo
 	return err == nil && writeFileAtomic(d.danmakuPath(j.Item.JobID), raw) == nil
 }
 
-// dlRun is one run of a job: its stream's headers and the bytes so far.
+// dlRun is one run of a job: its stream's headers and the bytes so far,
+// those an earlier run left included.
 type dlRun struct {
 	d       *downloads
 	j       *dlJob
 	ctx     context.Context
 	headers map[string]string
+	from    string // the route and quality playing
 	bytes   int64
+}
+
+// filePart is the dlJob.Part of a single file of size bytes.
+func (r *dlRun) filePart(size int64) string { return fmt.Sprintf("%sfile %d", r.from, size) }
+
+// goesOn tells whether resp is the rest of the file whose first r.bytes are
+// on disk: a site can answer the retry with another.
+func (r *dlRun) goesOn(resp *http.Response) bool {
+	var start, end, size int64
+	n, _ := fmt.Sscanf(resp.Header.Get("Content-Range"), "bytes %d-%d/%d", &start, &end, &size)
+	return resp.StatusCode == http.StatusPartialContent && n == 3 && start == r.bytes && r.j.Part == r.filePart(size)
+}
+
+// begin makes the job's files those of part, dropping what is there of
+// another.
+func (r *dlRun) begin(part string) {
+	r.d.mu.Lock()
+	defer r.d.mu.Unlock()
+	if r.j.Part != part {
+		r.d.removeFiles(r.j)
+		r.j.Part = part
+		r.d.saveLocked()
+	}
 }
 
 var downloadClient = &http.Client{Transport: &http.Transport{
@@ -547,7 +617,7 @@ var downloadClient = &http.Client{Transport: &http.Transport{
 	IdleConnTimeout:       30 * time.Second,
 }}
 
-// get fetches u, or its n bytes from off when n > 0.
+// get fetches u from off on, or its n bytes from there when n > 0.
 func (r *dlRun) get(u string, off, n int64) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(r.ctx, http.MethodGet, u, nil)
 	if err != nil {
@@ -558,6 +628,8 @@ func (r *dlRun) get(u string, off, n int64) (*http.Response, error) {
 	}
 	if n > 0 {
 		req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", off, off+n-1))
+	} else if off > 0 {
+		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", off))
 	}
 	resp, err := downloadClient.Do(req)
 	if err != nil {
@@ -594,15 +666,22 @@ func (r *dlRun) copy(w io.Writer, body io.Reader, total int64, share func(done i
 
 func (r *dlRun) progressive(resp *http.Response, ct string) (dlResult, error) {
 	id := r.j.Item.JobID
-	part := filepath.Join(r.d.dir, id+".part")
+	part := r.d.partPath(id)
 	if err := os.MkdirAll(r.d.dir, 0o700); err != nil {
 		return dlResult{}, err
 	}
-	f, err := os.Create(part)
+	total := max(resp.ContentLength, 0)
+	mode := os.O_TRUNC
+	if r.bytes > 0 {
+		total += r.bytes
+		mode = os.O_APPEND
+	} else {
+		r.begin(r.filePart(total))
+	}
+	f, err := os.OpenFile(part, os.O_CREATE|os.O_WRONLY|mode, 0o600)
 	if err != nil {
 		return dlResult{}, err
 	}
-	total := max(resp.ContentLength, 0)
 	err = r.copy(f, resp.Body, total, func(done int64) float64 {
 		if total <= 0 {
 			return 0
@@ -691,43 +770,59 @@ func (r *dlRun) hls(base *url.URL, text string) (dlResult, error) {
 // every segment.
 func (r *dlRun) concat(pl mediaPlaylist) (dlResult, error) {
 	id := r.j.Item.JobID
-	part := filepath.Join(r.d.dir, id+".part")
-	if err := os.MkdirAll(r.d.dir, 0o700); err != nil {
-		return dlResult{}, err
-	}
-	f, err := os.Create(part)
+	tmp, err := r.fetchAll(pl.files, pl.text)
 	if err != nil {
 		return dlResult{}, err
 	}
-	w := bufio.NewWriterSize(f, 256<<10)
-	err = r.fetchAll(pl.files, func(hlsFile) (io.Writer, func() error, error) { return w, func() error { return nil }, nil })
-	if err == nil {
-		err = w.Flush()
+	joined := filepath.Join(tmp, "joined")
+	out, err := os.Create(joined)
+	if err != nil {
+		return dlResult{}, err
 	}
-	if cerr := f.Close(); err == nil {
+	for _, f := range pl.files {
+		if err = appendFile(out, filepath.Join(tmp, f.name)); err != nil {
+			break
+		}
+		_ = os.Remove(filepath.Join(tmp, f.name)) // so the film is not on disk twice
+	}
+	if cerr := out.Close(); err == nil {
 		err = cerr
 	}
+	if err == nil {
+		err = os.Rename(joined, filepath.Join(r.d.dir, id+".mp4"))
+	}
 	if err != nil {
 		return dlResult{}, err
 	}
-	if err := os.Rename(part, filepath.Join(r.d.dir, id+".mp4")); err != nil {
-		return dlResult{}, err
-	}
+	_ = os.RemoveAll(filepath.Join(r.d.dir, id))
 	return dlResult{file: id + ".mp4", streamType: "progressive"}, nil
+}
+
+func appendFile(w io.Writer, name string) error {
+	f, err := os.Open(name)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	_, err = io.Copy(w, f)
+	return err
 }
 
 // mirror saves every playlist and file under <jobId>/hls, built in
 // hls.part and renamed when complete.
 func (r *dlRun) mirror(pls map[string]mediaPlaylist, entry, master string) (dlResult, error) {
-	root := filepath.Join(r.d.dir, r.j.Item.JobID)
-	tmp := filepath.Join(root, "hls.part")
-	_ = os.RemoveAll(root)
-	if err := os.MkdirAll(tmp, 0o700); err != nil {
+	var files []hlsFile
+	texts := []string{master}
+	names := slices.Sorted(maps.Keys(pls))
+	for _, name := range names {
+		files = append(files, pls[name].files...)
+		texts = append(texts, pls[name].text)
+	}
+	tmp, err := r.fetchAll(files, texts...)
+	if err != nil {
 		return dlResult{}, err
 	}
-	var files []hlsFile
-	for _, name := range slices.Sorted(maps.Keys(pls)) {
-		files = append(files, pls[name].files...)
+	for _, name := range names {
 		if err := os.WriteFile(filepath.Join(tmp, name), []byte(pls[name].text), 0o600); err != nil {
 			return dlResult{}, err
 		}
@@ -737,44 +832,52 @@ func (r *dlRun) mirror(pls map[string]mediaPlaylist, entry, master string) (dlRe
 			return dlResult{}, err
 		}
 	}
-	err := r.fetchAll(files, func(f hlsFile) (io.Writer, func() error, error) {
-		out, err := os.Create(filepath.Join(tmp, f.name))
-		if err != nil {
-			return nil, nil, err
-		}
-		return out, out.Close, nil
-	})
-	if err != nil {
-		return dlResult{}, err
-	}
-	if err := os.Rename(tmp, filepath.Join(root, "hls")); err != nil {
+	if err := os.Rename(tmp, filepath.Join(filepath.Dir(tmp), "hls")); err != nil {
 		return dlResult{}, err
 	}
 	return dlResult{file: r.j.Item.JobID + "/hls/" + entry, streamType: "hls"}, nil
 }
 
-// fetchAll saves files one after another into what open gives for each,
-// the share done counted by files.
-func (r *dlRun) fetchAll(files []hlsFile, open func(hlsFile) (io.Writer, func() error, error)) error {
+// fetchAll saves files one after another in <jobId>/hls.part, which it
+// returns, the share done counted by files. Those an earlier run of the same
+// playlists saved whole are not fetched again.
+func (r *dlRun) fetchAll(files []hlsFile, playlists ...string) (string, error) {
+	r.begin(fmt.Sprintf("%shls %x", r.from, sha256.Sum256([]byte(strings.Join(playlists, "\n")))))
+	tmp := filepath.Join(r.d.dir, r.j.Item.JobID, "hls.part")
+	if err := os.MkdirAll(tmp, 0o700); err != nil {
+		return "", err
+	}
 	for i, f := range files {
-		resp, err := r.get(f.url, f.off, f.n)
-		if err != nil {
-			return err
-		}
-		w, closeFn, err := open(f)
-		if err == nil {
-			err = r.copy(w, resp.Body, 0, func(int64) float64 { return float64(i) / float64(len(files)) })
-			if cerr := closeFn(); err == nil {
-				err = cerr
-			}
-		}
-		resp.Body.Close()
-		if err != nil {
-			return err
+		name := filepath.Join(tmp, f.name)
+		if fi, err := os.Stat(name); err == nil {
+			r.bytes += fi.Size()
+		} else if err := r.fetch(f, name, float64(i)/float64(len(files))); err != nil {
+			return "", err
 		}
 		r.d.progress(r.j, r.bytes, 0, float64(i+1)/float64(len(files)))
 	}
-	return nil
+	return tmp, nil
+}
+
+// fetch saves f as name, which is there only once it is whole.
+func (r *dlRun) fetch(f hlsFile, name string, share float64) error {
+	resp, err := r.get(f.url, f.off, f.n)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	out, err := os.Create(name + ".part")
+	if err != nil {
+		return err
+	}
+	err = r.copy(out, resp.Body, 0, func(int64) float64 { return share })
+	if cerr := out.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(name+".part", name)
 }
 
 // parseMediaPlaylist names every file text refers to prefix_00001.ext and
@@ -1101,6 +1204,97 @@ func (c *Core) downloadFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.ServeFile(w, r, p)
+}
+
+// exportDownload answers a finished video as one file to keep outside the
+// app (#1781): a saved file as it is, a mirrored TS playlist joined and
+// decrypted into one.
+func (c *Core) exportDownload(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("jobId")
+	if p, ok := c.downloads.completedFile(id, "progressive"); ok {
+		http.ServeFile(w, r, p)
+		return
+	}
+	entry, ok := c.downloads.completedFile(id, "hls")
+	if !ok {
+		writeError(w, errNotFound("没有这个已完成的下载"))
+		return
+	}
+	dir := filepath.Dir(entry)
+	if _, err := os.Stat(filepath.Join(dir, "audio.m3u8")); err == nil {
+		writeError(w, errBadRequest("这个视频的画面和声音是分开的，不能存成一个文件"))
+		return
+	}
+	if path.Base(entry) == "master.m3u8" {
+		entry = filepath.Join(dir, "video.m3u8")
+	}
+	segs, err := parseSavedTS(entry)
+	if err != nil {
+		writeError(w, asError(err))
+		return
+	}
+	for _, s := range segs {
+		data, err := s.read(dir)
+		if err == nil {
+			_, err = w.Write(data)
+		}
+		if err != nil {
+			panic(http.ErrAbortHandler) // the client must not take a cut file for whole
+		}
+	}
+}
+
+// savedSegment is a segment of a mirrored playlist and its AES-128 key, if any.
+type savedSegment struct {
+	name, key, iv string
+	seq           int64
+}
+
+// parseSavedTS lists the segments of a playlist mirror saved that joined make
+// one TS file.
+func parseSavedTS(name string) ([]savedSegment, error) {
+	raw, err := os.ReadFile(name)
+	if err != nil {
+		return nil, errNotFound("没有这个文件")
+	}
+	var segs []savedSegment
+	var next savedSegment
+	for line := range strings.Lines(string(raw)) {
+		line = strings.TrimSpace(line)
+		tag, rest, _ := strings.Cut(line, ":")
+		switch {
+		case tag == "#EXT-X-MEDIA-SEQUENCE":
+			next.seq, _ = strconv.ParseInt(rest, 10, 64)
+		case tag == "#EXT-X-KEY":
+			a := parseAttrs(rest)
+			if a["METHOD"] != "NONE" && a["METHOD"] != "AES-128" {
+				return nil, errBadRequest("这个视频的加密方式不支持存成一个文件")
+			}
+			next.key, next.iv = a["URI"], a["IV"]
+		case tag == "#EXT-X-MAP":
+			return nil, errBadRequest("这个视频的分段格式不支持存成一个文件")
+		case line != "" && !strings.HasPrefix(line, "#"):
+			next.name = line
+			segs = append(segs, next)
+			next.seq++
+		}
+	}
+	return segs, nil
+}
+
+func (s savedSegment) read(dir string) ([]byte, error) {
+	data, err := os.ReadFile(filepath.Join(dir, s.name))
+	if err != nil || s.key == "" {
+		return data, err
+	}
+	key, err := os.ReadFile(filepath.Join(dir, s.key))
+	if err != nil {
+		return nil, err
+	}
+	if err := media.DecryptHLSSegment(data, key, s.iv, s.seq); err != nil {
+		return nil, err
+	}
+	return data[:max(len(data)-int(data[len(data)-1]), 0)], nil // its padding
 }
 
 // downloadHLS serves a mirrored download's playlists and segments. A

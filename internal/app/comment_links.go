@@ -1,14 +1,17 @@
 package app
 
 import (
+	"context"
 	"fmt"
 	"net/url"
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"douyin/internal/dy"
+	"douyin/internal/hub"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -51,6 +54,8 @@ func (a *app) openDouyinLink(raw string) bool {
 	if m := dyVideoLink.FindStringSubmatch(u.Path + "?" + u.RawQuery); m != nil {
 		if a.c != nil {
 			a.openVideoByID(m[1], a.c.Video)
+		} else {
+			a.toast = "抖音尚未连接，请稍后重试"
 		}
 		return true
 	}
@@ -59,6 +64,50 @@ func (a *app) openDouyinLink(raw string) bool {
 		return true
 	}
 	return false
+}
+
+// openSearchedLink opens what a Douyin link typed or pasted in the search box
+// names, with or without https:// and the share text around it (#1880). It
+// reports false for what is to be searched for as words.
+func (a *app) openSearchedLink(q string) bool {
+	link := extractBrowserCandidateURL(q)
+	if at := webURLSpans(q); len(at) > 0 { // clear of the Chinese that runs on after it
+		link = q[at[0][0]:at[0][1]]
+	}
+	open := func(link string) bool {
+		if room := douyinLiveRoom(link); room != "" {
+			a.hubOpenDouyinLive(hub.Item{ID: room, Title: "直播"})
+			return true
+		}
+		if dyVideoLink.MatchString(link) {
+			a.toast = "正在打开抖音链接…"
+		}
+		return a.openDouyinLink(link)
+	}
+	if !dy.IsShortLink(link) {
+		return open(link)
+	}
+	if a.c == nil {
+		a.toast = "抖音尚未连接，请稍后重试"
+		return true
+	}
+	a.toast = "正在打开抖音链接…"
+	c := a.c
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		defer cancel()
+		to, err := c.ResolveShortLink(ctx, link)
+		a.post(func() {
+			switch {
+			case a.mode != modeDouyin:
+			case err != nil:
+				a.toast = "打不开这个链接：" + err.Error()
+			case !open(to): // a dead one leads to Douyin's home page
+				a.toast = "这个链接里没有能打开的抖音内容"
+			}
+		})
+	}()
+	return true
 }
 
 // openVideoByID opens the video id on a page of its own once fetch (Douyin's
@@ -181,8 +230,9 @@ func (a *app) openCommentGroup(sh *sheet, cid, label, target string) {
 		d.pageURL += "?comment_id=" + url.QueryEscape(cid)
 	}
 	a.group = groupPreview{open: true, data: d}
+	c := a.c
 	go func() {
-		group, err := a.c.CommentGroup(target)
+		group, err := c.CommentGroup(target)
 		a.post(func() {
 			if a.group.data == d {
 				d.group, d.loading, d.failed = group, false, err != nil

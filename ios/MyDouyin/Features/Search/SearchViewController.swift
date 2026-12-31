@@ -75,7 +75,7 @@ final class SearchViewController: UIViewController, SystemNavigationBarHiding {
         case loading
         case empty(String)
         /// A failed search or one platform's error; `action` is the fix the button offers.
-        case failed(text: String, action: CoreErrorAction, source: ModeID?)
+        case failed(text: String, action: CoreErrorAction, source: ModeID?, verify: CoreVerifyChallenge?)
         case loadMore(sectionId: String)
     }
 
@@ -545,6 +545,7 @@ final class SearchViewController: UIViewController, SystemNavigationBarHiding {
                     items: videos,
                     errorMessage: data.errorMessage,
                     errorCode: data.errorCode,
+                    verify: data.verify,
                     nextCursor: data.nextCursor
                 )
                 out.append(NormalizedSection(kind: .video, data: videoData, sourceSectionId: data.id))
@@ -952,6 +953,7 @@ final class SearchViewController: UIViewController, SystemNavigationBarHiding {
                             items: Array(entry.data.items.prefix(Self.userPreviewLimit)),
                             errorMessage: entry.data.errorMessage,
                             errorCode: entry.data.errorCode,
+                            verify: entry.data.verify,
                             nextCursor: entry.data.nextCursor
                         )
                         if hasTabs { switchToTab = .user }
@@ -975,7 +977,8 @@ final class SearchViewController: UIViewController, SystemNavigationBarHiding {
                         built.append(.message(.failed(
                             text: displayData.errorMessage,
                             action: Self.action(forCode: displayData.errorCode),
-                            source: displayData.source
+                            source: displayData.source,
+                            verify: displayData.verify
                         )))
                     } else if isSingleScope, !usesAISearch, !displayData.nextCursor.isEmpty, !preferRail {
                         built.append(.message(loadingMoreId == entry.sourceSectionId ? .loading : .loadMore(sectionId: entry.sourceSectionId)))
@@ -1020,9 +1023,9 @@ final class SearchViewController: UIViewController, SystemNavigationBarHiding {
 
     private static func failure(_ error: any Error, source: ModeID?) -> SearchMessage {
         if case .server(_, let detail)? = error as? CoreClientError {
-            return .failed(text: detail.message, action: detail.action, source: source)
+            return .failed(text: detail.message, action: detail.action, source: source, verify: detail.verify)
         }
-        return .failed(text: error.localizedDescription, action: .retry, source: source)
+        return .failed(text: error.localizedDescription, action: .retry, source: source, verify: nil)
     }
 
     /// Each platform's hot keywords, and the recent queries, from GET /api/v1/search/suggest with q="";
@@ -1108,6 +1111,12 @@ final class SearchViewController: UIViewController, SystemNavigationBarHiding {
             }
             self.isSearching = false
             self.rebuildSections()
+            // The accounts and live rooms go above the videos, which did not wait for them (#1690).
+            guard let rest = self.results.first(where: { !$0.restCursor.isEmpty })?.restCursor,
+                  let more = try? await self.store.media().search(query: query, mode: mode, cursor: rest).filter({ !$0.items.isEmpty }),
+                  !Task.isCancelled, !more.isEmpty else { return }
+            self.results = more + self.results
+            self.rebuildSections()
         }
         rebuildSections()
     }
@@ -1127,13 +1136,17 @@ final class SearchViewController: UIViewController, SystemNavigationBarHiding {
                 guard query == self.submittedQuery, let current = self.results.firstIndex(where: { $0.id == sectionId }) else { return }
                 let more = page.first { $0.source == section.source && Self.sectionKind(of: $0) == expectedKind }
                     ?? page.first { $0.source == section.source }
-                let seen = Set(self.results[current].items.map(\.id))
-                let old = self.results[current]
-                self.results[current] = SearchSectionData(
-                    id: old.id, source: old.source, title: old.title,
-                    items: old.items + (more?.items ?? []).filter { !seen.contains($0.id) },
-                    errorMessage: "", errorCode: "", nextCursor: more?.nextCursor ?? ""
-                )
+                if let challenge = more?.verify {
+                    self.verifyHere(challenge, on: section.source) { $0.loadMore(sectionId: sectionId) }
+                } else {
+                    let seen = Set(self.results[current].items.map(\.id))
+                    let old = self.results[current]
+                    self.results[current] = SearchSectionData(
+                        id: old.id, source: old.source, title: old.title,
+                        items: old.items + (more?.items ?? []).filter { !seen.contains($0.id) },
+                        errorMessage: "", errorCode: "", nextCursor: more?.nextCursor ?? ""
+                    )
+                }
             } catch {
                 ToastPresenter.show("加载更多失败：\(error.localizedDescription)", in: self)
             }
@@ -1169,11 +1182,22 @@ final class SearchViewController: UIViewController, SystemNavigationBarHiding {
         }
     }
 
+    /// Has the user pass `challenge` on this device, then runs `retry` if the same words are still searched (#1748).
+    private func verifyHere(_ challenge: CoreVerifyChallenge, on mode: ModeID, retry: @escaping @MainActor (SearchViewController) -> Void) {
+        let query = submittedQuery
+        DouyinVerifyViewController.present(challenge, mode: mode, store: store, from: self) { [weak self] in
+            guard let self, query == self.submittedQuery else { return }
+            retry(self)
+        }
+    }
+
     private func performMessageAction(_ message: SearchMessage) {
         switch message {
         case .loadMore(let sectionId):
             loadMore(sectionId: sectionId)
-        case .failed(_, let action, let source):
+        case .failed(_, _, let source, let verify?):
+            verifyHere(verify, on: source ?? target.mode ?? store.activeMode) { $0.submitSearch($0.submittedQuery) }
+        case .failed(_, let action, let source, nil):
             switch action {
             case .login: router.openAccounts(highlighting: source ?? target.mode ?? store.activeMode, from: self)
             case .proxy: router.openAccounts(highlighting: nil, from: self)
@@ -2016,7 +2040,7 @@ private final class SearchMessageCell: UICollectionViewCell {
             spinning = true
         case .empty(let value):
             text = value
-        case .failed(let value, let action, let source):
+        case .failed(let value, let action, let source, let verify):
             text = source.map { "\($0.label)：\(value)" } ?? value
             switch action {
             case .login: actionTitle = "去登录"
@@ -2024,6 +2048,7 @@ private final class SearchMessageCell: UICollectionViewCell {
             case .companion: actionTitle = "连接伴侣"
             default: actionTitle = "重试"
             }
+            if let verify { actionTitle = verify.actionTitle }
         case .loadMore:
             actionTitle = "加载更多"
         }

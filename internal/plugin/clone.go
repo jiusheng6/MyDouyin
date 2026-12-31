@@ -100,14 +100,57 @@ func cloneAuthSpec(in *AuthSpec) *AuthSpec {
 		return nil
 	}
 	return &AuthSpec{
-		WebSign:         in.WebSign,
-		PreferWebQR:     in.PreferWebQR,
-		LoginURL:        strings.Clone(in.LoginURL),
-		WarmupURL:       strings.Clone(in.WarmupURL),
-		CookieDomains:   cloneStringSlice(in.CookieDomains),
-		ClearCookies:    cloneStringSlice(in.ClearCookies),
-		VolatileCookies: cloneStringSlice(in.VolatileCookies),
-		PopupHosts:      cloneStringSlice(in.PopupHosts),
+		WebSign:             in.WebSign,
+		PreferWebQR:         in.PreferWebQR,
+		LoginURL:            strings.Clone(in.LoginURL),
+		WarmupURL:           strings.Clone(in.WarmupURL),
+		CookieDomains:       cloneStringSlice(in.CookieDomains),
+		ClearCookies:        cloneStringSlice(in.ClearCookies),
+		VolatileCookies:     cloneStringSlice(in.VolatileCookies),
+		PopupHosts:          cloneStringSlice(in.PopupHosts),
+		SessionCookies:  cloneStringSlice(in.SessionCookies),
+		RequiredCookies: cloneStringSlice(in.RequiredCookies),
+		VisitorSession:  in.VisitorSession,
+		NativeUserAgent: in.NativeUserAgent,
+	}
+}
+
+func cloneBoolPtr(in *bool) *bool {
+	if in == nil {
+		return nil
+	}
+	v := *in
+	return &v
+}
+
+func cloneTimelineSpec(in *TimelineSpec) *TimelineSpec {
+	if in == nil {
+		return nil
+	}
+	return &TimelineSpec{
+		HandlePrefix:      strings.Clone(in.HandlePrefix),
+		ShowDistinctTitle: cloneBoolPtr(in.ShowDistinctTitle),
+		Composer:          cloneBoolPtr(in.Composer),
+		ExploreIcon:       strings.Clone(in.ExploreIcon),
+		ExploreHeading:    strings.Clone(in.ExploreHeading),
+		ExploreTiles:      cloneFilterOptions(in.ExploreTiles),
+		DarkAccentColor:   strings.Clone(in.DarkAccentColor),
+		CommunityPrefix:   strings.Clone(in.CommunityPrefix),
+		PostURLs:          cloneStringSlice(in.PostURLs),
+		PostIDPrefixes:    cloneStringSlice(in.PostIDPrefixes),
+		VoteBar:           in.VoteBar,
+		ThreadReplies:     in.ThreadReplies,
+		CommentSorts:      cloneFilterOptions(in.CommentSorts),
+		EmbedLinks:        in.EmbedLinks,
+		ProfileStats:      cloneFilterOptions(in.ProfileStats),
+		HostTranslate:     in.HostTranslate,
+	}
+}
+
+func cloneProfileSpec(in ProfileSpec) ProfileSpec {
+	return ProfileSpec{
+		IDLabel:       strings.Clone(in.IDLabel),
+		LocationLabel: strings.Clone(in.LocationLabel),
 	}
 }
 
@@ -150,15 +193,20 @@ func cloneRouteSpecs(in []RouteSpec) []RouteSpec {
 func cloneManifest(m Manifest) Manifest {
 	out := m
 	for _, s := range []*string{
-		&out.ID, &out.Version, &out.Name, &out.Label, &out.Group,
+		&out.Schema, &out.ID, &out.Version, &out.Name, &out.Label, &out.Group,
 		&out.AccentColor, &out.Layout, &out.CardAspect, &out.Entry, &out.Icon, &out.IconPNG,
 		&out.SearchHint, &out.SourceDir,
+		&out.Player.Flow, &out.Player.Fit, &out.Player.Title,
 		&out.Network.LoginURL, &out.Network.BaseURL, &out.Network.ProxyPolicy, &out.Network.ImageReferer, &out.Network.UserAgent,
 		&out.Open.IDPattern,
 	} {
 		*s = strings.Clone(*s)
 	}
+	out.Requires = cloneStringSlice(m.Requires)
+	out.OptionalFeatures = cloneStringSlice(m.OptionalFeatures)
 	out.Aliases = cloneStringSlice(m.Aliases)
+	out.Timeline = cloneTimelineSpec(m.Timeline)
+	out.Profile = cloneProfileSpec(m.Profile)
 	out.Capabilities = cloneStringSlice(m.Capabilities)
 	out.Channels = cloneChannelSpecs(m.Channels)
 	out.Routes = cloneRouteSpecs(m.Routes)
@@ -274,6 +322,7 @@ func cloneQuotedPost(in *QuotedPost) *QuotedPost {
 	} {
 		*s = strings.Clone(*s)
 	}
+	out.Media = cloneGalleryImages(in.Media)
 	out.Translation = clonePostTranslation(in.Translation)
 	return &out
 }
@@ -358,7 +407,7 @@ func cloneCatalogCard(c CatalogCard) CatalogCard {
 	}
 	for _, s := range []*string{&out.ID, &out.WorkID, &out.Title, &out.ContentKind, &out.KindLabel, &out.Area, &out.Language,
 		&out.PosterURL, &out.BackdropURL, &out.Remarks, &out.Description, &out.Score, &out.CoverAspect, &out.Aspect, &out.AvatarURL,
-		&out.AuthorID, &out.AuthorToken, &out.AuthorHandle, &out.AuthorVerified, &out.RepostedBy, &out.ReplyTo, &out.TimeText,
+		&out.AuthorID, &out.AuthorToken, &out.AuthorHandle, &out.AuthorVerified, &out.RepostedBy, &out.ReplyTo, &out.ReplyToID, &out.TimeText,
 		&out.PreviewURL, &out.PreviewURLKind} {
 		*s = strings.Clone(*s)
 	}
@@ -609,6 +658,8 @@ func cloneEpisodeItem(ep EpisodeItem) EpisodeItem {
 		PositionSec:     ep.PositionSec,
 		ProgressPercent: ep.ProgressPercent,
 		Watched:         ep.Watched,
+		Locked:          ep.Locked,
+		Note:            strings.Clone(ep.Note),
 	}
 }
 

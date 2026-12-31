@@ -78,6 +78,7 @@ export function openComic(root, mode, detail, signal) {
   let saveTimer = null
   let lastSavedKey = ''
   let preloaded = new Set()
+  let stripPages = []
 
   const groupSelect = routes.length > 1
     ? el('select', { 'aria-label': '章节分组', onchange: () => switchGroup(Number(groupSelect.value)) },
@@ -86,7 +87,12 @@ export function openComic(root, mode, detail, signal) {
   const chapterSelect = el('select', { 'aria-label': '章节目录', onchange: () => loadChapter(chapterSelect.value, 0) })
   const prevChapterBtn = button('上一话', () => chapter?.prevId && loadChapter(chapter.prevId, 0))
   const nextChapterBtn = button('下一话', () => chapter?.nextId && loadChapter(chapter.nextId, 0), 'primary')
-  const counter = el('span', { class: 'comic-counter muted', 'aria-live': 'polite' }, '- / -')
+  const pageInput = el('input', {
+    type: 'number', min: '1', inputmode: 'numeric', 'aria-label': '页码，输入后回车跳转',
+    onchange: () => goToPage(Math.trunc(Number(pageInput.value)) - 1),
+  })
+  const counter = el('span', {}, '/ -')
+  const pager = el('label', { class: 'comic-counter comic-page-jump muted' }, pageInput, counter)
 
   const modeLabels = [
     ['strip', '条漫'],
@@ -182,7 +188,7 @@ export function openComic(root, mode, detail, signal) {
     prevChapterBtn,
     nextChapterBtn,
     modeGroup,
-    counter,
+    pager,
     collectBtn,
   )
   const viewer = el('section', { class: 'comic-viewer', 'aria-label': '漫画阅读区' })
@@ -190,7 +196,23 @@ export function openComic(root, mode, detail, signal) {
 
   function updateCounter() {
     const total = chapter?.pages?.length || 0
-    counter.textContent = total > 0 ? `${currentPage + 1} / ${total}` : '0 / 0'
+    counter.textContent = `/ ${total}`
+    pageInput.disabled = total === 0
+    pageInput.max = String(total)
+    if (document.activeElement !== pageInput) pageInput.value = total > 0 ? String(currentPage + 1) : ''
+  }
+
+  // An empty box goes nowhere; a page past either end goes to that end.
+  function goToPage(idx) {
+    const total = chapter?.pages?.length || 0
+    if (total > 0 && pageInput.value !== '') {
+      currentPage = Math.max(0, Math.min(total - 1, idx))
+      if (readMode === 'strip') stripPages[currentPage].scrollIntoView({ behavior: 'auto', block: 'start' })
+      else viewer.querySelector('.comic-paged')._showPage(currentPage)
+      scheduleProgress()
+    }
+    updateCounter()
+    if (total > 0) pageInput.value = String(currentPage + 1)
   }
 
   function reportProgress(flush = false) {
@@ -290,6 +312,7 @@ export function openComic(root, mode, detail, signal) {
       strip.append(wrap)
       return wrap
     })
+    stripPages = pageEls
     const bottom = el('div', { class: 'row comic-bottom' },
       button('上一话', () => chapter?.prevId && loadChapter(chapter.prevId, 0)),
       button('下一话', () => chapter?.nextId && loadChapter(chapter.nextId, 0), 'primary'),
@@ -412,7 +435,9 @@ export function openComic(root, mode, detail, signal) {
     lastSavedKey = ''
     prevChapterBtn.disabled = nextChapterBtn.disabled = chapterSelect.disabled = true
     if (groupSelect) groupSelect.disabled = true
-    counter.textContent = '- / -'
+    counter.textContent = '/ -'
+    pageInput.value = ''
+    pageInput.disabled = true
     viewer.replaceChildren(el('p', { class: 'muted status' }, '正在载入章节图片…'))
     try {
       const q = new URLSearchParams({ id: bookId })

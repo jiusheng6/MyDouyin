@@ -23,6 +23,14 @@ class CompanionManualTest {
     }
 
     @Test
+    fun parsesDomainNames() {
+        val nas = ManualAddressResult.Valid("nas.my-home.example.com", 54321, "nas.my-home.example.com:54321")
+        assertEquals(nas, parseManualCompanionAddress("nas.my-home.example.com:54321"))
+        assertEquals(nas, parseManualCompanionAddress("http://nas.my-home.example.com:54321/"))
+        assertEquals(ManualAddressResult.Valid("nas.example.com", 0, "nas.example.com"), parseManualCompanionAddress("nas.example.com"))
+    }
+
+    @Test
     fun rejectsMalformedIpOrPort() {
         assertTrue(parseManualCompanionAddress("") is ManualAddressResult.Invalid)
         assertTrue(parseManualCompanionAddress("192.168.31.") is ManualAddressResult.Invalid)

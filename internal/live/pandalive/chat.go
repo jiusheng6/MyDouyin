@@ -79,7 +79,7 @@ func chatError(err error) error {
 		return err
 	}
 	var network *url.Error
-	if errors.Is(err, context.DeadlineExceeded) || errors.As(err, &network) {
+	if err == errUnconfirmed || errors.Is(err, context.DeadlineExceeded) || errors.As(err, &network) {
 		return errChatInterrupted
 	}
 	return errChatDenied

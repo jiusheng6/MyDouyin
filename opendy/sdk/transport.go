@@ -13,6 +13,9 @@ type Request struct {
 	URL     string
 	Headers map[string]string
 	Body    []byte
+	// NoRedirect asks the Transport to return a 3xx answer instead of following
+	// it, which would send a write a second time.
+	NoRedirect bool
 }
 
 // Response is a raw HTTP response returned by Transport.

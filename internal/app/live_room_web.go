@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"douyin/internal/dy"
+	"douyin/internal/hub"
+	livepkg "douyin/internal/live"
 	"github.com/egoist/mygo"
 )
 
@@ -56,8 +58,9 @@ var livePageRules = sync.OnceValues(func() (*mygo.ContentRules, error) {
 })
 
 // liveWebPage is a hidden live.douyin.com/<webRID> page. The guest reader keeps
-// it open; a write opens it signed in and closes it webIdle after its last use.
-// alive reports whether its owner still holds it.
+// it open; a write opens it signed in and closes it webIdle after its last use,
+// and joinLivePage holds it open signed in. alive reports whether its owner
+// still holds it.
 type liveWebPage struct {
 	webRID  string
 	alive   func() bool
@@ -65,9 +68,34 @@ type liveWebPage struct {
 	webIdle *time.Timer
 	webGen  int
 	webBusy int
+
+	presence  livePresence
+	joinError string // why, once presence is liveJoinFailed
+	leave     context.CancelFunc
+	held      bool // one of webBusy is joinLivePage's
 }
 
+// livePresence is whether the signed-in account is among a room's viewers.
+type livePresence uint8
+
+const (
+	liveOut livePresence = iota
+	liveJoining
+	liveJoined
+	liveJoinFailed
+)
+
+// sending reports whether a write is using the page.
+func (wp *liveWebPage) sending() bool { return wp.webBusy > onOff(wp.held, 1, 0) }
+
 func (wp *liveWebPage) closeWeb() {
+	if wp.leave != nil {
+		wp.leave()
+		wp.leave = nil
+	}
+	if wp.presence != liveJoinFailed { // a failed join waits for the viewer
+		wp.presence = liveOut
+	}
 	wp.webGen++
 	if wp.webIdle != nil {
 		wp.webIdle.Stop()
@@ -206,12 +234,10 @@ return (res && res["X-Bogus"]) ? String(res["X-Bogus"]) : "";`
 	return "", errors.New("dy: frontierSign timed out")
 }
 
-// readLivePush reads the room over a pure-Go push connection, signed by a
-// one-shot webmssdk frontierSign. The account that joins the room is among its
-// viewers for as long as that lasts; failing it, the chat is polled. A guest's
-// HTTP responses omit the message cursor, so a guest falls back to the
-// isolated room WebView instead.
-func (a *app) readLivePush(ctx context.Context, chat *liveRoomView) {
+// Guest HTTP responses omit the message cursor. Connect in pure Go via
+// LiveConnectWS after a one-shot webmssdk frontierSign (destroying the WebView
+// immediately), falling back to the isolated room WebView if webmssdk fails.
+func (a *app) readGuestLiveRoom(ctx context.Context, chat *liveRoomView) {
 	if a.c != nil && chat != nil && chat.room != nil && (chat.room.RoomID != "" || chat.room.WebRID != "") {
 		var (
 			mu      sync.Mutex
@@ -228,10 +254,13 @@ func (a *app) readLivePush(ctx context.Context, chat *liveRoomView) {
 			pending = nil
 			return out
 		}
-		sign := func(sctx context.Context, _, _, stub string) (string, error) {
-			return a.signGuestLiveStub(sctx, stub)
-		}
-		receive := func(msgs []dy.LiveMessage) {
+		stopWS, err := a.c.LiveConnectWS(ctx, dy.LiveWSConfig{
+			RoomID: chat.room.RoomID,
+			WebRID: chat.room.WebRID,
+			Sign: func(sctx context.Context, _, _, stub string) (string, error) {
+				return a.signGuestLiveStub(sctx, stub)
+			},
+		}, func(msgs []dy.LiveMessage) {
 			if len(msgs) == 0 {
 				return
 			}
@@ -244,15 +273,7 @@ func (a *app) readLivePush(ctx context.Context, chat *liveRoomView) {
 			case notify <- struct{}{}:
 			default:
 			}
-		}
-		var stopWS func()
-		var err error
-		joins := chat.signedIn && !chat.private
-		if joins {
-			stopWS, err = a.c.LiveJoin(ctx, *chat.room, sign, receive)
-		} else {
-			stopWS, err = a.c.LiveConnectWS(ctx, dy.LiveWSConfig{RoomID: chat.room.RoomID, WebRID: chat.room.WebRID, Sign: sign}, receive)
-		}
+		})
 		if err == nil {
 			defer stopWS()
 			a.readLiveRoom(ctx, chat, func(call context.Context) ([]dy.LiveMessage, time.Duration, error) {
@@ -271,11 +292,6 @@ func (a *app) readLivePush(ctx context.Context, chat *liveRoomView) {
 			return
 		}
 		if ctx.Err() != nil {
-			return
-		}
-		if joins {
-			log.Printf("live: room %s not joined, polling its chat: %v", chat.room.WebRID, err)
-			a.readLiveRoom(ctx, chat, a.c.LivePoll(*chat.room))
 			return
 		}
 	}
@@ -330,6 +346,10 @@ func (a *app) readGuestLiveRoomWebView(ctx context.Context, chat *liveRoomView) 
 	})
 }
 
+// liveDouyinChat keys, in a send's context, the livehub.DouyinChatSender of the
+// tab it is from: the tabs share one livehub, but each holds its own room page.
+type liveDouyinChat struct{}
+
 // liveSendDouyinChat posts text to the Douyin room webRID from MyLive through
 // the signed-in room page, as the Douyin mode's live room does. MyLive keeps
 // one such page: a send to another room replaces it once it is idle.
@@ -345,15 +365,10 @@ func (a *app) liveSendDouyinChat(ctx context.Context, l *liveApp, webRID, text s
 			return
 		}
 		if old := l.dyChat; old == nil || old.webRID != webRID {
-			if busy = old != nil && old.webBusy > 0; busy {
+			if busy = old != nil && old.sending(); busy {
 				return
 			}
-			if old != nil {
-				old.closeWeb()
-			}
-			page := &liveWebPage{webRID: webRID}
-			page.alive = func() bool { return a.ml == l && l.dyChat == page }
-			l.dyChat = page
+			a.setMyLiveDouyinPage(l, webRID)
 		}
 		wp = l.dyChat
 	})
@@ -378,6 +393,7 @@ const (
 	liveReadGiftList
 	livePostGift
 	livePostCatalogGift
+	liveHoldRoom // joinLivePage's
 )
 
 // livePageReadyCheck is a script that answers "ready", or what the page lacks
@@ -398,7 +414,146 @@ return location.origin === 'https://live.douyin.com' && room && document.readySt
 	return check
 }
 
-// Open the signed-in room page only while a write or a gift lookup needs it.
+// setMyLiveDouyinPage makes webRID's room page the one l keeps, "" for none.
+func (a *app) setMyLiveDouyinPage(l *liveApp, webRID string) {
+	if l.dyChat != nil {
+		l.dyChat.closeWeb()
+		l.dyChat = nil
+	}
+	if webRID != "" {
+		page := &liveWebPage{webRID: webRID}
+		page.alive = func() bool { return a.ml == l && l.dyChat == page }
+		l.dyChat = page
+	}
+}
+
+// syncMyLiveDouyin keeps the signed-in account in the focused room, when that
+// is Douyin's: one page for the whole grid, which may show many rooms.
+func (a *app) syncMyLiveDouyin(l *liveApp) {
+	if a.win == nil {
+		return
+	}
+	webRID := ""
+	if cell := l.gridCell(l.focusedPlaySlot()); a.signedIn && !a.liveAnonymous && !a.hub.Pause().For(hub.Live) &&
+		cell != nil && cell.hasRoom() && cell.platform == livepkg.PlatformDouyin {
+		webRID = cell.roomID
+	}
+	wp := l.dyChat
+	if wp == nil && webRID == "" || wp != nil && wp.webRID != webRID && (wp.sending() || webRID == "" && wp.presence == liveOut) {
+		return // nothing to join, or a write still has the page until it idles
+	}
+	if wp == nil || wp.webRID != webRID {
+		a.setMyLiveDouyinPage(l, webRID)
+	}
+	if wp = l.dyChat; wp != nil && wp.presence == liveOut {
+		a.joinLivePage(context.Background(), wp, liveJoinDelay)
+	}
+}
+
+// liveJoinDelay is how long a room shows before the account joins it unasked:
+// rooms gone through at a flick are not entered.
+const liveJoinDelay = time.Second
+
+// joinLivePage puts the signed-in account among the room's viewers, by holding
+// Douyin's own room page open signed in until closeWeb or ctx ends. The page
+// is what makes the account show up in the room: a push connection of the
+// app's own under the same login did not (#1622).
+func (a *app) joinLivePage(ctx context.Context, wp *liveWebPage, delay time.Duration) {
+	if wp.presence == liveJoining || wp.presence == liveJoined {
+		return
+	}
+	if wp.presence == liveJoinFailed && !wp.sending() {
+		wp.closeWeb() // drop a signed-out or broken page before retrying
+	}
+	if wp.leave != nil {
+		wp.leave() // the failed try's
+	}
+	ctx, wp.leave = context.WithCancel(ctx)
+	wp.presence, wp.joinError = liveJoining, ""
+	go func() {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(delay):
+		}
+		err := a.holdLivePage(ctx, wp)
+		if ctx.Err() != nil {
+			return
+		}
+		log.Printf("live: room %s not joined: %v", wp.webRID, err)
+		a.post(func() {
+			if ctx.Err() == nil {
+				wp.presence, wp.joinError = liveJoinFailed, err.Error()
+			}
+		})
+	}()
+}
+
+// holdLivePage returns why the account is not in the room, or no longer.
+func (a *app) holdLivePage(ctx context.Context, wp *liveWebPage) error {
+	eval, done, err := a.liveWritePage(ctx, wp, liveHoldRoom)
+	if err != nil {
+		return err
+	}
+	a.post(func() { wp.held = true })
+	defer func() {
+		a.post(func() { wp.held = false })
+		done()
+	}()
+	if err := awaitLiveJoined(ctx, eval); err != nil {
+		return err
+	}
+	log.Printf("live: room %s joined", wp.webRID)
+	a.post(func() {
+		if ctx.Err() == nil {
+			wp.presence = liveJoined
+		}
+	})
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(livePresencePoll):
+		}
+		// The page connects again by itself: give it the time to.
+		if err := awaitLiveJoined(ctx, eval); err != nil {
+			return err
+		}
+	}
+}
+
+const livePresencePoll = 15 * time.Second
+
+// livePresenceCheck asks a room page opened with liveBridge whether it has the
+// login and its push connection is open.
+const livePresenceCheck = `const user = window.__STORE__?.userStore?.odin;
+if (!user) return 'loading';
+if (!user.user_is_login) return 'signed out';
+return window.myDouyinLive?.().opened ? 'joined' : 'not connected';`
+
+func awaitLiveJoined(ctx context.Context, eval func(context.Context, string) (any, error)) error {
+	ready, cancel := context.WithTimeout(ctx, livePageTimeout)
+	defer cancel()
+	for {
+		look, stop := context.WithTimeout(ready, livePageEvalTimeout)
+		value, err := eval(look, livePresenceCheck)
+		stop()
+		switch {
+		case err == nil && value == "joined":
+			return nil
+		case err == nil && value == "signed out":
+			return errLiveSignedOut
+		}
+		select {
+		case <-ready.Done():
+			return errLiveNotConnected
+		case <-time.After(livePagePoll):
+		}
+	}
+}
+
+// Open the signed-in room page only while a write, a gift lookup or
+// joinLivePage needs it.
 func (a *app) liveWritePage(ctx context.Context, wp *liveWebPage, action livePageAction) (func(context.Context, string) (any, error), func(), error) {
 	rules, err := livePageRules()
 	if err != nil {
@@ -413,7 +568,8 @@ func (a *app) liveWritePage(ctx context.Context, wp *liveWebPage, action livePag
 		if wp.view == nil {
 			wp.view, err = newWebView(a.win, mygo.WebViewOptions{URL: liveRoomURL(wp.webRID), Page: mygo.PageOptions{
 				Untrusted: true, UserAgentSuffix: safariUA, ContentRules: []*mygo.ContentRules{rules},
-				Session: a.hostApp().web.session.Load(), // the account in use's login
+				Session:       a.clientWeb().session.Load(), // the account in use's login
+				PreloadScript: liveBridge,
 			}})
 			if err != nil {
 				return
@@ -464,6 +620,9 @@ var (
 	errLivePageLoad   = errors.New("抖音直播间网页没有加载出来，请检查网络后再试")
 	errLivePageSigner = errors.New("抖音直播间网页的签名还没就绪，请稍后再试")
 	errLivePageGifts  = errors.New("直播间暂时无法载入，请稍后再试")
+
+	errLiveSignedOut    = errors.New("内置网页里的抖音登录已失效，请重新登录")
+	errLiveNotConnected = errors.New("直播间网页没有连上直播间，请稍后重试")
 )
 
 // awaitLivePage waits until the room page is ready for action. Each look is

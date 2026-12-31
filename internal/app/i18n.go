@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"regexp"
 	"slices"
 	"strconv"
@@ -13,34 +14,40 @@ import (
 
 	"github.com/egoist/mygo"
 	_ "github.com/egoist/mygo/locales/zh-Hans"
+	_ "github.com/egoist/mygo/locales/zh-Hant"
 	"github.com/egoist/mygo/ui"
+
+	"douyin/internal/hant"
 )
 
-// The window speaks Chinese, or English with 界面语言 / Language set to
-// English (#228). The code keeps its Chinese: settings, choices and the
+// The window speaks Chinese, in Simplified or Traditional characters (#1866),
+// or English, as 界面语言 / Language says (#228). The code keeps its Chinese: settings, choices and the
 // values compared stay as they are, and only what the window shows goes
 // through tl on its way to the screen.
 
 const (
-	langChinese = "zh-Hans"
-	langEnglish = "en"
+	langChinese     = "zh-Hans"
+	langTraditional = "zh-Hant"
+	langEnglish     = "en"
 )
 
-// uiEnglish is whether the window shows English.
+// uiEnglish is whether the window shows English, and uiTraditional
+// Traditional Chinese; neither for Simplified.
 var (
-	uiEnglish atomic.Bool
-	uiLangMu  sync.Mutex
+	uiEnglish     atomic.Bool
+	uiTraditional atomic.Bool
+	uiLangMu      sync.Mutex
 )
 
-func init() { syncMygoLocale(false) }
+func init() { syncMygoLocale(langChinese) }
 
-// setUILang switches the window's language: "en" for English, anything
-// else for Chinese. The next frame shows it.
+// setUILang switches the window's language: "en" for English, "zh-Hant" for
+// Traditional Chinese, anything else for Simplified. The next frame shows it.
 func setUILang(lang string) {
-	english := lang == langEnglish
 	uiLangMu.Lock()
-	uiEnglish.Store(english)
-	syncMygoLocale(english)
+	uiEnglish.Store(lang == langEnglish)
+	uiTraditional.Store(lang == langTraditional)
+	syncMygoLocale(cmp.Or(uiLang(), langChinese))
 	uiLangMu.Unlock()
 }
 
@@ -48,26 +55,27 @@ func setUILang(lang string) {
 // native dialog buttons on the same language as MyDouyin (#501). SetLanguages
 // enforces the chosen language on any OS locale without writing a separate
 // locale file under PathUserData or mutating macOS user defaults in tests.
-func syncMygoLocale(english bool) {
-	tag := langChinese
-	if english {
-		tag = langEnglish
-	}
+func syncMygoLocale(tag string) {
 	if langs := mygo.App.Languages(); len(langs) == 1 && langs[0] == tag {
 		return
 	}
 	mygo.App.SetLanguages(tag)
 }
 
-// uiLang is the language for settings.json: "en", or "" for Chinese.
+// uiLang is the language for settings.json: "en", "zh-Hant", or "" for
+// Simplified Chinese.
 func uiLang() string {
-	if uiEnglish.Load() {
+	switch {
+	case uiEnglish.Load():
 		return langEnglish
+	case uiTraditional.Load():
+		return langTraditional
 	}
 	return ""
 }
 
-// tl is s as the window shows it: s itself in Chinese, and in English its
+// tl is s as the window shows it: s itself in Chinese, in the characters
+// chosen, and in English its
 // line of enText, or, for s made of a template of enText and the values
 // filled into it ("已关注 " + name, fmt.Sprintf("共 %d 集", n)), the
 // template's English with each value translated in turn. What enText
@@ -76,6 +84,9 @@ func tl(s string) string {
 	if !uiEnglish.Load() {
 		if trMissed != nil && hasHan(s) {
 			english(s)
+		}
+		if uiTraditional.Load() {
+			return hant.Convert(s)
 		}
 		return s
 	}
@@ -103,12 +114,12 @@ func english(s string) string {
 // langSegmented is the bilingual Language segmented control in 设置 → 外观与窗口:
 // each language keeps its own native name so anyone can always switch back.
 func langSegmented(c *ui.Context) {
-	cur := onOff(uiEnglish.Load(), "English", "简体中文")
+	langs := []struct{ value, name string }{{"", "简体中文"}, {langTraditional, "繁體中文"}, {langEnglish, "English"}}
 	ui.Row(c.Key("uiLang")).Padding(3).Gap(2).Radius(9).AlignItems(ui.Center).
 		Background(onOff(pal.dark, ui.RGBA(0, 0, 0, 0.28), ui.RGBA(17, 20, 30, 0.06))).
 		Border(1, pal.hairline).Label("Language / 界面语言").Children(func() {
-		for _, opt := range []string{"简体中文", "English"} {
-			on := opt == cur
+		for _, lang := range langs {
+			opt, on := lang.name, lang.value == uiLang()
 			b := ui.ButtonBase(c.Key("uiLang:" + opt)).Height(26).PaddingX(10).Radius(6).Center().FocusRing(false).
 				AccessSelected(on).Label(opt)
 			switch {
@@ -122,7 +133,7 @@ func langSegmented(c *ui.Context) {
 					TextColor(onOff(on, pal.strong, pal.muted)).SingleLine()
 			})
 			if b.Clicked() && !on {
-				setUILang(onOff(opt == "English", langEnglish, ""))
+				setUILang(lang.value)
 			}
 		}
 	})
@@ -164,7 +175,7 @@ func agoEnglish(t, now time.Time, d time.Duration) string {
 // options stay the code's own, so what it compares and saves is the same
 // in either language.
 func trSelect(c *ui.Context, selected *string, options []string) ui.Element {
-	if !uiEnglish.Load() {
+	if uiLang() == "" {
 		return styledSelect(c, selected, options)
 	}
 	shown := make([]string, len(options))

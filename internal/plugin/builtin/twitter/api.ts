@@ -229,6 +229,7 @@ export interface NormalizedQuotedTweet {
   fullText: string;
   posterUrl: string;
   posterAspect: number;
+  photos: NormalizedPhoto[];
   playable: boolean;
   translation?: NormalizedTranslation;
   translatable: boolean;
@@ -264,6 +265,7 @@ export interface NormalizedTweet {
   translation?: NormalizedTranslation;
   translatable: boolean;
   inReplyToScreenName: string;
+  inReplyToId: string;
   replyMentions: string[]; // 回复开头自动带上的 @，正文里已去掉
 }
 
@@ -1306,7 +1308,17 @@ function dropReplyMentions(text: string, hidden: string[]): string {
   }
 }
 
-export function normalizeTweet(raw: any, depth = 0): NormalizedTweet | null {
+// 去掉正文里指向引用推文自己的链接：下面已经有它的卡片，X 官网也不显示。
+function dropQuotedLink(text: string, quotedId: string): string {
+  if (!isNumericID(quotedId)) return text;
+  const link = new RegExp(
+    `[ \\t]*https?://(?:(?:www|mobile)\\.)?(?:x|twitter)\\.com/[\\w/]+/status/${quotedId}(?!\\d)(?:[/?#][\\w\\-.~%&=/?#]*)?`,
+    "gi",
+  );
+  return text.replace(link, "").replace(/\n{3,}/g, "\n\n").trim();
+}
+
+export function normalizeTweet(raw: any, depth = 0, inRetweet = false): NormalizedTweet | null {
   let tweet = unwrapTweetObject(raw);
   if (!tweet) return null;
 
@@ -1315,9 +1327,9 @@ export function normalizeTweet(raw: any, depth = 0): NormalizedTweet | null {
     tweet.retweeted_status_results?.result ||
     tweet.legacy?.retweeted_status_results?.result ||
     tweet.legacy?.retweeted_status_result?.result;
-  if (rtRaw && depth === 0) {
+  if (rtRaw && depth === 0 && !inRetweet) {
     const outerAuthor = normalizeUser(tweet.core?.user_results?.result);
-    const inner = normalizeTweet(rtRaw, depth + 1);
+    const inner = normalizeTweet(rtRaw, depth, true); // 原推带的引用要留着
     if (inner) {
       const repostedBy = outerAuthor
         ? outerAuthor.name || (outerAuthor.screenName ? "@" + outerAuthor.screenName : "")
@@ -1396,14 +1408,15 @@ export function normalizeTweet(raw: any, depth = 0): NormalizedTweet | null {
   text = dropReplyMentions(decodeHtmlEntities(text).replace(/[ \t]+\n/g, "\n").trim(), replyMentions);
 
   const selfMediaUrlSet = new Set<string>(mediaShortUrls);
-  const translation = extractGrokTranslation(
+  let translation = extractGrokTranslation(
     tweet.grok_translated_post_with_availability,
     text,
     urls,
     selfMediaUrlSet,
     replyMentions,
   );
-  const translatable = Boolean(tweet.is_translatable);
+  // 只有详情接口给 is_translatable；中文帖子不算，免得点开后正文上方多冒出一行「翻译帖子」
+  const translatable = Boolean(tweet.is_translatable) && !isChineseLang(trimStr(tweet.legacy?.lang));
 
   // 解析媒体：视频 / GIF / 多图
   const photos: NormalizedPhoto[] = [];
@@ -1483,7 +1496,9 @@ export function normalizeTweet(raw: any, depth = 0): NormalizedTweet | null {
   // 引用推文（Quoted Tweet）：保留结构化对象，外层主推文正文与媒体保持纯净
   let quoted: NormalizedQuotedTweet | undefined;
   const quotedRaw =
-    tweet.quoted_tweet_results?.result || tweet.quoted_status_result?.result;
+    tweet.quoted_tweet_results?.result ||
+    tweet.quoted_status_result?.result ||
+    tweet.legacy?.quoted_status_result?.result;
   if (quotedRaw && depth === 0) {
     const q = normalizeTweet(quotedRaw, depth + 1);
     if (q) {
@@ -1494,10 +1509,13 @@ export function normalizeTweet(raw: any, depth = 0): NormalizedTweet | null {
         fullText: q.fullText || q.title,
         posterUrl: q.posterUrl,
         posterAspect: q.posterAspect,
+        photos: q.photos,
         playable: q.playable,
         translation: q.translation,
         translatable: q.translatable,
       };
+      text = dropQuotedLink(text, q.id);
+      if (translation) translation = { ...translation, text: dropQuotedLink(translation.text, q.id) };
     }
   }
 
@@ -1731,6 +1749,11 @@ export function normalizeTweet(raw: any, depth = 0): NormalizedTweet | null {
         tweet.details?.in_reply_to_screen_name ||
         legacy.in_reply_to_screen_name,
     ),
+    inReplyToId: trimStr(
+      tweet.reply_to_results?.rest_id ||
+        tweet.details?.in_reply_to_status_id_str ||
+        legacy.in_reply_to_status_id_str,
+    ),
     replyMentions,
   };
   cacheTweet(normalized);
@@ -1767,12 +1790,15 @@ export function extractTimeline(instructions: any): TimelineResult {
   let nextCursor = "";
   let topCursor = "";
 
-  const pushTweet = (raw: any, pinned = false) => {
+  // above 是对话串模块里上一条的 ID，回复没写明父推文时用它。返回这条的 ID。
+  const pushTweet = (raw: any, pinned = false, above = ""): string => {
     const t = normalizeTweet(raw);
     if (t && !seen.has(t.id)) {
       seen.add(t.id);
+      if (above && !t.inReplyToId) t.inReplyToId = above;
       tweets.push(pinned ? { ...t, pinned: true } : t);
     }
+    return t?.id || "";
   };
 
   const list = Array.isArray(instructions) ? instructions : [];
@@ -1815,6 +1841,8 @@ export function extractTimeline(instructions: any): TimelineResult {
       }
 
       if (Array.isArray(content.items)) {
+        const isThread = trimStr(content.display_type || content.displayType) === "VerticalConversation";
+        let above = "";
         for (const modItem of content.items) {
           const mic = modItem?.item?.itemContent;
           if (!mic || typeof mic !== "object") continue;
@@ -1824,7 +1852,10 @@ export function extractTimeline(instructions: any): TimelineResult {
             continue;
           }
           if (mic.__typename === "TimelineMessagePrompt" || isPromotedEntry(modItem, mic)) continue;
-          if (mic.tweet_results?.result) pushTweet(mic.tweet_results.result, isPin);
+          if (mic.tweet_results?.result) {
+            const id = pushTweet(mic.tweet_results.result, isPin, above);
+            if (isThread) above = id;
+          }
         }
       }
     }
@@ -2440,9 +2471,13 @@ export async function translateTweet(tweetId: string, destLang = ""): Promise<No
   const res = await restGet(path);
   const rawText = trimStr(res?.translation);
   const transUrls = Array.isArray(res?.entities?.urls) ? res.entities.urls : [];
-  const text = dropReplyMentions(
-    normalizeTranslationText(rawText, transUrls, [], new Set<string>()),
-    getCachedTweet(id)?.replyMentions || [],
+  const tweet = getCachedTweet(id);
+  const text = dropQuotedLink(
+    dropReplyMentions(
+      normalizeTranslationText(rawText, transUrls, [], new Set<string>()),
+      tweet?.replyMentions || [],
+    ),
+    tweet?.quoted?.id || "",
   );
   if (!text) {
     throw new Error("twitter: 暂无可用翻译");

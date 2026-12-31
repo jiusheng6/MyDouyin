@@ -506,7 +506,7 @@ export function buildXyw(api: string, dataStr: string, a1: string): string {
   return "XYW_" + b64Std(utf8(JSON.stringify(payloadObj)));
 }
 
-function aesCbcEncrypt(data: ArrayLike<number>, key: ArrayLike<number>, iv: ArrayLike<number>): Bytes {
+function aesCbcEncrypt(data: ArrayLike<number>, key: ArrayLike<number>, iv: Bytes): Bytes {
   const w = aesExpandKeyLocal(key, AES_SBOX_STD);
   let prev = iv.slice(0, 16);
   const out: Bytes = [];

@@ -69,14 +69,14 @@ func (a *app) shareCommentTo(p *commentShare, u dy.Sharee) {
 	}
 	note := strings.TrimSpace(p.note)
 	p.state[u.ID] = "sending"
-	send, v := a.sendShare, p.v
+	send, v, post := a.sendShare, p.v, a.accountPost()
 	a.outbox.add(func() {
 		err := send(v, u)
 		var noteErr error
 		if note != "" && (err == nil || errors.Is(err, dy.ErrShareUnconfirmed)) {
 			noteErr = sendNoteTo(chats, sendDM, u, note)
 		}
-		a.post(func() {
+		post(func() {
 			switch {
 			case errors.Is(err, dy.ErrShareUnconfirmed):
 				p.state[u.ID] = "unconfirmed"

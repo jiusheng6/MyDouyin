@@ -428,7 +428,8 @@ export async function openItem(root, item, signal, modeInfo = null) {
     const target = { ...session, source, id:session.id || card.id, authorId: session.authorId || card.authorId }
     if (panda && session.authorAvatar) actions.append(el('img',{src:image(session.authorAvatar,source),class:'anchor-avatar',alt:'',onerror:e=>e.target.remove()}))
     // For a collection, actions and comments belong to the video being shown.
-    if ((source === 'douyin' && ep?.id) || (source === 'bili' && /^(BV|ep)/.test(ep?.id))) target.id = ep.id
+    if (source === 'hongguo' && ep?.id) target.id = `${card.id}:${ep.id}`
+    else if ((source === 'douyin' && ep?.id) || (source === 'bili' && /^(BV|ep)/.test(ep?.id))) target.id = ep.id
     const author = source === 'tiktok' && target.authorId ? el('a', {
       href: '#feed?' + new URLSearchParams({mode:source, channel:'author:'+target.authorId})
     }, session.author || card.author || '作者主页') :

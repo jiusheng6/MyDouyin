@@ -135,7 +135,7 @@ class SideHoldBoost1070Test {
         holdBoosts(vm, "the left side", at = Offset(0.1f, 0.6f))
         holdBoosts(vm, "the right edge above the rail", at = Offset(0.98f, 0.25f))
         holdBoosts(vm, "the rail's comment button", compose.onNodeWithContentDescription("评论"))
-        holdBoosts(vm, "the rail's share button", compose.onNodeWithContentDescription("分享和更多"))
+        holdBoosts(vm, "the rail's share button", compose.onNodeWithContentDescription(if (vm.playback.session?.source == Mode.HONGGUO) "分享" else "分享和更多"))
     }
 
     private fun phase(vm: AppViewModel) = (vm.remote as? RemoteState.ShortFeed)?.phase

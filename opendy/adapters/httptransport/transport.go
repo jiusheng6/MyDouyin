@@ -32,7 +32,13 @@ func (t *Transport) Do(ctx context.Context, req *sdk.Request) (*sdk.Response, er
 	for k, v := range req.Headers {
 		r.Header.Set(k, v)
 	}
-	resp, err := t.client.Do(r)
+	client := t.client
+	if req.NoRedirect {
+		cp := *t.client
+		cp.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		client = &cp
+	}
+	resp, err := client.Do(r)
 	if err != nil {
 		return nil, err
 	}

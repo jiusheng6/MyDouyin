@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -245,19 +246,23 @@ func (c *Client) lookupAvatar(channelID, name string) (owner, bool) {
 	return owner{}, false
 }
 
-// hydrateAvatars populates missing AuthorAvatar (and ChannelID) on items from
-// channels + the persistent avatar cache, then resolves any remaining missing
+// knownOwners populates missing AuthorAvatar (and ChannelID) on items from
+// channels and the persistent avatar cache, asking nobody.
+func (c *Client) knownOwners(items []Video, channels []SubChannel) {
+	c.rememberSubChannels(channels)
+	c.rememberVideos(items)
+	for i := range items {
+		v := &items[i]
+		if o, ok := c.lookupAvatar(v.ChannelID, v.Author); ok && v.AuthorAvatar == "" {
+			v.setOwner(o)
+		}
+	}
+}
+
+// hydrateAvatars is knownOwners, then resolves any remaining missing
 // channels concurrently with bounded concurrency and a tight timeout.
 func (c *Client) hydrateAvatars(ctx context.Context, items []Video, channels []SubChannel) {
-	if len(channels) > 0 {
-		c.rememberSubChannels(channels)
-	}
-	if len(items) == 0 {
-		return
-	}
-	c.rememberVideos(items)
-
-	// Pass 1: zero-network hydration from channel tabs and persistent cache.
+	c.knownOwners(items, channels)
 	type lookupTarget struct {
 		key       string
 		channelID string
@@ -270,10 +275,6 @@ func (c *Client) hydrateAvatars(ctx context.Context, items []Video, channels []S
 	for i := range items {
 		v := &items[i]
 		if v.AuthorAvatar != "" {
-			continue
-		}
-		if o, ok := c.lookupAvatar(v.ChannelID, v.Author); ok {
-			v.setOwner(o)
 			continue
 		}
 		if v.PlaylistID != "" && v.Author == "" && v.ChannelID == "" {
@@ -300,7 +301,7 @@ func (c *Client) hydrateAvatars(ctx context.Context, items []Video, channels []S
 		return
 	}
 
-	// Pass 2: concurrent lightweight lookup for uncached channels.
+	// Concurrent lightweight lookup for uncached channels.
 	subCtx, cancel := context.WithTimeout(ctx, avatarResolveBudget)
 	defer cancel()
 
@@ -353,15 +354,42 @@ func (c *Client) hydrateAvatars(ctx context.Context, items []Video, channels []S
 		c.saveAvatarCache()
 	}
 
+	c.knownOwners(items, nil)
+}
+
+// nameShorts gives the Shorts of 订阅 their channel's name, which their cards
+// leave out. oEmbed tells it in 1 KB, where /next takes 400 (2026-12-30).
+func (c *Client) nameShorts(ctx context.Context, items []Video) {
+	sem := make(chan struct{}, avatarResolveLimit)
+	var wg sync.WaitGroup
 	for i := range items {
 		v := &items[i]
-		if v.AuthorAvatar != "" {
+		if !v.IsShort || v.Author != "" {
 			continue
 		}
-		if o, ok := c.lookupAvatar(v.ChannelID, v.Author); ok {
-			v.setOwner(o)
+		c.mu.RLock()
+		v.Author = c.shortAuthors[v.ID]
+		c.mu.RUnlock()
+		if v.Author != "" {
+			continue
 		}
+		wg.Go(func() {
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			body, err := c.fetchPage(ctx, "/oembed?format=json&url="+url.QueryEscape("https://www.youtube.com/shorts/"+v.ID))
+			var o struct {
+				Author string `json:"author_name"`
+			}
+			if err != nil || json.Unmarshal([]byte(body), &o) != nil || o.Author == "" {
+				return
+			}
+			v.Author = o.Author
+			c.mu.Lock()
+			c.shortAuthors[v.ID] = o.Author
+			c.mu.Unlock()
+		})
 	}
+	wg.Wait()
 }
 
 func (c *Client) resolveOwnerAvatar(ctx context.Context, channelID, videoID string) owner {
@@ -390,11 +418,16 @@ func (c *Client) resolveOwnerAvatar(ctx context.Context, channelID, videoID stri
 // Uses the persistent avatar cache first, falling back to concurrent TV/WEB
 // watch-next lookups for uncached creators.
 func (c *Client) FillOwners(ctx context.Context, items []Video) {
+	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	if c.cfg.PureWeb {
+		c.nameShorts(ctx, items)
+		c.hydrateAvatars(ctx, items, nil)
+		return
+	}
 	if !c.hasOAuth() {
 		return
 	}
-	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
-	defer cancel()
 	sem := make(chan struct{}, 8)
 	var wg sync.WaitGroup
 	var changedMu sync.Mutex

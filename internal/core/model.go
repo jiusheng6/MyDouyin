@@ -69,6 +69,10 @@ type ModeInfo struct {
 	Layout       string   `json:"layout,omitempty"` // plugin.Manifest.Layout, e.g. "waterfall"
 	// Player is how the plugin asks for its works to be played.
 	Player plugin.PlayerSpec `json:"player,omitzero"`
+	// WebLogins are the login pages a client can show for the mode.
+	WebLogins []WebLogin `json:"webLogins,omitempty"`
+	// QRLogins are a mode's QR logins when it has one per site; AuthState.CanQR tells of the others'.
+	QRLogins []QRLogin `json:"qrLogins,omitempty"`
 }
 
 // Aspect is a card's shape.
@@ -119,9 +123,18 @@ type FilterGroup struct {
 	Options []FilterOption `json:"options"`
 }
 
+const (
+	ShelfHero  = "hero"
+	ShelfTop10 = "top10"
+)
+
 type Shelf struct {
-	ID      string      `json:"id"`
-	Title   string      `json:"title"`
+	ID    string `json:"id"`
+	Title string `json:"title"`
+	// Type is how a plugin's home asks for the section to show: ShelfHero
+	// for the banner on top, ShelfTop10 for a ranked rail (#1828). A client
+	// that does not know it shows a plain shelf.
+	Type    string      `json:"type,omitempty"`
 	Aspect  string      `json:"aspect"`
 	Items   []MediaCard `json:"items"`
 	HasMore bool        `json:"hasMore"`
@@ -139,7 +152,7 @@ type FeedPage struct {
 	// PrevCursor reads the items before Items, in a list opened part way down:
 	// 抖音's author:<id> with the filter at=<video id> (#1390). "" at the top.
 	PrevCursor string `json:"prevCursor,omitempty"`
-	// ItemsError is why Items did not come when the Hero did: 抖音's author:<id>.
+	// ItemsError is why Items did not come when the Hero did: 抖音's and TikTok's author:<id>.
 	// Empty Items without it are all there are.
 	ItemsError *Error `json:"itemsError,omitempty"`
 }
@@ -154,6 +167,10 @@ type Episode struct {
 	Extra       map[string]any `json:"extra"`
 	// Watched marks an episode played through (#773): 红果's and a plugin's (#1432).
 	Watched bool `json:"watched,omitempty"`
+	// Locked marks an episode a plugin lists but cannot play yet, and Note
+	// says why (#1830).
+	Locked bool   `json:"locked,omitempty"`
+	Note   string `json:"note,omitempty"`
 }
 
 type Route struct {
@@ -170,6 +187,7 @@ type Detail struct {
 	Year               string         `json:"year"`
 	Area               string         `json:"area"`
 	Actors             []string       `json:"actors"`
+	Cast               []CastPerson   `json:"cast,omitempty"` // 红果's whole cast, where Actors has two of them (#1817)
 	Routes             []Route        `json:"routes"`
 	ResumeRouteID      string         `json:"resumeRouteId"`
 	ResumeEpisodeIndex int            `json:"resumeEpisodeIndex"`
@@ -183,6 +201,14 @@ type Detail struct {
 	// several of MyTV's sites have (#1411); Notice says why none of them opened.
 	Sources []MediaSource `json:"sources,omitempty"`
 	Notice  string        `json:"notice,omitempty"`
+}
+
+// CastPerson is someone who made a drama: author:<ID> is the feed of their works.
+type CastPerson struct {
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Avatar string `json:"avatar,omitempty"`
+	Role   string `json:"role,omitempty"`
 }
 
 // MediaSource is a title on one site. Its ID is a card id: Detail opens it.
@@ -221,6 +247,9 @@ type Comment struct {
 	// Translatable is whether POST /modes/{mode}/comments/translate has
 	// anything to do for Text: it is not Chinese already.
 	Translatable bool `json:"translatable,omitempty"`
+	// ReplyToReplyID names the reply this comment answers, when known; clients
+	// use it to nest replies under their parent instead of guessing by name.
+	ReplyToReplyID string `json:"replyToReplyId,omitempty"`
 }
 
 // CommentSegment is a run of a comment's text. Kind is "text", "emote"
@@ -264,10 +293,13 @@ type CommentTranslation struct {
 }
 
 type CommentReply struct {
-	ID        string           `json:"id,omitempty"`
-	Author    string           `json:"author"`
-	Avatar    string           `json:"avatar,omitempty"`
-	ReplyTo   string           `json:"replyTo,omitempty"`
+	ID      string `json:"id,omitempty"`
+	Author  string `json:"author"`
+	Avatar  string `json:"avatar,omitempty"`
+	ReplyTo string `json:"replyTo,omitempty"`
+	// ReplyToReplyID names the reply this reply answers, when known.
+	ReplyToReplyID string `json:"replyToReplyId,omitempty"`
+
 	Text      string           `json:"text"`
 	TimeText  string           `json:"timeText,omitempty"`
 	Location  string           `json:"location,omitempty"`
@@ -395,9 +427,11 @@ type PlaySession struct {
 	Cover               string            `json:"cover"`
 	Description         string            `json:"description,omitempty"` // the uploader's description (Bili videos)
 	PubTime             string            `json:"pubTime,omitempty"`     // the day a short video was posted, as 2026-12-13
+	PublishedAt         int64             `json:"publishedAt,omitempty"` // when it was posted, in Unix seconds; 0 where the site gave no time
 	IPLabel             string            `json:"ipLabel,omitempty"`     // the region it was posted from, as 广东, where the site names one
 	AINotice            string            `json:"aiNotice,omitempty"`    // 抖音's words that AI made it or may have, as 作者声明：内容由 AI 生成
 	IsLive              bool              `json:"isLive"`
+	LiveDVR             bool              `json:"liveDvr,omitempty"` // the live stream's playlist holds its past, to seek in
 	IsVertical          bool              `json:"isVertical"`
 	AspectRatio         float64           `json:"aspectRatio"`
 	StreamURL           string            `json:"streamUrl"`
@@ -410,6 +444,7 @@ type PlaySession struct {
 	ResumePositionSec   int               `json:"resumePositionSec"`
 	SkipIntroSec        int               `json:"skipIntroSec"`
 	SkipOutroSec        int               `json:"skipOutroSec"`
+	CanSetSkip          bool              `json:"canSetSkip,omitempty"` // the user sets the two for the title (POST /modes/{mode}/skip)
 	Qualities           []Quality         `json:"qualities"`
 	AudioQualities      []Quality         `json:"audioQualities,omitempty"`
 	AudioTracks         []Quality         `json:"audioTracks,omitempty"` // a dubbed video's languages, when it has more than one
@@ -442,14 +477,21 @@ type SessionPhoto struct {
 	URL    string `json:"url"`
 	Width  int    `json:"width"`
 	Height int    `json:"height"`
+	// LiveURL is a 实况 picture's clip, a silent MP4 of LiveMs, for as long
+	// as the session lives; "" for a picture that is still (#1761).
+	LiveURL string `json:"liveUrl,omitempty"`
+	LiveMs  int    `json:"liveMs,omitempty"`
 }
 
 // DramaInfo is a drama's place among its seasons, SeasonCount 0 for one of
-// a single season, and its score, "" when it has none.
+// a single season, and its score, "" when it has none. A plugin's session with
+// one is a short drama's, for the drama player 红果 has (#1825).
 type DramaInfo struct {
 	SeasonNumber int    `json:"seasonNumber,omitempty"`
 	SeasonCount  int    `json:"seasonCount,omitempty"`
 	Score        string `json:"score,omitempty"`
+	// Producer is the drama's 出品方 when it has an account (#1826).
+	Producer *CastPerson `json:"producer,omitempty"`
 }
 
 // SkipSegment is a stretch of a video: Action is skip or mute over
@@ -551,8 +593,13 @@ type SearchSection struct {
 	Items     []MediaCard `json:"items"`
 	Error     string      `json:"error"`
 	ErrorCode string      `json:"errorCode,omitempty"`
+	// Verify is an Error's, with ErrorCode need_verify (#1748).
+	Verify *VerifyChallenge `json:"verify,omitempty"`
 	// NextCursor pages a single-mode search; "" when there is no more.
-	NextCursor   string   `json:"nextCursor,omitempty"`
+	NextCursor string `json:"nextCursor,omitempty"`
+	// RestCursor fetches the search's other sections, which a client that asked
+	// with staged=1 gets after these (#1690).
+	RestCursor   string   `json:"restCursor,omitempty"`
 	LocalType3   []string `json:"localType3,omitempty"`
 	SkippedType3 []string `json:"skippedType3,omitempty"`
 	// Filters are what a single-mode search can be narrowed by, as a feed's
@@ -670,9 +717,10 @@ type DownloadItem struct {
 	PositionSec int  `json:"positionSec"`
 	DurationSec int  `json:"durationSec"`
 	Watched     bool `json:"watched"`
-	// SkipIntroSec and SkipOutroSec are a PlaySession's.
+	// SkipIntroSec, SkipOutroSec and CanSetSkip are a PlaySession's.
 	SkipIntroSec int    `json:"skipIntroSec"`
 	SkipOutroSec int    `json:"skipOutroSec"`
+	CanSetSkip   bool   `json:"canSetSkip,omitempty"`
 	Error        string `json:"error"`
 	CreatedAt    string `json:"createdAt"`
 	UpdatedAt    string `json:"updatedAt"`

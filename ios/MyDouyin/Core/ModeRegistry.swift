@@ -235,7 +235,7 @@ struct ModeDescriptor: Hashable, Sendable {
         ModeDescriptor(id: .youtube, brandName: "MyYouTube", label: "YouTube", tagline: "纯原生硬解 · 双语字幕与章节", group: .videoCommunity, needsProxy: true),
         ModeDescriptor(id: .renren, brandName: "MyRenren", label: "人人视频", tagline: "美剧、韩剧、日剧、电影与动漫", group: .vodDrama),
         ModeDescriptor(id: .tvbox, brandName: "MyTV", label: "TVBox 影视", shortLabel: "影视", tagline: "订阅源、网盘与 M3U 直播", group: .vodDrama, supportsAccount: false),
-        ModeDescriptor(id: .live, brandName: "MyLive", label: "聚合直播", tagline: "虎牙、斗鱼、B 站、抖音、Twitch、Kick、SOOP 直播", group: .liveHub),
+        ModeDescriptor(id: .live, brandName: "MyLive", label: "聚合直播", tagline: "虎牙、斗鱼、B 站、抖音、Twitch、Kick、SOOP、PandaLive 直播", group: .liveHub),
         ModeDescriptor(id: .fanqie, brandName: "MyFanqie", label: "番茄小说", shortLabel: "番茄", tagline: "免登录直读免费章节与听书", group: .readListen, content: .reader),
         ModeDescriptor(id: .ximalaya, brandName: "MyXimalaya", label: "喜马拉雅", tagline: "有声书与播客 · 后台常驻续播", group: .readListen, content: .audio),
     ].map { ($0.id, $0) })
@@ -258,6 +258,7 @@ final class ModeRegistry: @unchecked Sendable {
     private let lock = NSLock()
     private var plugins: [ModeID: ModeDescriptor] = [:]
     private var pluginOrder: [ModeID] = []
+    private var logins: [ModeID: CoreModeInfo] = [:]
     private var loaded = false
 
     func descriptor(for id: ModeID) -> ModeDescriptor {
@@ -280,7 +281,16 @@ final class ModeRegistry: @unchecked Sendable {
         ModeDescriptor.builtins[id] != nil || lock.withLock { plugins[id] != nil }
     }
 
-    /// Replaces the plugins with GET /api/v1/modes' `isPlugin` entries.
+    /// The login pages of a mode, built-in or plugin: MyLive has two.
+    func webLogins(for id: ModeID) -> [CoreWebLogin] {
+        lock.withLock { logins[id]?.webLogins ?? [] }
+    }
+
+    func qrLogins(for id: ModeID) -> [CoreQRLogin] {
+        lock.withLock { logins[id]?.qrLogins ?? [] }
+    }
+
+    /// Replaces the plugins with GET /api/v1/modes' `isPlugin` entries, and every mode's login pages.
     func update(plugins infos: [CoreModeInfo], iconURL: (String) -> URL?) {
         var next: [ModeID: ModeDescriptor] = [:]
         var order: [ModeID] = []
@@ -292,6 +302,7 @@ final class ModeRegistry: @unchecked Sendable {
         lock.withLock {
             plugins = next
             pluginOrder = order
+            logins = Dictionary(infos.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             loaded = true
         }
     }
@@ -301,6 +312,7 @@ final class ModeRegistry: @unchecked Sendable {
         lock.withLock {
             plugins = [:]
             pluginOrder = []
+            logins = [:]
             loaded = false
         }
     }

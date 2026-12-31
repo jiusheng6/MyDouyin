@@ -1627,10 +1627,7 @@ func (a *app) hubThumb(c *ui.Context, it hub.Item) {
 				})
 			}
 			if it.Progress > 0 && it.Duration > 0 && !it.Live {
-				frac := min(1, float32(it.Progress)/float32(it.Duration))
-				ui.Box(c).Absolute().Left(0).Right(0).Bottom(0).Height(3).Background(ui.RGBA(255, 255, 255, 0.3)).Children(func() {
-					ui.Box(c).Absolute().Left(0).Top(0).Bottom(0).Width(hubThumbW * frac).Background(a.hubSourceColor(it.Source))
-				})
+				a.watchBar(c, watchedFrac(it, 0), a.hubSourceColor(it.Source))
 			}
 		}
 	})

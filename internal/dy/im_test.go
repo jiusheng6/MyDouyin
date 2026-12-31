@@ -460,7 +460,8 @@ func TestChatDecodeMetadata(t *testing.T) {
 		pb(nil).bytes(1, pb(nil).bytes(1, pb(nil).str(1, "single"))).
 			bytes(1, pb(nil).bytes(1, group)).uint(2, 1).uint(3, 10),
 		pb(nil).bytes(1, pb(nil).bytes(1, single)).
-			bytes(1, pb(nil).bytes(1, groupWithMetadata.uint(2, 88))),
+			bytes(1, pb(nil).bytes(1, groupWithMetadata.uint(2, 88))).
+			bytes(1, pb(nil).bytes(1, groupConv(99, "退了的群", "", false, nil))), // not listed (#1747)
 	}
 	calls := 0
 	c := &Client{signer: sign.New(ua), http: &http.Client{Transport: funcRT(func(r *http.Request) (*http.Response, error) {

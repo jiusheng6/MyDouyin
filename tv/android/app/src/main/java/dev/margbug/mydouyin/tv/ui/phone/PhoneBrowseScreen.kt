@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -33,6 +34,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -61,14 +63,18 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.margbug.mydouyin.tv.R
+import dev.margbug.mydouyin.tv.image.savedPost
 import dev.margbug.mydouyin.tv.core.Aspect
 import dev.margbug.mydouyin.tv.core.ChannelKind
 import dev.margbug.mydouyin.tv.core.ChannelTab
 import dev.margbug.mydouyin.tv.core.FeedPage
+import dev.margbug.mydouyin.tv.core.FilterGroup
 import dev.margbug.mydouyin.tv.core.MediaCard
 import dev.margbug.mydouyin.tv.core.Mode
+import dev.margbug.mydouyin.tv.core.SHELF_HERO
+import dev.margbug.mydouyin.tv.core.SHELF_TOP10
 import dev.margbug.mydouyin.tv.core.Shelf
-import dev.margbug.mydouyin.tv.core.WebLoginSite
+import dev.margbug.mydouyin.tv.core.authorAvatarUrl
 import dev.margbug.mydouyin.tv.core.isDynamicPostCard
 import dev.margbug.mydouyin.tv.core.isPhotoNote
 import dev.margbug.mydouyin.tv.core.isHongguoReservation
@@ -85,10 +91,12 @@ import dev.margbug.mydouyin.tv.ui.LocalTouchLayout
 import dev.margbug.mydouyin.tv.ui.Page
 import dev.margbug.mydouyin.tv.ui.StatusMessage
 import dev.margbug.mydouyin.tv.ui.TouchLayout
-import dev.margbug.mydouyin.tv.ui.DOUYIN_RECOMMEND_CHANNELS
+import dev.margbug.mydouyin.tv.ui.DOUYIN_NEARBY
+import dev.margbug.mydouyin.tv.ui.DOUYIN_SWIPE_CHANNELS
 import dev.margbug.mydouyin.tv.ui.canShowDouyinDislike
 import dev.margbug.mydouyin.tv.ui.cardSupportsCreatorMenu
 import dev.margbug.mydouyin.tv.ui.cardSupportsDetailMenu
+import dev.margbug.mydouyin.tv.ui.designsystem.AvatarBadgeView
 import dev.margbug.mydouyin.tv.ui.designsystem.MyDouyinColors
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneBottomSheet
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneHairlineDivider
@@ -97,6 +105,7 @@ import dev.margbug.mydouyin.tv.ui.designsystem.PhoneIcon
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneIconButton
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneIcons
 import dev.margbug.mydouyin.tv.ui.designsystem.PhonePullToRefreshBox
+import dev.margbug.mydouyin.tv.ui.designsystem.PhoneSearchBar
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneSecondaryButton
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneSectionGroup
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneSegmentedControl
@@ -136,6 +145,8 @@ internal sealed interface PhoneBrowseSection {
  * grid so nothing shows twice. [firstPageCount] is how many cards the first page brought: the
  * Top 10 rail is decided on it, so later pages never reshuffle the rail.
  */
+private const val HERO_NAMED_MAX = 8
+
 internal fun phoneBrowseSections(
     mode: Mode,
     tab: ChannelTab,
@@ -154,7 +165,9 @@ internal fun phoneBrowseSections(
         // The banner is for discovery: never over a personal list.
         if (!primary || tab.kind == ChannelKind.MINE || tab.id == "track" || tab.id == "mine") return
         val seen = HashSet<String>()
-        val picked = (listOfNotNull(page.hero) + items).filter { seen.add("${it.source.id}-${it.id}") }.take(limit)
+        // A plugin names its banner's cards; else the first of the channel's.
+        val named = page.shelves.filter { it.type == SHELF_HERO }.flatMap { it.items }
+        val picked = (listOfNotNull(page.hero) + named.ifEmpty { items }).filter { seen.add("${it.source.id}-${it.id}") }.take(if (named.isEmpty()) limit else HERO_NAMED_MAX)
         if (picked.isEmpty()) return
         result += PhoneBrowseSection.Hero(picked)
         val shown = picked.mapTo(HashSet()) { it.id }
@@ -164,7 +177,10 @@ internal fun phoneBrowseSections(
         if (primary && tab.kind != ChannelKind.LIVE && tab.id != "rank" && tab.id != "track") result += PhoneBrowseSection.Resume
     }
     fun shelves() {
-        page.shelves.filter { it.items.isNotEmpty() }.forEach { result += PhoneBrowseSection.Rail(it) }
+        val banner = result.any { it is PhoneBrowseSection.Hero }
+        page.shelves.filter { it.items.isNotEmpty() && !(banner && it.type == SHELF_HERO) }.forEach {
+            result += if (it.type == SHELF_TOP10) PhoneBrowseSection.Top10(it.title, it.items.take(10)) else PhoneBrowseSection.Rail(it)
+        }
     }
     fun top10(title: String, byScore: Boolean = false) {
         val firstPage = firstPageCount - (page.items.size - items.size)
@@ -292,7 +308,9 @@ internal fun PhoneBrowseScreen(
     val tablet = LocalTouchLayout.current == TouchLayout.Tablet
     val channels = vm.channels
     val tab = vm.currentChannel()
-    val immersive = embeddedShortFeed != null && tab?.isImmersiveSwipe(vm.mode) == true && !vm.showsDouyinRecommendGrid(tab.id)
+    // A swipe feed that failed to load says why, with its button, as the other channels do (#1777).
+    val immersive = embeddedShortFeed != null && tab?.isImmersiveSwipe(vm.mode) == true && !vm.showsDouyinRecommendGrid(tab.id) &&
+        vm.feeds[vm.feedKey(vm.mode, tab.id)]?.load !is Load.Failed
     DisposableEffect(immersive) {
         vm.immersiveBrowseChrome = immersive
         onDispose { vm.immersiveBrowseChrome = false }
@@ -432,7 +450,8 @@ private fun EditorialFeed(vm: AppViewModel, tab: ChannelTab) {
             val heroFirst = sections.firstOrNull() is PhoneBrowseSection.Hero
             val filters: () -> Unit = {
                 if (page.filters.isNotEmpty()) item(key = "filters") {
-                    FilterChipBar(
+                    if (mode == Mode.DOUYIN && tab.id == DOUYIN_NEARBY) NearbyCityPicker(page.filters.first(), state.filter["city"].orEmpty(), vm::setFilter)
+                    else FilterChipBar(
                         page.filters,
                         state.filter,
                         filtersExpanded,
@@ -451,7 +470,7 @@ private fun EditorialFeed(vm: AppViewModel, tab: ChannelTab) {
                     PhoneBrowseSection.Resume -> item(key = "resume") {
                         PhoneContinueResumeStrip(vm, Modifier.padding(horizontal = 16.dp))
                     }
-                    is PhoneBrowseSection.Top10 -> item(key = "top10") {
+                    is PhoneBrowseSection.Top10 -> item(key = "top10:$index") {
                         RankedPosterRail(vm, section.title, section.items, onClick = open, onLongClick = longPress)
                     }
                     is PhoneBrowseSection.Rail -> item(key = "rail:${section.shelf.id}:$index") {
@@ -520,6 +539,7 @@ private fun GridHeader(vm: AppViewModel, section: PhoneBrowseSection.Grid) {
 
 @Composable
 private fun ShelfRail(vm: AppViewModel, shelf: Shelf, open: (MediaCard) -> Unit, longPress: (MediaCard) -> Unit, loadMore: () -> Unit) {
+    if (shelf.items.all { it.isUserCard }) return AvatarRail(shelf, open)
     val railStyle = phoneCardStyleFor(vm.mode, hongguoList = false, sample = shelf.items.firstOrNull()).inRail()
     val rowState = rememberLazyListState()
     if (shelf.hasMore) LoadMoreNearEnd(rowState, shelf.id, shelf.cursor, loadMore)
@@ -534,6 +554,26 @@ private fun ShelfRail(vm: AppViewModel, shelf: Shelf, open: (MediaCard) -> Unit,
                     modifier = Modifier.width(railStyle.railWidth),
                     list = shelf.items,
                 )
+            }
+        }
+    }
+}
+
+/** A shelf of accounts, as B 站 动态's 最常访问 (#1827): their pictures in a row, each opening its page. */
+@Composable
+private fun AvatarRail(shelf: Shelf, open: (MediaCard) -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        PhoneSectionHeader(shelf.title)
+        LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            items(shelf.items, key = { it.id }) { card ->
+                Column(
+                    Modifier.width(68.dp).clickable(role = Role.Button) { open(card) },
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    AvatarBadgeView(card.title, url = card.authorAvatarUrl, size = 54.dp)
+                    PhoneText(card.title, style = PhoneTypography.meta, color = MyDouyinColors.current.textSecondary, maxLines = 1)
+                }
             }
         }
     }
@@ -561,7 +601,7 @@ private fun EmptyFeed(vm: AppViewModel, tab: ChannelTab, filter: Map<String, Str
     if (empty.showFanqieLoginActions) {
         StatusMessage(
             empty.message,
-            actionLabel = if (WebLoginSite.forMode(Mode.FANQIE) != null) "网页登录" else "登录番茄小说",
+            actionLabel = if (vm.modeInfo(Mode.FANQIE).webLogins.isNotEmpty()) "网页登录" else "登录番茄小说",
             onAction = { vm.startLogin(Mode.FANQIE, preferWeb = true) },
             secondLabel = "桌面伴侣同步",
             onSecond = { vm.showPage(Page.COMPANION) },
@@ -610,7 +650,7 @@ private fun PhoneDiskBrowser(vm: AppViewModel) {
     }
 }
 
-/** MyTV live: a chip per group and its channels as rows. */
+/** MyTV live: its groups on the left, the chosen one's channels on the right (#1884). */
 @Composable
 private fun PhoneTvboxLive(vm: AppViewModel) {
     val groups = when (val g = vm.liveGroups) {
@@ -620,58 +660,50 @@ private fun PhoneTvboxLive(vm: AppViewModel) {
     }
     if (groups.isEmpty()) return StatusMessage("还没有直播源：在「片库 › 影视源」添加 M3U / TXT 直播源")
     var selected by rememberSaveable { mutableIntStateOf(0) }
-    var pickerOpen by rememberSaveable { mutableStateOf(false) }
     val gi = selected.coerceIn(0, groups.lastIndex)
     val tokens = MyDouyinColors.current
-    Column(Modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
-            PhoneChip(
-                label = "直播源 · ${groups[gi].name} (${groups[gi].channels.size})",
-                selected = false,
-                onClick = { pickerOpen = true },
-                modifier = Modifier.fillMaxWidth(),
-                leadingIcon = PhoneIcons.Sliders,
-                trailingIcon = PhoneIcons.ChevronDown,
-            )
-        }
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = phoneListBottomPadding())) {
+    Row(Modifier.fillMaxSize()) {
+        if (groups.size > 1) PhoneLiveGroupRail(groups.map { it.name to it.channels.size }, gi, { selected = it }, phoneListBottomPadding())
+        val list = key(gi) { rememberLazyListState() }
+        LazyColumn(Modifier.weight(1f).fillMaxHeight(), state = list, contentPadding = PaddingValues(bottom = phoneListBottomPadding())) {
             itemsIndexed(groups[gi].channels, key = { i, ch -> "${ch.id}:$i" }) { ci, ch ->
                 Row(
                     Modifier.fillMaxWidth().clickable(role = Role.Button) { vm.playTvboxLive(groups, gi, ci) }.padding(horizontal = 16.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    PhoneText("${ci + 1}", style = PhoneTypography.tabularMeta(), color = tokens.textTertiary)
+                    PhoneText("${ci + 1}", Modifier.width(28.dp), style = PhoneTypography.tabularMeta(), color = tokens.textTertiary)
                     PhoneText(ch.name, Modifier.weight(1f), style = PhoneTypography.label, maxLines = 1)
                     PhoneIcon(PhoneIcons.Play, null, Modifier.size(14.dp), tint = tokens.textTertiary)
                 }
-                PhoneHairlineDivider(Modifier.padding(start = 48.dp))
+                PhoneHairlineDivider(Modifier.padding(start = 56.dp))
             }
         }
     }
-    if (pickerOpen) {
-        PhoneRootSheet {
-            PhoneBottomSheet(onDismiss = { pickerOpen = false }) {
-                val sheet = this
-                Column(
-                    Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 18.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    PhoneText("选择直播源", style = PhoneTypography.sheetTitle)
-                    LazyColumn(
-                        Modifier.fillMaxWidth().weight(1f, fill = false),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        itemsIndexed(groups, key = { i, g -> "${g.name}:$i" }) { i, group ->
-                            PhoneChip(
-                                label = "${group.name} · ${group.channels.size} 个频道",
-                                selected = i == gi,
-                                onClick = { sheet.dismiss { selected = i; pickerOpen = false } },
-                                modifier = Modifier.fillMaxWidth(),
-                                leadingIcon = PhoneIcons.ListIcon,
-                            )
-                        }
-                    }
+}
+
+/** The left column of a live channel menu (#1884): its groups with their channel counts, opened at the [selected] one. */
+@Composable
+internal fun PhoneLiveGroupRail(groups: List<Pair<String, Int>>, selected: Int, onSelect: (Int) -> Unit, bottomPadding: Dp) {
+    val tokens = MyDouyinColors.current
+    val accent = LocalAccent.current
+    LazyColumn(
+        Modifier.width(if (LocalTouchLayout.current == TouchLayout.Tablet) 180.dp else 112.dp).fillMaxHeight().background(tokens.textPrimary.copy(alpha = 0.04f)),
+        state = rememberLazyListState(initialFirstVisibleItemIndex = (selected - 2).coerceAtLeast(0)),
+        contentPadding = PaddingValues(bottom = bottomPadding),
+    ) {
+        itemsIndexed(groups, key = { i, g -> "${g.first}:$i" }) { i, (name, count) ->
+            val active = i == selected
+            Row(
+                Modifier.fillMaxWidth().height(56.dp).background(if (active) accent.copy(alpha = 0.14f) else Color.Transparent)
+                    .semantics { this.selected = active }
+                    .clickable(role = Role.Tab) { onSelect(i) },
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(Modifier.size(width = 3.dp, height = 24.dp).background(if (active) accent else Color.Transparent))
+                Column(Modifier.weight(1f).padding(start = 11.dp, end = 8.dp)) {
+                    PhoneText(name.ifBlank { "全部" }, style = PhoneTypography.label, color = if (active) accent else tokens.textPrimary, maxLines = 1)
+                    PhoneText("$count", style = PhoneTypography.tabularMeta(), color = tokens.textTertiary)
                 }
             }
         }
@@ -766,10 +798,46 @@ internal fun TabletChannelStrip(vm: AppViewModel) {
     }
 }
 
+/** 同城's city (#1860), a tap on which opens the list of them all: hundreds, so with a search. */
+@Composable
+private fun NearbyCityPicker(cities: FilterGroup, city: String, onSelect: (String, String) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    PhoneChip(
+        label = cities.options.firstOrNull { it.value == city }?.label ?: "选择城市",
+        selected = city.isNotEmpty(),
+        onClick = { open = true },
+        modifier = Modifier.padding(horizontal = 16.dp).semantics { contentDescription = "切换同城城市" },
+        trailingIcon = PhoneIcons.ChevronDown,
+    )
+    if (open) PhoneRootSheet {
+        PhoneBottomSheet(onDismiss = { open = false }, detent = 0.8f) {
+            val sheet = this
+            var query by remember { mutableStateOf("") }
+            PhoneSearchBar(query, { query = it }, "搜索城市", Modifier.fillMaxWidth().padding(horizontal = 16.dp))
+            LazyColumn(Modifier.fillMaxWidth().weight(1f), contentPadding = PaddingValues(16.dp)) {
+                items(cities.options.filter { query.trim() in it.label }, key = { it.value }) { option ->
+                    PhoneText(
+                        option.label,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .semantics { selected = option.value == city }
+                            .clickable(role = Role.RadioButton) {
+                                if (option.value != city) onSelect(cities.key, option.value)
+                                sheet.dismiss()
+                            }
+                            .padding(vertical = 12.dp),
+                        color = if (option.value == city) LocalAccent.current else MyDouyinColors.current.textPrimary,
+                    )
+                }
+            }
+        }
+    }
+}
+
 /** Douyin 推荐's switch between the single-video swipe feed and the grid of videos (#936), in its top bar. */
 @Composable
 internal fun DouyinRecommendViewToggle(vm: AppViewModel) {
-    if (vm.mode != Mode.DOUYIN || vm.channelId !in DOUYIN_RECOMMEND_CHANNELS) return
+    if (vm.mode != Mode.DOUYIN || vm.channelId !in DOUYIN_SWIPE_CHANNELS) return
     val tokens = MyDouyinColors.current
     val grid = vm.douyinRecommendGrid
     PhoneIconButton(
@@ -926,7 +994,7 @@ private fun runCardAction(vm: AppViewModel, action: PhoneCardAction, target: Car
         PhoneCardAction.COLLECT -> vm.toggleCollectCard(card)
         PhoneCardAction.BOOKMARK -> vm.toggleBookmark(card)
         PhoneCardAction.CREATOR -> vm.openCreator(card)
-        PhoneCardAction.COVER -> vm.downloadCover(vm.coverUrl(card))
+        PhoneCardAction.COVER -> vm.downloadCover(vm.coverUrl(card), vm.savedPost(card))
         PhoneCardAction.DISLIKE -> vm.dislikeDouyinVideo(card)
         PhoneCardAction.BLOCK_AUTHOR -> vm.blockDouyinAuthor(card)
         PhoneCardAction.NOT_INTERESTED -> vm.hideYouTube(card, channel = false)

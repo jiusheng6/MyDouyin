@@ -69,11 +69,11 @@ func openMusic(ctx context.Context, url string, opts media.StreamOptions, start,
 func (a *app) prepareAlbum(ctx context.Context, s *slot) {
 	gen, v, cached, open := s.loadGen, s.v, s.cached, a.openMusic
 	opts := a.vodOptions(v)
-	cancel := s.cancel
+	cancel, c := s.cancel, a.c
 	go func() {
 		var fresh *dy.Video
-		if cached && v.ID != "" && a.c != nil && !a.isTikTok() {
-			if fv, err := a.c.Video(v.ID); err == nil && fv.IsAlbum() {
+		if cached && v.ID != "" && c != nil && !a.isTikTok() {
+			if fv, err := c.Video(v.ID); err == nil && fv.IsAlbum() {
 				v, fresh = fv, &fv
 			}
 		}
@@ -95,7 +95,7 @@ func (a *app) prepareAlbum(ctx context.Context, s *slot) {
 				music = quieterMusic{music, g}
 			}
 		}
-		a.post(func() {
+		a.postTab(s, func() {
 			if gen != s.loadGen || s.gone {
 				if music != nil {
 					music.Close()
@@ -271,9 +271,9 @@ func (a *app) refreshAlbum(s *slot) {
 		return
 	}
 	s.photosFresh = true
-	id := s.v.ID
+	id, c := s.v.ID, a.c
 	go func() {
-		v, err := a.c.Video(id)
+		v, err := c.Video(id)
 		a.post(func() {
 			if err == nil && v.IsAlbum() && s.v.ID == id {
 				s.v.Album = v.Album

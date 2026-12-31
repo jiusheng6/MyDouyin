@@ -364,7 +364,7 @@ class TouchShortVideoScaleUiTest {
             val boundsByMode = LinkedHashMap<VideoScaleMode, PlayerBounds>()
             for ((targetMode, expectedResize) in expectedOrder) {
                 val beforeSaves = savedSettings.size
-                composeRule.onNodeWithContentDescription("分享和更多").performClick()
+                composeRule.onNodeWithContentDescription("播放设置").performClick()
                 composeRule.idleMain()
                 assertEquals("$orientationLabel: options panel should open", ShortPhase.OPTIONS, (vm.remote as? RemoteState.ShortFeed)?.phase)
                 composeRule.onNodeWithText("画面缩放").assertExists()

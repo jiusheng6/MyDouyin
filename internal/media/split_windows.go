@@ -704,10 +704,14 @@ func (d *splitDecoder) openLocked(frame int64) error {
 	}
 	d.dec = dec
 	d.pos = frame
-	// The sound may begin before the picture in the segment: what the
-	// picture begins with is at at-start past where the sound does.
-	d.decNext = frame - max(0, int64((at-start+d.split.leadOf(i)).Seconds()*sampleRate))
-	d.hist, d.histAt, d.pending = d.hist[:0], d.decNext, nil
+	// The sound may begin before the picture's clock in the segment, or
+	// after it: then silence comes first.
+	d.decNext = frame + min(splitSkipMax, -int64((at-start+d.split.leadOf(i)).Seconds()*sampleRate))
+	d.hist, d.histAt, d.pending = d.hist[:0], min(frame, d.decNext), nil
+	if gap := d.decNext - frame; gap > 0 {
+		d.hist = append(d.hist, make([]float32, 2*gap)...)
+		d.pending = make([]float32, 2*gap)
+	}
 	return nil
 }
 

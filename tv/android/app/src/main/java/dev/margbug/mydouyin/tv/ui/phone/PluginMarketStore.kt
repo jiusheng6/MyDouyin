@@ -8,6 +8,7 @@ import dev.margbug.mydouyin.tv.core.CoreException
 import dev.margbug.mydouyin.tv.core.ErrorAction
 import dev.margbug.mydouyin.tv.core.ErrorDetail
 import dev.margbug.mydouyin.tv.core.PluginMarketItem
+import dev.margbug.mydouyin.tv.core.PluginMarketResponse
 import dev.margbug.mydouyin.tv.ui.Load
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -61,6 +62,13 @@ internal fun pluginCapabilityLabels(capabilities: List<String>): List<String> =
         }
     }.distinct().sorted()
 
+/** The entries 更新全部 and a subscription's 安装全部 take: never one that would replace an official plugin unasked. */
+internal fun List<PluginMarketItem>.inBatch(state: PluginState): List<PluginMarketItem> = filter { it.pluginState == state && !it.replacesOfficial }
+
+/** The addresses in [text]: one pasted, several, or an exported subscription file. */
+internal fun marketUrlsIn(text: String): List<String> =
+    Regex("""https?://[^\s"'<>,，]+""").findAll(text).map { it.value }.distinct().toList()
+
 /** The market's filter chips. */
 internal enum class PluginFilter(val label: String) {
     ALL("全部"),
@@ -104,6 +112,9 @@ internal class PluginMarketStore(
         private set
     var refreshing by mutableStateOf(false)
         private set
+    /** Why the market or a subscription could not be read at the last load. */
+    var warning by mutableStateOf("")
+        private set
     /** Ids with an install, update or uninstall in flight, [LOCAL_FILE] for a file's. */
     var busy by mutableStateOf<Set<String>>(emptySet())
         private set
@@ -115,8 +126,35 @@ internal class PluginMarketStore(
         }
         if (load is Load.Ready) refreshing = true else load = Load.Loading
         scope.launch {
-            load = runCatching { c.pluginMarket() }.fold({ Load.Ready(it) }, { Load.Failed(errorOf(it)) })
+            runCatching { c.pluginMarket() }.fold(::show) { load = Load.Failed(errorOf(it)) }
             refreshing = false
+        }
+    }
+
+    private fun show(market: PluginMarketResponse) {
+        load = Load.Ready(market.plugins)
+        warning = market.warning
+    }
+
+    /** Installs, or updates, [items] one after another; one that fails does not stop the rest (#1828). */
+    fun installAll(items: List<PluginMarketItem>) = batch(items, "安装") { c, id -> c.installPlugin(id) }
+
+    fun uninstallAll(items: List<PluginMarketItem>) = batch(items, "卸载") { c, id -> c.uninstallPlugin(id) }
+
+    private fun batch(items: List<PluginMarketItem>, verb: String, act: suspend (CoreClient, String) -> Unit) {
+        val c = client ?: return
+        val todo = items.filter { it.id !in busy }
+        if (todo.isEmpty()) return
+        busy = busy + todo.map { it.id }
+        scope.launch {
+            val failed = mutableListOf<String>()
+            for (item in todo) {
+                runCatching { act(c, item.id) }.onFailure { failed += "「${item.label}」${errorOf(it).message}" }
+                busy = busy - item.id
+            }
+            onModesChanged()
+            notify("已$verb ${todo.size - failed.size} 个插件" + if (failed.isEmpty()) "" else "，${failed.size} 个失败：${failed.first()}")
+            runCatching { c.pluginMarket() }.onSuccess(::show)
         }
     }
 
@@ -166,7 +204,7 @@ internal class PluginMarketStore(
         scope.launch {
             try {
                 block()
-                client?.let { c -> runCatching { c.pluginMarket() }.onSuccess { load = Load.Ready(it) } }
+                client?.let { c -> runCatching { c.pluginMarket() }.onSuccess(::show) }
             } finally {
                 busy = busy - id
             }

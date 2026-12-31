@@ -856,13 +856,17 @@ func (l *Live) Pause() {
 	if l.split != nil {
 		// Here, not in Sync: a window out of sight may build no frame
 		// till the video plays again.
+		drift := l.split.lastV - l.split.lastA
+		if l.split.parked {
+			drift = 0 // the sound keeps the time
+		}
 		l.split.parked = false
 		l.split.parkedEnded = false
 		l.split.wakeUntil = time.Time{}
 		l.split.waitingAudio = false
 		l.split.resetPace()
 		l.split.playAt = time.Time{}
-		l.split.resumed.pause(time.Now())
+		l.split.resumed.pause(time.Now(), drift)
 		if l.split.p != nil {
 			l.split.p.Pause()
 		}

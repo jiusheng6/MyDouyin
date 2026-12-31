@@ -29,6 +29,7 @@ import (
 	"time"
 
 	"douyin/internal/media"
+	"douyin/internal/securestore"
 	"douyin/internal/sign"
 )
 
@@ -70,6 +71,13 @@ type Client struct {
 
 	appFeedMu sync.Mutex
 	appFeed   *appFeed // the App's recommendations (appfeed.go), built on first use
+
+	appCommentsMu      sync.Mutex
+	appComments        appCommentAPI // anonymous App comment reader (app_comments.go)
+	appCommentFallback atomic.Bool
+
+	musicVisitorMu    sync.Mutex
+	musicVisitorLogin login // who a music's page is read as without a login (musicVisitor)
 }
 
 const replyPageCooldown = 10 * time.Minute
@@ -846,10 +854,18 @@ func NewGuest(tr *http.Transport) *Client {
 func NewAt(configDir string, tr *http.Transport) (*Client, error) {
 	tr.MaxIdleConns = 32
 	tr.MaxIdleConnsPerHost = 16
+	// The feed, the comments and the rest of www.douyin.com share one HTTP/2
+	// connection. Without a ping, one that goes quiet without closing is used
+	// again and again, and holds each read for the client's whole 60 s (#1882).
+	tr.HTTP2 = &http.HTTP2Config{SendPingTimeout: 5 * time.Second, PingTimeout: 5 * time.Second}
+	return newAt(configDir, tr), nil
+}
+
+func newAt(configDir string, tr http.RoundTripper) *Client {
 	c := &Client{http: &http.Client{Timeout: 60 * time.Second, Transport: tr}, signer: sign.New(ua), configDir: configDir}
 	err := c.ReloadCookies()
 	if err == nil {
-		return c, nil
+		return c
 	}
 	if errors.Is(err, os.ErrNotExist) {
 		log.Print("dy: startup cookies.json missing")
@@ -859,7 +875,7 @@ func NewAt(configDir string, tr *http.Transport) (*Client, error) {
 	if !c.loadCachedDevice() {
 		c.needAnon.Store(true)
 	}
-	return c, nil
+	return c
 }
 
 func defaultConfigDir() (string, error) {
@@ -904,7 +920,7 @@ func (c *Client) SavedCookies() ([]Cookie, error) {
 	if err != nil {
 		return nil, err
 	}
-	raw, err := os.ReadFile(path)
+	raw, err := securestore.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
@@ -1096,6 +1112,10 @@ func (c *Client) callWithLoginContext(ctx context.Context, l login, method, path
 	if extra != "" {
 		q += "&" + extra
 	}
+	isSearch := strings.Contains(path, "/search/")
+	if isSearch && l.uifid != "" && !strings.Contains(q, "uifid=") {
+		q += "&uifid=" + url.QueryEscape(l.uifid)
+	}
 	ms := l.msToken
 	if ms == "" {
 		ms = randString(107, token)
@@ -1110,7 +1130,13 @@ func (c *Client) callWithLoginContext(ctx context.Context, l login, method, path
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
 	}
 	req.Header.Set("User-Agent", ua)
-	req.Header.Set("Referer", "https://www.douyin.com/")
+	if isSearch {
+		req.Header.Set("Referer", "https://www.douyin.com/search/")
+		req.Header.Set("Accept", "application/json, text/plain, */*")
+		req.Header.Set("Accept-Language", "zh-CN,zh;q=0.9")
+	} else {
+		req.Header.Set("Referer", "https://www.douyin.com/")
+	}
 	req.Header.Set("Cookie", l.cookie)
 	if l.uifid != "" {
 		// Douyin's gateway (ArgusSecurityPlugin) refuses a user's posts with 403
@@ -1126,6 +1152,9 @@ func (c *Client) callWithLoginContext(ctx context.Context, l login, method, path
 		}
 	}
 	resp, err := c.http.Do(req)
+	if method == http.MethodGet && connectionLost(err) {
+		resp, err = c.http.Do(req)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -1153,6 +1182,14 @@ func (c *Client) callWithLoginContext(ctx context.Context, l login, method, path
 		err = notJSON(path, resp.Header, b)
 	}
 	return b, err
+}
+
+// connectionLost reports whether err is an HTTP/2 connection closed for an
+// unanswered ping (NewAt), which net/http neither has an error value for nor
+// sends the request again after. Only a GET is sent again: a write may have
+// arrived.
+func connectionLost(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "http2: client connection lost")
 }
 
 // NotJSONError is an answer of status 200 with something else than JSON in it:
@@ -2212,6 +2249,32 @@ func searchVideos(es []searchEntry) []Video {
 	return videos(list)
 }
 
+const postsSearchPath = "/aweme/v1/web/home/search/item/"
+
+func postsSearchQuery(uid, keyword string, offset int) string {
+	return fmt.Sprintf("search_channel=aweme_personal_home_video&search_source=normal_search&search_scene=douyin_search&sort_type=0&publish_time=0&is_filter_search=0&query_correct_type=1&keyword=%s&enable_history=1&offset=%d&count=10&from_user=%s", url.QueryEscape(keyword), offset, url.QueryEscape(uid))
+}
+
+// SearchPostsVerifyPath is SearchPosts's first page as the app's page asks it.
+func SearchPostsVerifyPath(uid, keyword string) string {
+	return pagePath(postsSearchPath, postsSearchQuery(uid, keyword, 0))
+}
+
+// SearchPosts pages through the works found for keyword among those of the
+// user uid (User.UID, not the sec_uid), as the search on their page does.
+func (c *Client) SearchPosts(uid, keyword string) Pager[Video] {
+	type entry struct {
+		Item aweme `json:"item"`
+	}
+	return searchPager(c, postsSearchPath, func(offset int) string { return postsSearchQuery(uid, keyword, offset) }, func(es []entry) []Video {
+		list := make([]aweme, len(es))
+		for i, e := range es {
+			list[i] = e.Item
+		}
+		return videos(list)
+	})
+}
+
 const liveSearchPath = "/aweme/v1/web/live/search/"
 
 func liveSearchQuery(keyword string, offset int) string {
@@ -2305,26 +2368,53 @@ const maxEmptySearchPages = 2
 func searchPager[T any](c *Client, path string, query func(offset int) string, keep func([]T) []Video) Pager[Video] {
 	offset, id, empty := 0, "", 0
 	return pager(func() ([]Video, bool, error) {
-		var r struct {
+		type searchResp struct {
 			searchStatus
 			Data    []T
+			List    []T `json:"aweme_list"` // where an author's page's search has its entries
 			HasMore int `json:"has_more"`
 			Cursor  int `json:"cursor"`
 			Extra   struct {
 				LogID string `json:"logid"`
 			}
 		}
+		var r searchResp
 		q := query(offset)
 		if id != "" {
 			q += "&search_id=" + url.QueryEscape(id)
 		}
-		if err := c.getJSONOrPage(path, q, &r); err != nil {
+		var usedPage bool
+		var err error
+		if c.web != nil && c.onPage() {
+			usedPage = true
+			var pb []byte
+			pb, err = c.pageGet(path, q)
+			err = decodeReply(path, pb, err, &r)
+		} else {
+			usedPage, err = c.getJSONOrPageTracked(path, q, &r)
+		}
+		if !usedPage && c.web != nil && (errors.Is(err, ErrVerify) || (err == nil && r.heldBack())) {
+			// Direct Go HTTP was held back: try lightweight readSignPage before
+			// surfacing ErrVerify; pageFetch aborts cleanly if challenged too.
+			var pr searchResp
+			if pb, perr := c.pageGet(path, q); perr == nil {
+				if derr := decodeReply(path, pb, nil, &pr); derr == nil && !pr.heldBack() {
+					r = pr
+					err = nil
+					usedPage = true
+				}
+			}
+		}
+		if err != nil {
 			return nil, false, err
 		}
 		if r.heldBack() {
 			return nil, false, ErrVerify
 		}
-		out := keep(r.Data)
+		if usedPage {
+			c.KeepReplyPage()
+		}
+		out := keep(append(r.Data, r.List...))
 		if len(out) == 0 {
 			empty++
 		} else {
@@ -2372,19 +2462,44 @@ func (c *Client) SearchMention(name string) (User, error) {
 }
 
 func (c *Client) searchUsers(keyword string) ([]User, bool, error) {
-	var r struct {
+	type usersResp struct {
 		searchStatus
 		HasMore json.RawMessage `json:"has_more"`
 		List    []struct {
 			U profile `json:"user_info"`
 		} `json:"user_list"`
 	}
+	var r usersResp
+	const path = "/aweme/v1/web/discover/search/"
 	q := "search_channel=aweme_user_web&search_source=normal_search&query_correct_type=1&is_filter_search=0&from_group_id=&offset=0&count=10&keyword=" + url.QueryEscape(keyword)
-	if err := c.getJSONOrPage("/aweme/v1/web/discover/search/", q, &r); err != nil {
+	var usedPage bool
+	var err error
+	if c.web != nil && c.onPage() {
+		usedPage = true
+		var pb []byte
+		pb, err = c.pageGet(path, q)
+		err = decodeReply(path, pb, err, &r)
+	} else {
+		usedPage, err = c.getJSONOrPageTracked(path, q, &r)
+	}
+	if !usedPage && c.web != nil && (errors.Is(err, ErrVerify) || (err == nil && r.heldBack())) {
+		var pr usersResp
+		if pb, perr := c.pageGet(path, q); perr == nil {
+			if derr := decodeReply(path, pb, nil, &pr); derr == nil && !pr.heldBack() {
+				r = pr
+				err = nil
+				usedPage = true
+			}
+		}
+	}
+	if err != nil {
 		return nil, false, err
 	}
 	if r.heldBack() {
 		return nil, false, ErrVerify
+	}
+	if usedPage {
+		c.KeepReplyPage()
 	}
 	out := make([]User, len(r.List))
 	for i, x := range r.List {
@@ -2946,6 +3061,7 @@ type Comment struct {
 	Avatar                  string // the author's picture
 	ReplyTo                 string // in a reply to a reply, whom it answers
 	ReplyToID               string // the answered user's sec_uid, when Douyin includes it
+	ReplyToReplyID          string // the comment/reply this reply answers (reply_to_reply_id), for nesting
 	Likes, Replies          int
 	Time                    time.Time
 	Liked                   bool         // the user logged in has liked it
@@ -2967,14 +3083,15 @@ type comment struct {
 		SecUID   string `json:"sec_uid"`
 		Avatar   addr   `json:"avatar_thumb"`
 	}
-	Likes         int    `json:"digg_count"`
-	Replies       int    `json:"reply_comment_total"`
-	Time          int64  `json:"create_time"`
-	Place         string `json:"ip_label"`
-	ReplyTo       string `json:"reply_to_username"`
-	ReplyToSecUID string `json:"reply_to_user_sec_id"`
-	Digged        int    `json:"user_digged"`
-	Images        []struct {
+	Likes          int    `json:"digg_count"`
+	Replies        int    `json:"reply_comment_total"`
+	Time           int64  `json:"create_time"`
+	Place          string `json:"ip_label"`
+	ReplyTo        string `json:"reply_to_username"`
+	ReplyToSecUID  string `json:"reply_to_user_sec_id"`
+	ReplyToReplyID flexID `json:"reply_to_reply_id"`
+	Digged         int    `json:"user_digged"`
+	Images         []struct {
 		Medium addr `json:"medium_url"`
 		Thumb  addr `json:"thumb_url"`
 		Origin addr `json:"origin_url"`
@@ -2984,8 +3101,11 @@ type comment struct {
 }
 
 func (x comment) comment() Comment {
+	if x.ReplyToReplyID == "0" { // a reply to the thread's own comment
+		x.ReplyToReplyID = ""
+	}
 	cm := Comment{ID: string(x.CID), Author: x.User.Nickname, AuthorID: x.User.SecUID, Avatar: x.User.Avatar.first(), Text: x.Text, Place: x.Place,
-		ReplyTo: x.ReplyTo, ReplyToID: x.ReplyToSecUID,
+		ReplyTo: x.ReplyTo, ReplyToID: x.ReplyToSecUID, ReplyToReplyID: string(x.ReplyToReplyID),
 		Likes: x.Likes, Replies: x.Replies, Time: time.Unix(x.Time, 0), Liked: x.Digged != 0, Links: x.links()}
 	for _, r := range x.Shown {
 		cm.Shown = append(cm.Shown, string(r.CID))
@@ -3089,16 +3209,40 @@ func (c *Client) CommentsAt(videoID, target string) Pager[Comment] {
 		if cursor == 0 {
 			id = target
 		}
+		prev := cursor
 		q := fmt.Sprintf("aweme_id=%s&cursor=%d&count=20&item_type=0&insert_ids=%s&whale_cut_token=&cut_version=1&rcFT=", url.QueryEscape(videoID), cursor, url.QueryEscape(id))
 		defer func() { err = c.heldBack(err, path, q) }()
-		usedPage, err := c.getJSONOrPageTracked(path, q, &r)
-		if errors.Is(err, ErrVerify) && !usedPage && c.web != nil {
-			// As for Replies, the page may still be answered where the client is
-			// held back: only held back there too is the verification shown (#1507).
-			usedPage = true
-			var b []byte
-			b, err = c.pageGet(path, q)
-			err = decodeReply(path, b, err, &r)
+		var usedPage bool
+		if c.appCommentFallbackOn(target) {
+			// Try pure-Go direct web HTTP first; if held back or refused, switch to
+			// pure-Go anonymous App comments BEFORE spawning a heavy WebView pageGet.
+			b, directErr := c.callWithLogin(c.requestCookies(), "GET", path, q, "")
+			err = decodeReply(path, b, directErr, &r)
+			if err != nil {
+				if cs, more, ok := c.appCommentsFallback(videoID, "", prev, &cursor); ok {
+					return cs, more, nil
+				}
+				// App fallback also failed: try WebView pageGet if available, else
+				// surface the original web error (e.g. ErrVerify).
+				if c.web != nil {
+					usedPage = true
+					var pb []byte
+					pb, perr := c.pageGet(path, q)
+					if derr := decodeReply(path, pb, perr, &r); derr == nil {
+						err = nil
+					}
+				}
+			}
+		} else {
+			usedPage, err = c.getJSONOrPageTracked(path, q, &r)
+			if errors.Is(err, ErrVerify) && !usedPage && c.web != nil {
+				// As for Replies, the page may still be answered where the client is
+				// held back: only held back there too is the verification shown (#1507).
+				usedPage = true
+				var b []byte
+				b, err = c.pageGet(path, q)
+				err = decodeReply(path, b, err, &r)
+			}
 		}
 		if err != nil {
 			return nil, false, err
@@ -3132,7 +3276,7 @@ const repliesPath = "/aweme/v1/web/comment/list/reply/"
 func (c *Client) RepliesAt(videoID, commentID, target string) Pager[Comment] {
 	const path = repliesPath
 	cursor := 0
-	return pager(func() (_ []Comment, _ bool, err error) {
+	fetchWeb := func() (_ []Comment, _ bool, err error) {
 		q := fmt.Sprintf("item_id=%s&comment_id=%s&cut_version=1&cursor=%d&count=20&item_type=0", url.QueryEscape(videoID), url.QueryEscape(commentID), cursor)
 		if cursor == 0 && target != "" {
 			q += "&insert_ids=" + url.QueryEscape(target)
@@ -3156,12 +3300,6 @@ func (c *Client) RepliesAt(videoID, commentID, target string) Pager[Comment] {
 					if (!errors.Is(err, ErrVerify) && !gateway) || c.web == nil {
 						return nil, false, err
 					}
-					// Douyin holds back every reply the client asks once it wants
-					// its verification (2026-12-06: 6 of 6, verifyFp or not), and
-					// refuses logins lacking UIFID with 403 (#862), while giving
-					// them to the page that passed it: the page is asked, and only
-					// held back there too is it ErrVerify, the verification shown
-					// (#256, #1325). KeepReplyPage is set only once the page answers.
 					if b, err = c.pageGet(path, q); err != nil {
 						return nil, false, err
 					}
@@ -3192,7 +3330,7 @@ func (c *Client) RepliesAt(videoID, commentID, target string) Pager[Comment] {
 			usedPage = true
 		}
 		if len(b) == 0 {
-			return nil, false, errors.New("抖音没给回复，可能要重新扫码登录")
+			return nil, false, errRepliesEmpty
 		}
 		var r struct {
 			status
@@ -3220,6 +3358,39 @@ func (c *Client) RepliesAt(videoID, commentID, target string) Pager[Comment] {
 		more := r.HasMore != 0 && r.Cursor > cursor
 		cursor = r.Cursor
 		return out, more, nil
+	}
+	return pager(func() ([]Comment, bool, error) {
+		prev := cursor
+		if c.appCommentFallbackOn(target) {
+			// Try pure-Go direct guarded HTTP first without spawning a WebView;
+			// if guard is missing or Douyin holds it back, use pure-Go anonymous
+			// App replies BEFORE touching WebView/RefreshGuard.
+			q := fmt.Sprintf("item_id=%s&comment_id=%s&cut_version=1&cursor=%d&count=20&item_type=0", url.QueryEscape(videoID), url.QueryEscape(commentID), prev)
+			if h, herr := c.guardHeaders(path, c.now()); herr == nil {
+				if b, cerr := c.call("GET", path, q, "", h); cerr == nil && len(b) > 0 {
+					var r struct {
+						status
+						List       []comment       `json:"comments"`
+						Cursor     int             `json:"cursor"`
+						HasMore    int             `json:"has_more"`
+						VerifyData json.RawMessage `json:"verify_data"`
+					}
+					if json.Unmarshal(b, &r) == nil && !hasVerifyData(r.VerifyData) && r.Code == 0 {
+						out := make([]Comment, len(r.List))
+						for i, x := range r.List {
+							out[i] = x.comment()
+						}
+						more := r.HasMore != 0 && r.Cursor > prev
+						cursor = r.Cursor
+						return out, more, nil
+					}
+				}
+			}
+			if rs, more, ok := c.appCommentsFallback(videoID, commentID, prev, &cursor); ok {
+				return rs, more, nil
+			}
+		}
+		return fetchWeb()
 	})
 }
 
@@ -4096,11 +4267,38 @@ func (e *liveRefusedError) Error() string { return "dy: " + e.path + " " + e.sta
 // through at once (#947), so either is retried once with one.
 func (c *Client) liveWebGet(ctx context.Context, path, encoded, referer string) ([]byte, error) {
 	get := func(ttwid string) ([]byte, error) {
+		sig := ""
+		if c.signer != nil {
+			sig = c.signer.Sign(encoded, "")
+		}
+		address := "https://live.douyin.com" + path + "?" + encoded
+		if sig != "" {
+			address += "&a_bogus=" + url.QueryEscape(sig)
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("User-Agent", ua)
+		req.Header.Set("Referer", "https://live.douyin.com/"+referer)
 		cookie := liveACNonce
 		if ttwid != "" {
 			cookie = ttwid + "; " + liveACNonce
 		}
-		return c.liveWebGetAs(ctx, cookie, path, encoded, referer)
+		req.Header.Set("Cookie", cookie)
+		resp, err := c.http.Do(req)
+		if err != nil {
+			return nil, err
+		}
+		defer resp.Body.Close()
+		b, err := io.ReadAll(resp.Body)
+		if err != nil {
+			return nil, err
+		}
+		if resp.StatusCode != http.StatusOK {
+			return nil, &liveRefusedError{path, resp.Status}
+		}
+		return bytes.TrimSpace(b), nil
 	}
 
 	ttwid := c.liveAnonTTWID(ctx, "")
@@ -4115,44 +4313,6 @@ func (c *Client) liveWebGet(ctx context.Context, path, encoded, referer string) 
 	return b, err
 }
 
-// liveWebGetAs reads path of live.douyin.com once, with cookie as it is.
-func (c *Client) liveWebGetAs(ctx context.Context, cookie, path, encoded, referer string) ([]byte, error) {
-	sig := ""
-	if c.signer != nil {
-		sig = c.signer.Sign(encoded, "")
-	}
-	address := "https://live.douyin.com" + path + "?" + encoded
-	if sig != "" {
-		address += "&a_bogus=" + url.QueryEscape(sig)
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("User-Agent", ua)
-	req.Header.Set("Referer", "https://live.douyin.com/"+referer)
-	req.Header.Set("Cookie", cookie)
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	b, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
-	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, &liveRefusedError{path, resp.Status}
-	}
-	return bytes.TrimSpace(b), nil
-}
-
-const liveEnterPath = "/webcast/room/web/enter/"
-
-func liveEnterQuery(webRID string) string {
-	return liveWebQuery + "&enter_from=web_live&cookie_enabled=true&screen_width=1920&screen_height=1080&browser_language=zh-CN&browser_platform=Win32&browser_name=Chrome&browser_version=130.0.0.0&web_rid=" + url.QueryEscape(webRID)
-}
-
 // LiveRoom fetches fresh live room details and H.264 HLS streams for webRID
 // from live.douyin.com/webcast/room/web/enter/. A room the web will not show
 // (viewers on mic, a mode only the app plays) comes back on air with no
@@ -4161,7 +4321,8 @@ func (c *Client) LiveRoom(ctx context.Context, webRID string) (Video, error) {
 	if webRID == "" {
 		return Video{}, errors.New("dy: empty live web_rid")
 	}
-	b, err := c.liveWebGet(ctx, liveEnterPath, liveEnterQuery(webRID), webRID)
+	encoded := liveWebQuery + "&enter_from=web_live&cookie_enabled=true&screen_width=1920&screen_height=1080&browser_language=zh-CN&browser_platform=Win32&browser_name=Chrome&browser_version=130.0.0.0&web_rid=" + url.QueryEscape(webRID)
+	b, err := c.liveWebGet(ctx, "/webcast/room/web/enter/", encoded, webRID)
 	if err != nil {
 		return Video{}, err
 	}

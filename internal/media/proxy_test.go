@@ -1022,8 +1022,10 @@ func TestLoopbackLiveFLVMediaRequests(t *testing.T) {
 		t.Fatalf("expected only a playlist request, got %d media requests", route.mediaRequests.Load())
 	}
 	line, _ := route.stallDiagnostic("waiting")
-	if !strings.Contains(line, " requests=1 media_requests=0 upstream_bytes=0 self_probe=(ok)") {
-		t.Fatalf("before FLV init: %s", line)
+	if !strings.Contains(line, " requests=1 media_requests=0 upstream_bytes=") ||
+		!strings.Contains(line, " self_probe=(ok)") ||
+		route.bytesRead.Load() == 0 {
+		t.Fatalf("before FLV init: %s (bytesRead=%d)", line, route.bytesRead.Load())
 	}
 	get(t, strings.TrimSuffix(u, "stream.m3u8")+"flv/init0.mp4")
 	if route.mediaUnreached() || route.requests.Load() != 2 || route.mediaRequests.Load() != 1 {

@@ -1,31 +1,30 @@
 package dev.margbug.mydouyin.tv.ui
 
+import android.view.KeyEvent as AndroidKeyEvent
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusRestorer
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.KeyEventType
-import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
@@ -35,7 +34,6 @@ import androidx.compose.ui.unit.dp
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import dev.margbug.mydouyin.tv.core.CompanionPeer
-import dev.margbug.mydouyin.tv.ui.theme.LocalAccent
 import dev.margbug.mydouyin.tv.ui.theme.TvColors
 import java.net.Inet4Address
 import java.net.NetworkInterface
@@ -53,10 +51,11 @@ sealed interface ManualAddressResult {
     data class Invalid(val message: String) : ManualAddressResult
 }
 
-private const val MAX_MANUAL_ADDR_LEN = 64
+/** Room for the longest domain name with its scheme and port. */
+internal const val MAX_MANUAL_ADDR_LEN = 270
 
 /**
- * Parses a manually entered desktop address ("192.168.31.88:54321" or "192.168.31.88").
+ * Parses a manually entered desktop address ("192.168.31.88:54321", "192.168.31.88" or "nas.example.com:54321").
  * Leaving out the port produces port = 0 so the Go core probes UDP 43219 for the live port.
  */
 internal fun parseManualCompanionAddress(raw: String): ManualAddressResult {
@@ -77,13 +76,13 @@ internal fun parseManualCompanionAddress(raw: String): ManualAddressResult {
     if (s.startsWith("[")) {
         val close = s.indexOf(']')
         if (close <= 1) {
-            return ManualAddressResult.Invalid("地址格式不对，请填写 IP 或 IP:端口")
+            return ManualAddressResult.Invalid("地址格式不对，请填写 IP:端口或域名:端口")
         }
         hostPart = s.substring(1, close)
         val rest = s.substring(close + 1)
         if (rest.isNotEmpty()) {
             if (!rest.startsWith(":")) {
-                return ManualAddressResult.Invalid("地址格式不对，请填写 IP 或 IP:端口")
+                return ManualAddressResult.Invalid("地址格式不对，请填写 IP:端口或域名:端口")
             }
             val parsedPort = rest.substring(1).toIntOrNull()
             if (parsedPort == null || parsedPort !in 1..65535) {
@@ -104,21 +103,21 @@ internal fun parseManualCompanionAddress(raw: String): ManualAddressResult {
             port = parsedPort
         } else if (colonCount > 1) {
             if (!isSimpleIpv6(s)) {
-                return ManualAddressResult.Invalid("地址格式不对，请填写 IP 或 IP:端口")
+                return ManualAddressResult.Invalid("地址格式不对，请填写 IP:端口或域名:端口")
             }
             hostPart = s
         }
     }
 
     if (hostPart.isEmpty() || hostPart.any { it.isWhitespace() || it == '/' || it == '?' || it == '#' }) {
-        return ManualAddressResult.Invalid("地址格式不对，请填写 IP 或 IP:端口")
+        return ManualAddressResult.Invalid("地址格式不对，请填写 IP:端口或域名:端口")
     }
     if (hostPart.all { it.isDigit() || it == '.' }) {
         if (!isValidIpv4(hostPart)) {
             return ManualAddressResult.Invalid("IP 地址格式不对，应为 4 段数字，例如 192.168.31.88")
         }
     } else if (!isSimpleIpv6(hostPart) && !isValidHostname(hostPart)) {
-        return ManualAddressResult.Invalid("地址格式不对，请填写 IP 或 IP:端口")
+        return ManualAddressResult.Invalid("地址格式不对，请填写 IP:端口或域名:端口")
     }
 
     val label = if (port > 0) "$hostPart:$port" else hostPart
@@ -178,21 +177,16 @@ private fun detectLocalLanPrefixes(): List<String> = runCatching {
     ).mapNotNull(::lanPrefixFromIpv4).distinct().take(2)
 }.getOrDefault(emptyList())
 
-private fun hardwareKeyToManualChar(key: Key, shift: Boolean): String? = when (key) {
-    Key.Zero, Key.NumPad0 -> "0"
-    Key.One, Key.NumPad1 -> "1"
-    Key.Two, Key.NumPad2 -> "2"
-    Key.Three, Key.NumPad3 -> "3"
-    Key.Four, Key.NumPad4 -> "4"
-    Key.Five, Key.NumPad5 -> "5"
-    Key.Six, Key.NumPad6 -> "6"
-    Key.Seven, Key.NumPad7 -> "7"
-    Key.Eight, Key.NumPad8 -> "8"
-    Key.Nine, Key.NumPad9 -> "9"
-    Key.Period, Key.NumPadDot -> "."
-    Key.Semicolon -> if (shift) ":" else null
-    Key.Backspace, Key.Delete -> "删除"
-    else -> null
+/** What a number remote or a keyboard types here, 删除 for a backspace, or null for a key that types nothing. */
+private fun hardwareKeyToManualChar(e: KeyEvent): String? {
+    val native = e.nativeKeyEvent
+    return when (val code = native.keyCode) {
+        AndroidKeyEvent.KEYCODE_DEL, AndroidKeyEvent.KEYCODE_FORWARD_DEL -> "删除"
+        // With no Num Lock held these say they type nothing.
+        in AndroidKeyEvent.KEYCODE_NUMPAD_0..AndroidKeyEvent.KEYCODE_NUMPAD_9 -> "${code - AndroidKeyEvent.KEYCODE_NUMPAD_0}"
+        AndroidKeyEvent.KEYCODE_NUMPAD_DOT -> "."
+        else -> native.unicodeChar.takeIf { native.isPrintingKey && it in '!'.code..'~'.code }?.toChar()?.toString()
+    }
 }
 
 private val MANUAL_KEY_ROWS = listOf(
@@ -200,7 +194,12 @@ private val MANUAL_KEY_ROWS = listOf(
     listOf("7", "8", "9", "0", ".", ":"),
 )
 
-/** D-pad and touch friendly manual IP[:port] entry pad for Companion pairing. */
+internal const val MANUAL_ADDRESS_LABEL = "电脑地址"
+
+/**
+ * The TV's manual address entry for Companion pairing: number keys on screen for an IP, and a text box above them
+ * that OK opens the TV's input method in, for a domain name (#1712). A phone has a page of its own.
+ */
 @Composable
 internal fun ManualCompanionPad(
     value: String,
@@ -210,13 +209,12 @@ internal fun ManualCompanionPad(
     onConfirm: (CompanionPeer) -> Unit,
     onCancel: () -> Unit,
 ) {
-    val isTv = LocalIsTv.current
-    val accent = LocalAccent.current
     val prefixes = remember { detectLocalLanPrefixes().ifEmpty { listOf("192.168.") } }
     val firstFocus = remember { FocusRequester() }
+    var fieldFocused by remember { mutableStateOf(false) }
 
-    fun submit() {
-        when (val res = parseManualCompanionAddress(value)) {
+    fun submit(address: String) {
+        when (val res = parseManualCompanionAddress(address)) {
             is ManualAddressResult.Invalid -> onError(res.message)
             is ManualAddressResult.Valid -> {
                 onError("")
@@ -243,13 +241,11 @@ internal fun ManualCompanionPad(
                     onCancel()
                     return@onPreviewKeyEvent true
                 }
-                if (isTv) {
-                    val ch = hardwareKeyToManualChar(e.key, e.isShiftPressed)
-                    if (ch != null) {
-                        onError("")
-                        onValueChange(applyManualKey(value, ch))
-                        return@onPreviewKeyEvent true
-                    }
+                val ch = if (fieldFocused) null else hardwareKeyToManualChar(e)
+                if (ch != null) {
+                    onError("")
+                    onValueChange(applyManualKey(value, ch))
+                    return@onPreviewKeyEvent true
                 }
                 false
             },
@@ -257,52 +253,23 @@ internal fun ManualCompanionPad(
     ) {
         Text("手动输入电脑地址", style = MaterialTheme.typography.titleMedium, color = TvColors.text)
         Text(
-            "填写电脑「设置 › 客厅伴侣服务」里显示的 IP:端口（如 192.168.31.88:54321），也可只填 IP 自动查端口。",
+            "填写电脑「设置 › 客厅伴侣服务」里显示的 IP:端口（如 192.168.31.88:54321），也可只填 IP 自动查端口。用域名时选中下面的输入框按确认键，用电视输入法填「域名:端口」。",
             style = MaterialTheme.typography.bodySmall,
             color = TvColors.textDim,
         )
-        if (isTv) {
-            Text(
-                value.ifEmpty { "例如 ${prefixes.first()}88:54321（遥控器方向键或数字键输入）" },
-                style = MaterialTheme.typography.titleMedium,
-                color = if (value.isEmpty()) TvColors.textFaint else TvColors.text,
-                maxLines = 1,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(TvColors.ground, RoundedCornerShape(10.dp))
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
-            )
-        } else {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(TvColors.ground, RoundedCornerShape(10.dp))
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                contentAlignment = Alignment.CenterStart,
-            ) {
-                BasicTextField(
-                    value = value,
-                    onValueChange = {
-                        onError("")
-                        onValueChange(it.take(MAX_MANUAL_ADDR_LEN))
-                    },
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 28.dp).focusRequester(firstFocus),
-                    singleLine = true,
-                    textStyle = MaterialTheme.typography.titleMedium.copy(color = TvColors.text),
-                    cursorBrush = SolidColor(accent),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Done),
-                    keyboardActions = KeyboardActions(onDone = { submit() }),
-                    decorationBox = { field ->
-                        Box(contentAlignment = Alignment.CenterStart) {
-                            if (value.isEmpty()) {
-                                Text("例如 ${prefixes.first()}88:54321（也可只填 IP）", color = TvColors.textFaint, style = MaterialTheme.typography.bodyMedium)
-                            }
-                            field()
-                        }
-                    },
-                )
-            }
-        }
+        TvImeField(
+            text = value,
+            onText = {
+                onError("")
+                onValueChange(it.take(MAX_MANUAL_ADDR_LEN))
+            },
+            placeholder = "例如 ${prefixes.first()}88:54321 或 nas.example.com:54321",
+            label = MANUAL_ADDRESS_LABEL,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Done),
+            onFocus = { fieldFocused = it },
+            onSubmit = { submit(it) },
+            enterOpens = true,
+        )
         if (error.isNotEmpty()) {
             Text(error, color = TvColors.danger, style = MaterialTheme.typography.bodySmall)
         }
@@ -315,7 +282,7 @@ internal fun ManualCompanionPad(
                         onError("")
                         onValueChange(prefix)
                     },
-                    modifier = if (isTv && idx == 0) Modifier.focusRequester(firstFocus) else Modifier,
+                    modifier = if (idx == 0) Modifier.focusRequester(firstFocus) else Modifier,
                 )
             }
         }
@@ -338,7 +305,7 @@ internal fun ManualCompanionPad(
                 onError("")
                 onValueChange("")
             })
-            PillButton("下一步：输入配对码", ::submit, selected = true)
+            PillButton("下一步：输入配对码", { submit(value) }, selected = true)
             PillButton("取消", onCancel)
         }
     }

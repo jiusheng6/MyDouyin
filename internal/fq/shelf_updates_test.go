@@ -9,6 +9,37 @@ import (
 	"testing"
 )
 
+// A check the visit's time runs out on counts as none, so the next visit tells of the new chapter (#1839).
+func TestShelfCheckCutShortRunsAgain(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) == 1 {
+			cancel()
+			<-r.Context().Done()
+			return
+		}
+		fmt.Fprint(w, `{"code":0,"data":{"chapterListWithVolume":[[{"itemId":"101","title":"一"},{"itemId":"102","title":"二"}]]}}`)
+	}))
+	defer srv.Close()
+	cfg := DefaultConfig(t.TempDir())
+	cfg.DisableAppChannel, cfg.DisableOHG = true, true
+	cfg.WebBaseURL, cfg.HTTPClient = srv.URL, srv.Client()
+	s, err := NewService(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if _, err := s.AddToShelf(ShelfItem{BookID: "7100000001", ChapterTotal: 1}); err != nil {
+		t.Fatal(err)
+	}
+	s.CheckShelfUpdates(ctx)
+	s.CheckShelfUpdates(context.Background())
+	if it := s.ListShelf()[0]; !it.HasUpdate {
+		t.Fatalf("no update told after a check cut short: %+v", it)
+	}
+}
+
 func TestShelfUpdateBaselineAndAcknowledgement(t *testing.T) {
 	var calls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

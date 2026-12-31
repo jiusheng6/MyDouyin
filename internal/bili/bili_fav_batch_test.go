@@ -2,6 +2,7 @@ package bili
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -27,7 +28,7 @@ func TestFavResourcesKeepsExpiredItemsAndPagination(t *testing.T) {
 				}
 				_, _ = fmt.Fprintf(w, `{"code":0,"data":{"has_more":true,"medias":[%s]}}`, strings.Join(items, ","))
 			case "2":
-				_, _ = w.Write([]byte(`{"code":0,"data":{"has_more":false,"medias":[{"id":2001,"bvid":"BV1attr00001","title":"非零attr失效","attr":1},{"id":2002,"bvid":"BV1good00001","title":"正常视频","attr":0,"duration":95,"upper":{"mid":88,"name":"UP甲"},"cnt_info":{"play":123,"danmaku":4,"collect":5}}]}}`))
+				_, _ = w.Write([]byte(`{"code":0,"data":{"has_more":false,"medias":[{"id":2001,"bvid":"BV1attr00001","title":"已失效视频","attr":1},{"id":2002,"bvid":"BV1good00001","title":"正常视频","attr":0,"duration":95,"upper":{"mid":88,"name":"UP甲"},"cnt_info":{"play":123,"danmaku":4,"collect":5}}]}}`))
 			default:
 				_, _ = w.Write([]byte(`{"code":0,"data":{"has_more":false,"medias":[]}}`))
 			}
@@ -62,7 +63,7 @@ func TestFavResourcesKeepsExpiredItemsAndPagination(t *testing.T) {
 		t.Fatalf("page 2: len=%d more=%v, want 2 / false", len(p2), more2)
 	}
 	if !p2[0].Invalid || p2[0].AID != 2001 || p2[0].BVID != "BV1attr00001" {
-		t.Fatalf("p2[0] = %+v, want Invalid=true for attr!=0", p2[0])
+		t.Fatalf("p2[0] = %+v, want Invalid=true for a blanked title", p2[0])
 	}
 	if p2[1].Invalid || p2[1].AID != 2002 || p2[1].BVID != "BV1good00001" || p2[1].Title != "正常视频" {
 		t.Fatalf("p2[1] = %+v, want valid video", p2[1])
@@ -171,5 +172,27 @@ func TestFavBatchOperationsFormParamsCSRFAndErrors(t *testing.T) {
 	}
 	if err := c.CleanInvalidFavResources(ctx, 501); err == nil || !strings.Contains(err.Error(), "-111") {
 		t.Fatalf("expected -111 API error, got %v", err)
+	}
+}
+
+// #1794: a favorite plays whatever its attr, 仅自己可见 (128) with other bits
+// set included; one whose title the server has blanked is gone.
+func TestFavPageSelfViewIsPlayable1794(t *testing.T) {
+	var p favPage
+	if err := json.Unmarshal([]byte(`{"medias":[
+		{"id":1,"bvid":"BV1self00001","title":"我的私密视频","attr":130},
+		{"id":2,"bvid":"BV1self00002","title":"已失效视频","attr":128},
+		{"id":3,"bvid":"BV1gone00001","title":"已失效视频","attr":9},
+		{"id":4,"bvid":"BV1gone00002","title":"已失效视频","attr":137}]}`), &p); err != nil {
+		t.Fatal(err)
+	}
+	vs := p.videos()
+	if len(vs) != 4 || vs[0].Invalid || vs[0].Title != "我的私密视频" || vs[0].BVID != "BV1self00001" {
+		t.Fatalf("self-view = %+v", vs)
+	}
+	for _, v := range vs[1:] {
+		if !v.Invalid {
+			t.Errorf("%s should be invalid", v.BVID)
+		}
 	}
 }

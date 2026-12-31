@@ -61,7 +61,7 @@ func (a *app) threeColumns(p *page, winW, winH, rightW float32) (float32, bool) 
 
 // threeColLayout is threeColumns' answer, leaving the comments as they are.
 func (a *app) threeColLayout(p *page, winW, winH, rightW float32) (float32, bool) {
-	if !a.threeCol || a.mode != modeDouyin || !p.plays() || p.idx >= len(p.list) ||
+	if !a.threeCol || a.pipComments.on || a.mode != modeDouyin || !p.plays() || p.idx >= len(p.list) ||
 		a.theater || a.clear || a.commentsBelow || a.split.on && !a.split.detached || a.notes != nil || a.dms != nil {
 		return 0, false
 	}

@@ -12,8 +12,8 @@ import dev.margbug.mydouyin.tv.core.AuthStatus
 import dev.margbug.mydouyin.tv.core.CoreClient
 import dev.margbug.mydouyin.tv.core.CoreEndpoint
 import dev.margbug.mydouyin.tv.core.Mode
-import dev.margbug.mydouyin.tv.core.WebLoginSite
 import dev.margbug.mydouyin.tv.core.clearDouyinCookies
+import dev.margbug.mydouyin.tv.remote.UiIntent
 import java.util.concurrent.CopyOnWriteArrayList
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
@@ -22,6 +22,7 @@ import okhttp3.mockwebserver.RecordedRequest
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -74,6 +75,7 @@ class DouyinAccountsTest {
             isAccessible = true
             invoke(vm, CoreUi.Ready)
         }
+        vm.listWebLogins()
         AppViewModel::class.java.getDeclaredMethod("setAuth", AuthStatus::class.java).apply {
             isAccessible = true
             invoke(vm, AuthStatus(mapOf("douyin" to AuthModeStatus(signedIn = true, account = account, multiAccount = true))))
@@ -97,7 +99,7 @@ class DouyinAccountsTest {
 
         compose.onNodeWithText("+ 添加账号").performClick()
         await { vm.webLogin != null }
-        assertEquals(WebLoginSite.DOUYIN, vm.webLogin?.site)
+        assertEquals(Mode.DOUYIN, vm.webLogin?.mode)
     }
 
     /** #1474: a login whose name was not known yet shows it once the core has listed the accounts, not 已登录 for good. */
@@ -108,6 +110,17 @@ class DouyinAccountsTest {
         compose.onNodeWithText("Alice").assertIsDisplayed()
         compose.onNodeWithText("已登录").assertDoesNotExist()
         compose.onNodeWithText("✓ Alice").assertIsDisplayed()
+    }
+
+    /** #1762: a QR login left up after its sheet kept every like and comment answering 正在登录抖音. */
+    @Test fun aLoginSheetClosedAnyWayEndsTheLogin() {
+        open()
+        compose.runMain { vm.startLogin(Mode.DOUYIN) }
+        compose.runMain {
+            assertEquals(Mode.DOUYIN, vm.login?.mode)
+            vm.intent(UiIntent.CloseModal)
+            assertNull(vm.login)
+        }
     }
 
     @Test fun addingAnAccountForgetsOnlyDouyinsWebLogin() {

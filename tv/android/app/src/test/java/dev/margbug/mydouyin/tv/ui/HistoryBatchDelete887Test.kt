@@ -191,7 +191,7 @@ class HistoryBatchDelete887Test {
         val cards = vm.history.valueOrNull!!
         composeRule.runMain {
             vm.intent(UiIntent.FocusedContent)
-            vm.onCardFocused(cards[2], "history/hongguo/h3/2", cards, null)
+            vm.onCardFocused(cards[2], "history/hongguo:h3:0", cards, null)
             vm.onKey(KeyInput(RemoteKey.MENU, KeyPhase.DOWN))
         }
         pumpFrames()

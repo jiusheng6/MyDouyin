@@ -1,10 +1,7 @@
 package app
 
 import (
-	"crypto/sha256"
-	"encoding/json"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strconv"
 	"time"
@@ -28,28 +25,9 @@ func (a *app) loadDramaSkip(source, id string) dramaSkip {
 	if a.settingsFile == "" || id == "" {
 		return s
 	}
-	key := sha256.Sum256([]byte(source + "\x00" + id))
-	path := filepath.Join(filepath.Dir(a.settingsFile), "drama-skip", fmt.Sprintf("%x.json", key))
-	if data, err := os.ReadFile(path); err == nil {
-		var rule tvbox.SkipRule
-		if json.Unmarshal(data, &rule) == nil {
-			s.SkipRule = rule
-		}
-	}
-	s.save = func(rule tvbox.SkipRule) error {
-		if rule == (tvbox.SkipRule{}) {
-			err := os.Remove(path)
-			if os.IsNotExist(err) {
-				return nil
-			}
-			return err
-		}
-		data, err := json.Marshal(rule)
-		if err != nil {
-			return err
-		}
-		return writeFileAtomicSynced(path, data, 0o600)
-	}
+	dir := filepath.Dir(a.settingsFile)
+	s.SkipRule = tvbox.LoadDramaSkip(dir, source, id)
+	s.save = func(rule tvbox.SkipRule) error { return tvbox.SaveDramaSkip(dir, source, id, rule) }
 	return s
 }
 

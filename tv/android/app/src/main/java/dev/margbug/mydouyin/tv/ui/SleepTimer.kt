@@ -38,6 +38,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
+import dev.margbug.mydouyin.tv.core.Mode
+import dev.margbug.mydouyin.tv.player.PlaybackController
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneChip
 import dev.margbug.mydouyin.tv.ui.phone.PhoneSleepTimerSheet
 import dev.margbug.mydouyin.tv.ui.theme.LocalAccent
@@ -200,8 +202,23 @@ internal fun sleepTimerSelectedToast(preset: SleepTimerPreset): String = when (p
     else -> "已设置：${preset.label}后暂停播放"
 }
 
-/** Keep the cancellation prompt visible. Release the screen only for the indefinite pause. */
-internal fun shouldKeepScreenOn(state: SleepTimerState): Boolean = state != SleepTimerState.Expired
+/** Keeps the screen on while [watching], and for the cancellation prompt. The timer's indefinite pause releases it. */
+internal fun shouldKeepScreenOn(state: SleepTimerState, watching: Boolean = true): Boolean = when (state) {
+    SleepTimerState.Expired -> false
+    is SleepTimerState.Exiting -> true
+    else -> watching
+}
+
+/**
+ * Whether a phone or tablet has something to watch. Sound alone lets the screen turn off when it plays on then:
+ * Ximalaya always does (#463), a station or 只听声音 only under 后台播放. A cast streams through this device.
+ */
+internal fun isWatching(pb: PlaybackController, casting: Boolean): Boolean {
+    if (casting) return true
+    val source = pb.session?.source ?: return false
+    val soundPlaysOn = source == Mode.XIMALAYA || (pb.biliAudioOnly || source.id == "radio") && pb.backgroundVideoAudio
+    return (pb.isPlaying || pb.buffering) && !soundPlaysOn
+}
 
 internal val SleepSettings.description: String
     get() = if (autoExit) "到点暂停播放，15 秒内可取消退出" else "到时间后自动暂停播放，屏幕将按系统设定熄灭"

@@ -7,11 +7,12 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
+
+	"douyin/internal/securestore"
 )
 
 type storedSession struct {
@@ -30,8 +31,10 @@ func (c *Client) sessionFile() string {
 
 func (c *Client) loadSession() {
 	path := c.sessionFile()
+	var readErr error
 	if path != "" {
-		if raw, err := os.ReadFile(path); err == nil {
+		var raw []byte
+		if raw, readErr = securestore.ReadFile(path); readErr == nil {
 			var s storedSession
 			if json.Unmarshal(raw, &s) == nil {
 				c.deviceID = strings.TrimSpace(s.DeviceID)
@@ -45,7 +48,7 @@ func (c *Client) loadSession() {
 	}
 	if c.deviceID == "" {
 		c.deviceID = newDeviceUUID()
-		if path != "" {
+		if path != "" && !errors.Is(readErr, securestore.ErrLocked) { // the login may open on the next start
 			c.saveSessionLocked()
 		}
 	}
@@ -56,7 +59,6 @@ func (c *Client) saveSessionLocked() {
 	if path == "" {
 		return
 	}
-	_ = os.MkdirAll(filepath.Dir(path), 0o755)
 	s := storedSession{
 		DeviceID: c.deviceID,
 		Token:    c.token,
@@ -66,10 +68,7 @@ func (c *Client) saveSessionLocked() {
 	if err != nil {
 		return
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err == nil {
-		_ = os.Rename(tmp, path)
-	}
+	_ = securestore.WriteFile(path, raw)
 }
 
 func (c *Client) clearAuth() {

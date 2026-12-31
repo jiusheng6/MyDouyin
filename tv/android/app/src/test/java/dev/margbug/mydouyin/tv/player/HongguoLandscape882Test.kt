@@ -1,5 +1,6 @@
 package dev.margbug.mydouyin.tv.player
 
+import android.content.Intent
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.assertIsDisplayed
@@ -25,6 +26,8 @@ import dev.margbug.mydouyin.tv.core.PlayRequest
 import dev.margbug.mydouyin.tv.core.PlaySession
 import dev.margbug.mydouyin.tv.core.QualityOption
 import dev.margbug.mydouyin.tv.core.VideoScaleMode
+import dev.margbug.mydouyin.tv.remote.RemoteState
+import dev.margbug.mydouyin.tv.remote.ShortPhase
 import dev.margbug.mydouyin.tv.remote.UiIntent
 import dev.margbug.mydouyin.tv.ui.AppRoot
 import dev.margbug.mydouyin.tv.ui.AppViewModel
@@ -46,6 +49,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowLooper
 
@@ -117,8 +121,15 @@ class HongguoLandscape882Test {
         compose.onNodeWithTag(PLAYER_STATUS_TAG).assertExists()
         compose.onNodeWithContentDescription("播放进度").assertExists()
 
+        // 分享 on the rail shares the drama; 更多 is the bar's (#1826).
+        compose.onNodeWithContentDescription("分享").performClick()
+        val chooser = shadowOf(RuntimeEnvironment.getApplication()).nextStartedActivity
+        val sent = chooser.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)!!.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
+        assertTrue(sent, sent.endsWith("https://www.hongguoduanju.com/detail?series_id=${vm.playback.session!!.id}"))
+        assertEquals(ShortPhase.FEED_PLAYING, (vm.remote as RemoteState.ShortFeed).phase)
+
         // Clean screen keeps the whole picture: no 退出清屏 button; a tap leaves it.
-        compose.onNodeWithContentDescription("分享和更多").performClick()
+        compose.onNodeWithContentDescription("播放设置").performClick()
         compose.onNodeWithText("清屏").performClick()
         compose.waitForIdle()
         compose.onNodeWithContentDescription("播放进度").assertDoesNotExist()
@@ -145,7 +156,7 @@ class HongguoLandscape882Test {
             vm.playback.applyOpenedState(hg, PlayRequest(Mode.HONGGUO, hg.id), origin = MediaCard(Mode.HONGGUO, hg.id, isVertical = true))
         }
         compose.waitForIdle()
-        compose.onNodeWithContentDescription("分享和更多").performClick()
+        compose.onNodeWithContentDescription("播放设置").performClick()
         compose.waitForIdle()
         val rootBottom = compose.onRoot().getBoundsInRoot().bottom
 

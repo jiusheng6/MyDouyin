@@ -42,6 +42,7 @@ type releaseRule struct {
 // releases/latest.
 var ownReleaseRewrites = []releaseRule{
 	{"mobile-latest.json", PuffinGitHubRepo, "mobile-latest", true},
+	{"sidestore-source.json", PuffinGitHubRepo, "mobile-latest", true},
 	{"mydouyin-tv-", PuffinGitHubRepo, "mobile-latest", false},
 	{"mydouyin-ios-", PuffinGitHubRepo, "mobile-latest", false},
 	{"companion-latest.json", PuffinGitHubRepo, "companion-latest", true},

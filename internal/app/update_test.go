@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -21,6 +22,8 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
+
+	"douyin/internal/hg"
 )
 
 // A newer version shows as a compact pill in the top-right bar (never over the
@@ -228,7 +231,7 @@ func TestWindowsRelaunchRestoresCaption(t *testing.T) {
 	}
 }
 
-// #504: relaunchUpdated and hideToTray must synchronously flush debounced
+// #504: relaunch and hideToTray must synchronously flush debounced
 // settings before the updated process starts or an installer terminates a
 // tray-hidden app.
 func TestRelaunchUpdatedAndHideToTrayFlushPendingSettings(t *testing.T) {
@@ -259,9 +262,9 @@ func TestRelaunchUpdatedAndHideToTrayFlushPendingSettings(t *testing.T) {
 			sawFlushed = true
 		}
 	}
-	a.relaunchUpdated()
+	a.relaunch()
 	if !sawFlushed {
-		t.Fatal("relaunchUpdated did not flush pending debounced settings before relaunching")
+		t.Fatal("relaunch did not flush pending debounced settings before relaunching")
 	}
 
 	// Queue another debounced setting change and hide to tray.
@@ -702,5 +705,72 @@ func TestUpdateDialogSponsorOpensAfdian(t *testing.T) {
 	}
 	if !a.upd.dialogOpen {
 		t.Fatal("sponsoring should not close the update dialog")
+	}
+}
+
+// #1869: 重启并接着播放 in 设置 goes back to the episode on screen, not to the
+// one played before it, where it was; and so does another restart at once,
+// before the picture has moved on. 红果软件解码 is kept, and opens episodes with
+// Source Reader.
+func TestRestartReturnsToTheEpisode1869(t *testing.T) { // not parallel: relaunchApp is the package's
+	const dur = 100 * time.Second
+	eps := []hg.Episode{{ID: "one", Index: 1, Duration: dur}, {ID: "two", Index: 2, Duration: dur}}
+	svc := &playerStubHGService{
+		episodesFn: func(context.Context, string) ([]hg.Episode, error) { return eps, nil },
+		resolveFn: func(_ context.Context, id string) (hg.Playback, error) {
+			return hg.Playback{EpisodeID: id, Duration: dur, ExpiresAt: time.Now().Add(time.Hour), Streams: []hg.Stream{
+				{Definition: "720p", Codec: "h264", URL: "https://cdn.example/" + id, Height: 720},
+			}}, nil
+		},
+	}
+	origRelaunch := relaunchApp
+	t.Cleanup(func() { relaunchApp = origRelaunch })
+	var args []string
+	relaunchApp = func(a ...string) { args = a }
+	playing := func(a *app, tt *ui.Tester) *hgPlayer {
+		t.Helper()
+		waitUntil(t, a, tt, "episode playing", func() bool { return a.hg.player != nil && a.hg.player.pl.vp != nil })
+		return a.hg.player
+	}
+
+	a, tt, _, _ := newHGPlayerTestEnv(t, svc, dur)
+	a.loadSettings(a.settingsFile)
+	a.openHubLog()
+	a.hgSoftDecode = true
+	a.switchMode(modeHongguo)
+	a.hgOpenPlayer(hg.Series{ID: "before", EpisodeCount: 2}, eps, 0)
+	playing(a, tt)
+	a.hgStopPlayer()
+	a.hgOpenPlayer(hg.Series{ID: "now", EpisodeCount: 2}, eps, 1)
+	playing(a, tt).pl.vp.(*fakeHGVideoPlayer).setPos(42 * time.Second)
+	tt.Frame()
+	a.settingsOpen, a.settingsWasOpen, a.settingsPage = true, true, settingsAbout
+	tt.Frame()
+	tvClickScrolled(t, a, tt, "重启海雀")
+	if err := a.hg.hist.Flush(); err != nil {
+		t.Fatal(err)
+	}
+
+	for i := range 2 {
+		if !slices.Contains(args, resumeFlag+"hongguo:now") {
+			t.Fatalf("restart %d: args %q", i+1, args)
+		}
+		b, tt, opened, mu := newHGPlayerTestEnv(t, svc, dur)
+		flushTestSettings(t, b) // the environment's own, before it takes a's
+		b.loadSettings(a.settingsFile)
+		b.openHubLog()
+		b.resumeLaunch(args)
+		hp := playing(b, tt)
+		if ep, _ := hp.currentEpisode(); hp.series.ID != "now" || ep.ID != "two" || hp.resumeTo != 42*time.Second {
+			t.Fatalf("restart %d opened %s %s at %v", i+1, hp.series.ID, ep.ID, hp.resumeTo)
+		}
+		mu.Lock()
+		if !b.hgSoftDecode || !(*opened)[0].opts.SourceReader {
+			t.Fatal("红果软件解码 did not open the episode")
+		}
+		mu.Unlock()
+		b.hg.player.paused = true
+		args = nil
+		b.relaunch()
 	}
 }

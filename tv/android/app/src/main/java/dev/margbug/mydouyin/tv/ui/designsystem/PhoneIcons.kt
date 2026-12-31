@@ -450,6 +450,21 @@ object PhoneIcons {
         }
     }
 
+    val Music: ImageVector by lazy {
+        strokeIcon("Music") {
+            moveTo(9f, 18f)
+            verticalLineTo(5f)
+            lineTo(21f, 3f)
+            verticalLineTo(16f)
+            moveTo(9f, 18f)
+            arcTo(3f, 3f, 0f, true, true, 3f, 18f)
+            arcTo(3f, 3f, 0f, true, true, 9f, 18f)
+            moveTo(21f, 16f)
+            arcTo(3f, 3f, 0f, true, true, 15f, 16f)
+            arcTo(3f, 3f, 0f, true, true, 21f, 16f)
+        }
+    }
+
     val Headphones: ImageVector by lazy {
         strokeIcon("Headphones") {
             moveTo(3f, 18f)
@@ -727,6 +742,17 @@ object PhoneIcons {
             close()
             moveTo(9f, 3f)
             verticalLineTo(21f)
+        }
+    }
+
+    /** 实况, as the desktop's iconLivePhoto. */
+    val LivePhoto: ImageVector by lazy {
+        strokeIcon("LivePhoto") {
+            for (r in floatArrayOf(1.6f, 5.5f, 9.25f)) {
+                moveTo(12f + r, 12f)
+                arcTo(r, r, 0f, false, true, 12f - r, 12f)
+                arcTo(r, r, 0f, false, true, 12f + r, 12f)
+            }
         }
     }
 

@@ -1013,12 +1013,11 @@ func (a *app) rrHistoryCard(c *ui.Context, r *rrApp, idx int, it rr.HistoryItem)
 	btn.Background(onOff(hovered, pal.hover, pal.raised)).
 		Border(1, onOff(hovered, pal.cardHoverBd, pal.cardBorder))
 
-	var pct float32
+	var watched float32
 	if it.Finished {
-		pct = 1
+		watched = 1
 	} else if it.Duration > 0 && it.Position > 0 {
-		pct = float32(it.Position) / float32(it.Duration)
-		pct = min(max(pct, 0), 1)
+		watched = watchedFrac(hub.Item{Progress: it.Position, Duration: it.Duration}, 0)
 	}
 
 	btn.Children(func() {
@@ -1028,11 +1027,7 @@ func (a *app) rrHistoryCard(c *ui.Context, r *rrApp, idx int, it rr.HistoryItem)
 					ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover).Transition(coverFadeFor(bmp))
 				}
 			}
-			if pct > 0 {
-				ui.Box(c).Absolute().Left(0).Right(0).Bottom(0).Height(3.5).Background(ui.RGBA(0, 0, 0, 0.55)).Children(func() {
-					ui.Box(c).FillHeight().Width(66 * pct).Background(pal.accent)
-				})
-			}
+			a.watchBar(c, watched, pal.accent)
 		})
 
 		ui.Column(c).Gap(6).Grow(1).Shrink(1).MinWidth(0).Children(func() {
@@ -1222,6 +1217,7 @@ func (a *app) rrDramaCard(c *ui.Context, r *rrApp, d rr.Drama, onRemove func(rr.
 					})
 				}
 				a.rrCoverPreview(c, r, cover, d.ID)
+				a.watchBar(c, a.watchedOn(hub.Renren, d.ID, d.EpisodeTotal), pal.accent)
 			})
 
 			ui.Box(c).MinHeight(38).Children(func() {

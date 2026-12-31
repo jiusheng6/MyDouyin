@@ -22,7 +22,7 @@ func TestPipTooltip(t *testing.T) {
 		a.pipView(c)
 		bg, fg = c.Theme().Inverse, c.Theme().InverseText
 	}, 480, 270)
-	pt.Move(100, 80)
+	pt.Move(100, 200)
 	pt.Frame()
 	r, ok := pt.Find("取消置顶")
 	if !ok {
@@ -40,6 +40,45 @@ func TestPipTooltip(t *testing.T) {
 	}
 }
 
+// #1848: 抖音's 小窗 leaves the picture alone, the mouse gone too, while the
+// pointer is on its upper half, and has its bar on the lower one; paused, it
+// has the bar all over.
+func TestPipUpperHalfShowsPictureAlone1848(t *testing.T) {
+	t.Parallel()
+	for _, size := range [][2]int{{480, 270}, {240, 135}, {135, 240}} {
+		w, h := float32(size[0]), float32(size[1])
+		p := stub("推荐", 2)
+		ready(t, p.list[0])
+		a := withRoots(&app{pages: []*page{p}})
+		a.setPip(true)
+		pt := newPipTester(a, size[0], size[1])
+		see := func(where string, x, y float32, want bool) {
+			t.Helper()
+			pt.Move(x, y)
+			pt.Frame()
+			if _, bar := pt.Find("关闭小窗"); bar != want || (pt.Cursor() != ui.CursorNone) != want {
+				t.Fatalf("%v, %s: bar %v, cursor %v; want them shown: %v", size, where, bar, pt.Cursor(), want)
+			}
+		}
+		see("upper half", w/2, 10, false)
+		see("lower half", w/2, h-20, true)
+		top := h
+		for _, label := range []string{"进度", "暂停"} {
+			if r, ok := pt.Find(label); ok {
+				top = min(top, r.Y+r.H/2)
+			}
+		}
+		see("the top of the bar", w/2, top, true)
+		see("upper half again", w/2, 10, false)
+		pt.Scroll(w/2, 10, 0, 40)
+		if p.idx != 1 {
+			t.Fatalf("%v: the wheel over the picture alone did not go on", size)
+		}
+		a.paused = true
+		see("paused", w/2, 11, true)
+	}
+}
+
 func TestPipLoadingVideo(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []appMode{modeDouyin, modeTikTok} {
@@ -48,7 +87,7 @@ func TestPipLoadingVideo(t *testing.T) {
 			a := withRoots(&app{mode: mode, pages: []*page{p}})
 			a.setPip(true)
 			pt := newPipTester(a, 480, 270)
-			pt.Move(240, 100)
+			pt.Move(240, 200)
 			pt.Frame()
 			if pt.HasText("在主窗口里") || !pt.HasText("正在加载…") {
 				t.Fatalf("waiting for video: %q", pt.Texts())
@@ -76,7 +115,7 @@ func TestPipSpeedHover(t *testing.T) {
 	a := withRoots(&app{pages: []*page{p}})
 	a.setPip(true)
 	pt := newPipTester(a, 480, 270)
-	pt.Move(50, 50)
+	pt.Move(50, 200)
 	pt.Frame()
 	r, ok := pt.Find("倍速：1.0x")
 	if !ok {
@@ -128,7 +167,7 @@ func TestPipSpeed(t *testing.T) {
 			a := withRoots(&app{pages: []*page{p}})
 			a.setPip(true)
 			pt := newPipTester(a, w, h)
-			pt.Move(50, 50)
+			pt.Move(50, float32(h)-20)
 			pt.Frame()
 			if r, ok := pt.Find("关闭小窗"); !ok || r.X+r.W > float32(w) {
 				t.Fatalf("close button outside window: %+v", r)
@@ -146,6 +185,7 @@ func TestPipSpeed(t *testing.T) {
 			}
 			for _, rate := range []float64{3, 2.5, 2, 1.75, 1.5, 1.25, 0.75, 1} {
 				a.setSpeed(a.mode, 1)
+				pt.Move(50, float32(h)-20) // off the picture alone (#1848)
 				pt.Frame()
 				click(t, pt, "倍速：1.0x")
 				pt.Advance(time.Second)
@@ -193,7 +233,7 @@ func TestPipSpeedPlayers(t *testing.T) {
 			a.setPip(true)
 			a.setSpeed(mode, 1.25)
 			pt := newPipTester(a, 360, 220)
-			pt.Move(100, 100)
+			pt.Move(100, 180)
 			pt.Frame()
 			click(t, pt, "倍速：1.25x")
 			click(t, pt, "1.75x")
@@ -353,7 +393,7 @@ func TestPipShape(t *testing.T) {
 	a.loadSettings(file)
 	a.setPip(true)
 	pt := newPipTester(a, 480, 270)
-	pt.Move(240, 100)
+	pt.Move(240, 200)
 	pt.Frame()
 
 	shapedTo := func(vw, vh int) float64 {

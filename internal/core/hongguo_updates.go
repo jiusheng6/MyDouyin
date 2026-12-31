@@ -62,11 +62,11 @@ func loadHGUpdates(profileDir string) map[string]hgUpdate {
 
 // saveUpdatesLocked is called with h.mu held.
 func (h *hongguoMode) saveUpdatesLocked() {
-	if h.e.profileDir == "" {
+	if h.dataDir == "" {
 		return
 	}
 	if data, err := json.Marshal(h.updates); err == nil {
-		_ = atomicfile.Write(hgUpdatesFile(h.e.profileDir), data, 0o600)
+		_ = atomicfile.Write(hgUpdatesFile(h.dataDir), data, 0o600)
 	}
 }
 
@@ -126,11 +126,23 @@ func (h *hongguoMode) seenUpdate(id string, episodes int) {
 type hgUpdatesResult struct {
 	Checked int `json:"checked"`
 	Updated int `json:"updated"` // dramas with an update the user has not seen
+	// Producers is how many 出品方 followed put out dramas the user has not seen.
+	Producers int `json:"producers"`
 }
 
-// CheckUpdates asks Hongguo for the episodes and seasons of every drama
-// followed.
+// CheckUpdates asks Hongguo for what is new of every drama and 出品方 followed.
 func (h *hongguoMode) CheckUpdates(ctx context.Context) (hgUpdatesResult, error) {
+	var wg sync.WaitGroup
+	var producers int
+	wg.Go(func() { producers = h.checkProducers(ctx) })
+	out, err := h.checkDramas(ctx)
+	wg.Wait()
+	out.Producers = producers
+	return out, err
+}
+
+// checkDramas asks for the episodes and seasons of every drama followed.
+func (h *hongguoMode) checkDramas(ctx context.Context) (hgUpdatesResult, error) {
 	cards, _, err := h.trackFavorites(ctx, h.signedIn(), "")
 	if err != nil {
 		return hgUpdatesResult{}, hgError(err)

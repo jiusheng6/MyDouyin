@@ -9,6 +9,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
@@ -30,6 +31,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowLooper
 
 /**
@@ -69,6 +71,9 @@ class BiliDynamicPhoneOpen1134Test {
                         ch == "dynamic" -> PhoneTestCore.json(
                             """{
                                 "filters":[{"key":"type","label":"动态","options":[{"value":"all","label":"综合"},{"value":"video","label":"视频"}]}],
+                                "shelves":[{"id":"ups","title":"最常访问","aspect":"1:1","items":[
+                                    {"source":"bili","id":"author:99","title":"影视飓风","author":"影视飓风","authorId":"99","aspect":"1:1","extra":{"kind":"user","followed":true,"canFollow":true}}
+                                ]}],
                                 "items":[
                                     {
                                         "source":"bili","id":"dyn:800","title":"手机图文动态卡片","subtitle":"影视飓风 · 5分钟前","author":"影视飓风","authorId":"99",
@@ -188,6 +193,32 @@ class BiliDynamicPhoneOpen1134Test {
         core.await { core.paths().contains("/api/v1/modes/bili/comments") }
         compose.awaitMain { compose.onAllNodesWithText("图文评论可读").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText("图文评论可读").assertIsDisplayed()
+    }
+
+    /** #1827: 动态 leads with 最常访问, and an avatar there opens that UP's latest videos. */
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun anAvatarOfTheMostVisitedOpensThatUpsVideos() {
+        val vm = core.readyVm(Mode.BILI)
+        core.setState(vm, "modes", listOf(ModeInfo(Mode.BILI, label = "哔哩哔哩", ready = true, signedIn = true)))
+        compose.setContent {
+            CompositionLocalProvider(LocalIsTv provides false) {
+                Box(Modifier.size(390.dp, 844.dp)) { AppRoot(vm) }
+            }
+        }
+        core.await { vm.channels is Load.Ready }
+        pump()
+        compose.onNodeWithText("动态").performClick()
+        core.await { vm.feeds[vm.feedKey(Mode.BILI, "dynamic")]?.load is Load.Ready }
+        pump()
+
+        compose.onNodeWithText("最常访问").assertIsDisplayed()
+        compose.saveUiCapture("1827-android-ups")
+        // The post below is theirs too, and names them.
+        compose.onAllNodesWithText("影视飓风").onFirst().performClick()
+        core.await { vm.feeds[vm.feedKey(Mode.BILI, "author:99")]?.load is Load.Ready }
+        pump()
+        compose.onNodeWithText("UP主投稿视频").assertIsDisplayed()
     }
 
     @Test

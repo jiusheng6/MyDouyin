@@ -1,6 +1,7 @@
 {
   "id": "emby",
-  "version": "0.1.6",
+  "version": "0.1.8",
+  "requires": ["kit.v1"],
   "name": "MyEmby",
   "label": "Emby",
   "aliases": ["emby", "myemby"],

@@ -210,6 +210,7 @@ final class MiniAudioBarView: UIView {
 final class UnifiedBottomDockView: UIView {
 
     var onSelectTab: ((AppTab) -> Void)?
+    var onHoldDiscover: (() -> Void)?
     var onTapAudio: (() -> Void)?
     var onTogglePlayPause: (() -> Void)?
     var onDismissAudio: (() -> Void)?
@@ -267,6 +268,9 @@ final class UnifiedBottomDockView: UIView {
             tabButtons[tab] = btn
             tabsStack.addArrangedSubview(btn)
         }
+        let hold = UILongPressGestureRecognizer(target: self, action: #selector(didHoldDiscover(_:)))
+        hold.minimumPressDuration = 0.35
+        tabButtons[.discover]?.addGestureRecognizer(hold)
 
         dividerView.isUserInteractionEnabled = false
         dividerView.translatesAutoresizingMaskIntoConstraints = false
@@ -382,6 +386,10 @@ final class UnifiedBottomDockView: UIView {
         for (item, button) in tabButtons {
             button.configure(selected: item == currentTab, accent: currentAccent)
         }
+    }
+
+    @objc private func didHoldDiscover(_ gesture: UILongPressGestureRecognizer) {
+        if gesture.state == .began { onHoldDiscover?() }
     }
 
     @objc private func didTapAudioOrb() {

@@ -665,7 +665,7 @@ func (a *app) biliHandoff() {
 	}
 	src, ok := b.svc.(biliHDRSource)
 	if ok && src.SDROnly() && b.svc.LoggedIn() && b.svc.CurrentAccount().IsVIP() &&
-		(bp.wantQN == 0 || bp.wantQN == 120) && pb.Quality != 125 && pb.Quality != 126 {
+		(bp.wantQN == 0 || bp.wantQN >= 120) && pb.Quality != 125 && pb.Quality != 126 {
 		bvid, cid := bp.video.BVID, pb.CID
 		s.upgrade = func(ctx context.Context) (string, media.StreamOptions, bool) {
 			ctx, cancel := context.WithTimeout(ctx, biliHDRTimeout)

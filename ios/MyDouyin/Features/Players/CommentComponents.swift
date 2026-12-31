@@ -65,7 +65,7 @@ extension CommentItem {
     var asReply: CommentReplyItem {
         CommentReplyItem(
             id: id, author: author, text: text, timeText: timeText,
-            avatarURL: avatarURL, avatarMood: avatarMood, replyTo: replyTo, location: location,
+            avatarURL: avatarURL, avatarMood: avatarMood, replyTo: replyTo, replyToReplyId: replyToReplyId, location: location,
             likeCount: likeCount, liked: liked, imageURLs: imageURLs, segments: segments, translatable: translatable
         )
     }
@@ -404,7 +404,11 @@ final class CommentRowView: UIView, UIGestureRecognizerDelegate {
         dark: UIColor(hex: 0x4DA3FF)
     )
 
-    init(content: CommentContent, accent: UIColor, accentInk: UIColor, avatarSize: CGFloat = 36, canReply: Bool, compact: Bool = false, textScale: CGFloat = 1) {
+    /// Extra leading inset for a nested reply, in points.
+    private let indent: CGFloat
+
+    init(content: CommentContent, accent: UIColor, accentInk: UIColor, avatarSize: CGFloat = 36, canReply: Bool, compact: Bool = false, textScale: CGFloat = 1, indent: CGFloat = 0) {
+        self.indent = indent
         self.content = content
         self.accent = accent
         self.accentInk = accentInk
@@ -508,7 +512,7 @@ final class CommentRowView: UIView, UIGestureRecognizerDelegate {
 
         NSLayoutConstraint.activate([
             avatar.topAnchor.constraint(equalTo: topAnchor, constant: compact ? 1 : 14),
-            avatar.leadingAnchor.constraint(equalTo: leadingAnchor),
+            avatar.leadingAnchor.constraint(equalTo: leadingAnchor, constant: indent),
             avatar.widthAnchor.constraint(equalToConstant: avatarSize),
             avatar.heightAnchor.constraint(equalToConstant: avatarSize),
 

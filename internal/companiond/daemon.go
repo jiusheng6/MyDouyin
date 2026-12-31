@@ -23,6 +23,7 @@ import (
 	"douyin/internal/hub"
 	"douyin/internal/netproxy"
 	"douyin/internal/plugin"
+	"douyin/internal/securestore"
 	"douyin/internal/tvbox"
 	"douyin/internal/yt"
 )
@@ -65,6 +66,8 @@ var exportFilesByPart = map[string][]string{
 		"Douyin/ximalaya-session.json",
 		"Douyin/huya-cookies.json",
 		"Douyin/douyu-cookies.json",
+		"Douyin/twitch-cookies.json",
+		"Douyin/soop-cookies.json",
 		"Douyin/cookies.json",
 		"Douyin/" + dy.LoginsFile,
 		"Douyin/fanqie/fanqie-session.json",
@@ -535,7 +538,7 @@ func (s *Server) exportCompanionFiles(_ context.Context, parts []string) (compan
 		if part == companion.PartSessions && !s.accounts.IsSessionExportable(rel) {
 			return
 		}
-		raw, err := os.ReadFile(filepath.Join(s.dataDir, filepath.FromSlash(rel)))
+		raw, err := securestore.ReadFile(filepath.Join(s.dataDir, filepath.FromSlash(rel)))
 		if err != nil || len(raw) == 0 {
 			return
 		}

@@ -40,6 +40,7 @@ internal open class TvRenderersFactory(
         super.buildAudioRenderers(context, extensionRendererMode, mediaCodecSelector,
             enableDecoderFallback, audioSink, eventHandler, eventListener, out)
         out.add(Mp2AudioRenderer(eventHandler, eventListener, audioSink))
+        out.add(FfmpegAudioRenderer(eventHandler, eventListener, audioSink))
     }
 
     override fun buildVideoRenderers(

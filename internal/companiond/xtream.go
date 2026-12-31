@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -18,6 +17,7 @@ import (
 	"time"
 
 	"douyin/internal/live"
+	"douyin/internal/securestore"
 )
 
 const xtUser = "mydouyin"
@@ -70,7 +70,7 @@ func (s *Server) registerXtream(m *http.ServeMux, v *iptv) {
 
 func (x *xtream) account() xtAccount {
 	var a xtAccount
-	data, err := os.ReadFile(x.file)
+	data, err := securestore.ReadFile(x.file)
 	if err != nil || json.Unmarshal(data, &a) != nil || a.Username != xtUser || len(a.Password) != 24 {
 		return xtAccount{Username: xtUser}
 	}

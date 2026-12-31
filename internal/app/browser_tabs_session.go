@@ -1,7 +1,6 @@
 package app
 
 import (
-	"errors"
 	"slices"
 	"strings"
 	"time"
@@ -231,6 +230,7 @@ func (a *app) browserCaptureCurrentIntoTab(t *browserTab) {
 			picks:       a.picks,
 			feed:        a.feed,
 			appFeed:     a.appFeed,
+			nearby:      a.nearby,
 			home:        a.home,
 			orbitPicks:  a.orbitPicks,
 			follow:      a.follow,
@@ -598,6 +598,7 @@ func (a *app) browserNewHGInstance() *hgApp {
 		h.svc = shared.svc
 		h.hist = shared.hist
 		h.res = shared.res
+		h.producers = shared.producers
 		h.img = shared.img
 		h.err = shared.err
 		h.shareChats = shared.shareChats
@@ -671,12 +672,7 @@ func (a *app) browserNewLiveInstance() *liveApp {
 		_ = l.overseasProxy.Set(a.proxyURL)
 		l.overseasClient = shared.overseasClient
 		l.overseasMedia = shared.overseasMedia
-		shared.cookieMu.RLock()
-		l.huyaCookieStr = shared.huyaCookieStr
-		l.douyuCookieStr = shared.douyuCookieStr
-		l.huyaLoggedIn = shared.huyaLoggedIn
-		l.douyuLoggedIn = shared.douyuLoggedIn
-		shared.cookieMu.RUnlock()
+		l.liveCookies = shared.liveCookies
 	}
 	return l
 }
@@ -735,10 +731,11 @@ func (a *app) browserNewShortSession(m appMode) *shortTabSession {
 		}
 	}
 
-	var feed, appFeed, picks, home, orbitPicks, follow, friends, live, drama *page
+	var feed, appFeed, nearby, picks, home, orbitPicks, follow, friends, live, drama *page
 	if a.c != nil {
 		feed = &page{title: "推荐", next: a.c.Feed}
 		appFeed = appFeedPage(a.c)
+		nearby = a.nearbyPage(a.c)
 		picks = picksPage(a.c, "精选", 0)
 		home = &page{title: "引力场", grid: true}
 		orbitPicks = a.orbitPicksPage(a.c)
@@ -749,6 +746,7 @@ func (a *app) browserNewShortSession(m appMode) *shortTabSession {
 	} else {
 		feed = &page{title: "推荐"}
 		appFeed = &page{title: "App 推荐"}
+		nearby = &page{title: "同城"}
 		picks = &page{title: "精选", grid: true}
 		home = &page{title: "引力场", grid: true}
 		orbitPicks = &page{title: "精选", grid: true}
@@ -759,6 +757,7 @@ func (a *app) browserNewShortSession(m appMode) *shortTabSession {
 	}
 	a.applyFeedGridPref(feed)
 	a.applyFeedGridPref(appFeed)
+	a.applyFeedGridPref(nearby)
 	root := home
 	switch a.launchPage {
 	case "picks":
@@ -773,6 +772,7 @@ func (a *app) browserNewShortSession(m appMode) *shortTabSession {
 		picks:      picks,
 		feed:       feed,
 		appFeed:    appFeed,
+		nearby:     nearby,
 		home:       home,
 		orbitPicks: orbitPicks,
 		follow:     follow,
@@ -805,7 +805,11 @@ func (a *app) browserEnsureTabSession(t *browserTab) {
 	case modeXimalaya:
 		t.xm = a.browserNewXMInstance()
 	case modeDouyin, modeTikTok:
-		t.short = a.browserNewShortSession(t.mode)
+		if t.mode == modeTikTok {
+			t.short = a.browserNewShortSession(t.mode)
+			return
+		}
+		a.withLogin(t.login, func() { t.short = a.browserNewShortSession(t.mode) })
 	default:
 		if t.mode.isPlugin() {
 			if t.pluginID == "" {
@@ -938,7 +942,7 @@ func (a *app) browserReleaseBackgroundSlot(s *slot) {
 func (a *app) browserDetachTabVisuals(t *browserTab) {
 	a.mainVideo.hide()
 	a.mainVideo.player = nil
-	a.web.layout = false
+	a.dyWeb().layout = false
 	a.ttWeb.layout = false
 	if t == nil || t.kind != browserTabMode {
 		return
@@ -1135,6 +1139,7 @@ func (a *app) browserSuspendTabMedia(t *browserTab, backgroundOnly bool) {
 				yp.resume = yp.at()
 			}
 			yp.releasePlayer()
+			yp.chat.stopDanmaku()
 		}
 		if !a.browserOtherTabSharesImg(t.id, y.img) {
 			y.img.clear()
@@ -1246,6 +1251,9 @@ func (a *app) browserSuspendTabMedia(t *browserTab, backgroundOnly bool) {
 			a.liveClosePip()
 		}
 		l.modeSuspended = true
+		if l.dyChat != nil && !l.dyChat.sending() {
+			a.setMyLiveDouyinPage(l, "") // the account leaves the room with the viewer
+		}
 		l.dmSettingsOpen = false
 		for _, cell := range l.cells {
 			if cell == nil {
@@ -1348,16 +1356,8 @@ func (a *app) browserSwapShortPlatform(toTikTok bool) {
 		a.dySnap.mine = a.mine
 		a.dySnap.mineTab = a.mineTab
 
-		if tt := a.tt; tt != nil {
-			a.setLiked = tt.SetLiked
-			a.setSaved = func(v dy.Video, on bool) error { return tt.SetSaved(v.ID, v.AuthorID, on) }
-			a.setFollowed = tt.SetFollowed
-			a.likeComment = tt.SetCommentLiked
-			a.publishComment = tt.PublishComment
-			a.uploadCommentImage = nil
-			a.replies = tt.Replies
-			a.fetchLiveRoom = tt.LiveRoom
-			a.sendDanmaku = nil
+		if a.tt != nil {
+			a.bindTikTok()
 		}
 		if a.ttSnap != nil {
 			a.me = a.ttSnap.me
@@ -1390,12 +1390,7 @@ func (a *app) browserSwapShortPlatform(toTikTok bool) {
 		a.uploadCommentImage = a.c.UploadCommentImage
 		a.replies = a.c.Replies
 		a.fetchLiveRoom = nil
-		a.sendDanmaku = func(id string, at time.Duration, text string) error {
-			if a.me.UID == "" {
-				return errors.New("账号还没载入")
-			}
-			return a.c.SendDanmaku(id, a.me.UID, at, text)
-		}
+		a.sendDanmaku = douyinDanmaku(a.c)
 	}
 	if a.dySnap != nil {
 		a.me = a.dySnap.me
@@ -1457,6 +1452,7 @@ func (a *app) browserInstallTabPointers(t *browserTab) {
 	case modeXimalaya:
 		a.xm = t.xm
 	case modeDouyin:
+		defer a.showLogin(t.login)()
 		if s := t.short; s != nil {
 			a.pages = s.pages
 			a.stacks = s.stacks
@@ -1470,6 +1466,7 @@ func (a *app) browserInstallTabPointers(t *browserTab) {
 			a.picks = s.picks
 			a.feed = s.feed
 			a.appFeed = s.appFeed
+			a.nearby = s.nearby
 			a.home = s.home
 			a.orbitPicks = s.orbitPicks
 			a.follow = s.follow
@@ -1645,10 +1642,14 @@ func (a *app) openNewBrowserTab() *browserTab {
 	if !a.browser.on {
 		a.setBrowserMode(true)
 	}
+	mode := a.mode
+	if a.browserActiveIsNewTab() { // which may be of another mode than the last shown
+		mode = a.browserActiveTab().mode
+	}
 	tab := &browserTab{
 		id:        a.nextBrowserTabID(),
 		kind:      browserTabNew,
-		mode:      a.mode,
+		mode:      mode,
 		focusOmni: true,
 	}
 	a.insertBrowserTabAfterActive(tab)
@@ -1688,9 +1689,10 @@ func (a *app) openModeBrowserTab(m appMode, background bool) *browserTab {
 		a.setBrowserMode(true)
 	}
 	tab := &browserTab{
-		id:   a.nextBrowserTabID(),
-		kind: browserTabMode,
-		mode: m,
+		id:    a.nextBrowserTabID(),
+		kind:  browserTabMode,
+		mode:  m,
+		login: a.dyUse,
 	}
 	if m.isPlugin() {
 		tab.pluginID = a.resolvePluginID(m)
@@ -1700,6 +1702,9 @@ func (a *app) openModeBrowserTab(m appMode, background bool) *browserTab {
 	if !background {
 		a.activateBrowserTab(tab.id)
 	} else {
+		if !slices.Contains(a.browserShownTabs(), tab) {
+			a.toast = "已在后台打开，切到" + a.modeAboutOf(m).short + "可以看到"
+		}
 		a.redraw()
 	}
 	return tab
@@ -1786,6 +1791,33 @@ func (a *app) activateBrowserTab(id uint64) {
 	a.redraw()
 }
 
+// showSession shows the mode of s, and among tabs the one of s's session. A
+// video window outlives its tab's closing or turning to another mode (#1810):
+// the closed tab then opens again, or s itself does.
+func (a *app) showSession(s *browserTab) {
+	if !a.browser.on {
+		if a.mode != s.mode {
+			a.switchMainMode(s.mode)
+		}
+		return
+	}
+	same := func(t *browserTab) bool {
+		return t != nil && t.mode == s.mode && t.ml == s.ml && t.bili == s.bili
+	}
+	if i := slices.IndexFunc(a.browser.tabs, same); i >= 0 {
+		a.activateBrowserTab(a.browser.tabs[i].id)
+		return
+	}
+	if i := slices.IndexFunc(a.browser.closed, same); i >= 0 {
+		s = a.browser.closed[i]
+		a.browser.closed = slices.Delete(a.browser.closed, i, i+1)
+	} else {
+		s.id, s.kind = a.nextBrowserTabID(), browserTabMode
+	}
+	a.insertBrowserTabAfterActive(s)
+	a.activateBrowserTab(s.id)
+}
+
 func (a *app) closeBrowserTab(id uint64) {
 	idx := -1
 	for i, t := range a.browser.tabs {
@@ -1805,6 +1837,7 @@ func (a *app) closeBrowserTab(id uint64) {
 		a.setPip(false)
 		a.browser.autoPipTabID = 0
 	}
+	closing.ml.stopRecordings()
 	wasActive := closing.id == a.browser.activeID
 	if wasActive {
 		if closing.kind == browserTabMode {
@@ -1815,6 +1848,7 @@ func (a *app) closeBrowserTab(id uint64) {
 	} else if closing.kind == browserTabMode {
 		a.browserSuspendTabMedia(closing, true)
 	}
+	next := a.browserTabAfter(closing)
 	closingGroupID := closing.groupID
 	if closing.kind == browserTabMode {
 		closing.sleeping = false
@@ -1856,9 +1890,8 @@ func (a *app) closeBrowserTab(id uint64) {
 		return
 	}
 	if wasActive {
-		nextIdx := min(idx, len(a.browser.tabs)-1)
 		a.browser.activeID = 0
-		a.activateBrowserTab(a.browser.tabs[nextIdx].id)
+		a.activateBrowserTab(next.id)
 	} else {
 		if !a.browserHasModeTabs() {
 			a.sheet = nil
@@ -1894,29 +1927,28 @@ func (a *app) reopenClosedBrowserTab() *browserTab {
 }
 
 func (a *app) cycleBrowserTab(delta int) {
-	n := len(a.browser.tabs)
+	tabs := a.browserShownTabs()
+	n := len(tabs)
 	if n <= 1 {
 		return
 	}
-	idx := a.browserActiveIndex()
-	if idx < 0 {
-		idx = 0
-	}
+	idx := max(slices.Index(tabs, a.browserActiveTab()), 0)
 	next := ((idx+delta)%n + n) % n
-	a.activateBrowserTab(a.browser.tabs[next].id)
+	a.activateBrowserTab(tabs[next].id)
 }
 
 func (a *app) jumpBrowserTabIndex(i int) {
-	n := len(a.browser.tabs)
+	tabs := a.browserShownTabs()
+	n := len(tabs)
 	if n == 0 || i < 0 {
 		return
 	}
 	if i == 8 { // ⌘9 / Ctrl+9 selects the rightmost tab, matching browsers
-		a.activateBrowserTab(a.browser.tabs[n-1].id)
+		a.activateBrowserTab(tabs[n-1].id)
 		return
 	}
 	if i < n {
-		a.activateBrowserTab(a.browser.tabs[i].id)
+		a.activateBrowserTab(tabs[i].id)
 	}
 }
 
@@ -2291,7 +2323,7 @@ func (a *app) browserTabPlaying(t *browserTab) bool {
 			return false
 		}
 		s := p.list[p.idx]
-		return s != nil && (s.vp != nil || s.live != nil || s.ap != nil || s.music != nil)
+		return s != nil && (s.opened() || s.live != nil || s.ap != nil || s.music != nil)
 	case modeBili:
 		b := t.bili
 		if active && a.bili != nil {
@@ -2415,6 +2447,9 @@ func (a *app) duplicateBrowserTab(id uint64) *browserTab {
 	}
 	if src.id == a.browser.activeID {
 		a.browserCaptureCurrentIntoTab(src)
+	}
+	if src.mode == modeDouyin && src.login != a.dyUse {
+		a.activateBrowserTab(src.id) // whose account the copy is on
 	}
 	dup := a.openModeBrowserTab(src.mode, false)
 	if dup == nil {
@@ -2702,6 +2737,8 @@ func (a *app) browserMatchShortRoot(src, dst *shortTabSession, r *page) *page {
 		return dst.feed
 	case src.appFeed:
 		return dst.appFeed
+	case src.nearby:
+		return dst.nearby
 	case src.home:
 		return dst.home
 	case src.follow:
@@ -2757,7 +2794,7 @@ func (a *app) toggleMuteBrowserTab(id uint64) {
 
 func (a *app) closeOtherBrowserTabs(keepID uint64) {
 	var ids []uint64
-	for _, t := range a.browser.tabs {
+	for _, t := range a.browserTabsBeside(a.browserTabByID(keepID)) {
 		if t != nil && t.id != keepID && !t.pinned {
 			ids = append(ids, t.id)
 		}
@@ -2770,7 +2807,7 @@ func (a *app) closeOtherBrowserTabs(keepID uint64) {
 func (a *app) closeBrowserTabsToRight(id uint64) {
 	seen := false
 	var ids []uint64
-	for _, t := range a.browser.tabs {
+	for _, t := range a.browserTabsBeside(a.browserTabByID(id)) {
 		if t == nil {
 			continue
 		}
@@ -2809,9 +2846,9 @@ func (a *app) moveBrowserTab(fromIdx, toIdx int) {
 // --- Non-Disruptive Background Execution ---
 
 // postTab posts fn, a player's callback, with its session s (a *ytApp or
-// another mode's) in place though another tab of the mode shows by then: a
-// video still loading as its tab goes to the background plays there (#1572).
-// Of a tab closed or asleep, the callback finds its session gone.
+// another mode's; a short video's *slot or its *page) in place though another
+// tab of the mode shows by then: a video still loading as its tab goes to the
+// background plays there (#1572). Of a tab closed or asleep, the callback finds its session gone.
 func (a *app) postTab(s any, fn func()) {
 	a.post(func() {
 		t := a.browserBackgroundTabOf(s)
@@ -2819,9 +2856,8 @@ func (a *app) postTab(s any, fn func()) {
 			fn()
 			return
 		}
-		played := a.browserTabPlaying(t)
 		a.browserWithTab(t, fn)
-		if !played && a.browserTabPlaying(t) {
+		if a.browserTabPlaying(t) {
 			a.browserApplyTabVolume(t) // silent while in the tray (trayHushed)
 			a.browserFollowBackground()
 		}
@@ -2840,8 +2876,24 @@ func (a *app) browserBackgroundTabOf(s any) *browserTab {
 		case t.bili, t.yt, t.hg, t.fq, t.rr, t.tv, t.xm, t.plugin:
 			return t
 		}
+		if t.short.plays(s) {
+			return t
+		}
 	}
 	return nil
+}
+
+// plays reports whether v is the *slot s plays or loads, or the *page it is of.
+func (s *shortTabSession) plays(v any) bool {
+	if s == nil || len(s.pages) == 0 {
+		return false
+	}
+	p := s.pages[len(s.pages)-1]
+	if !p.plays() || p.idx >= len(p.list) {
+		return false
+	}
+	sl := p.list[p.idx]
+	return (sl.loading || sl.opened()) && (v == any(sl) || v == any(p) || v == any(p.from))
 }
 
 // browserWithTab runs fn, which moves background tab t's video on, with t's
@@ -2855,6 +2907,15 @@ func (a *app) browserWithTab(t *browserTab, fn func()) {
 		defer swapIn(&a.muted, t.muted)()
 	}
 	switch t.mode {
+	case modeDouyin, modeTikTok:
+		defer swapIn(&a.barMoreOpen, false)()
+		defer swapIn(&a.chaptersOpen, false)()
+		defer swapIn(&a.scaleOpen, false)()
+		defer swapIn(&a.stageHUD, a.stageHUD)()
+		defer swapIn(&a.clip, nil)()
+		defer a.closeClip()
+		a.browserSwapTab(t, fn, func() {})
+		return
 	case modeBili:
 		defer swapIn(&a.bili, t.bili)()
 	case modeYouTube:
@@ -2914,7 +2975,13 @@ func (a *app) browserRunInTab(t *browserTab, fn func()) {
 	}
 
 	a.browserEnsureTabSession(t)
+	defer a.redraw()
+	a.browserSwapTab(t, fn, func() { a.browserSuspendTabMedia(t, true) })
+}
 
+// browserSwapTab runs fn with background tab t's whole session in place of
+// the shown one's, then after once t holds what fn left.
+func (a *app) browserSwapTab(t *browserTab, fn, after func()) {
 	// Shallow snapshot of foreground pointers without suspending foreground playback.
 	savedMode := a.mode
 	savedPluginID := a.activePluginID
@@ -2955,6 +3022,7 @@ func (a *app) browserRunInTab(t *browserTab, fn func()) {
 	savedPicks := a.picks
 	savedFeed := a.feed
 	savedAppFeed := a.appFeed
+	savedNearby := a.nearby
 	savedHome := a.home
 	savedOrbitPicks := a.orbitPicks
 	savedFollow := a.follow
@@ -2988,6 +3056,7 @@ func (a *app) browserRunInTab(t *browserTab, fn func()) {
 	savedReplies := a.replies
 	savedFetchLive := a.fetchLiveRoom
 	savedSendDanmaku := a.sendDanmaku
+	savedLogin := a.dyUse
 	if swappedShort {
 		a.searchInline = nil
 		a.preload = nextVideo{}
@@ -3030,6 +3099,9 @@ func (a *app) browserRunInTab(t *browserTab, fn func()) {
 		if (savedMode == modeTikTok) != (t.mode == modeTikTok) {
 			a.browserSwapShortPlatform(t.mode == modeTikTok)
 		}
+		if t.mode == modeDouyin {
+			a.useLogin(t.login)
+		}
 		if s := t.short; s != nil {
 			a.pages = s.pages
 			a.stacks = s.stacks
@@ -3056,6 +3128,7 @@ func (a *app) browserRunInTab(t *browserTab, fn func()) {
 				a.picks = s.picks
 				a.feed = s.feed
 				a.appFeed = s.appFeed
+				a.nearby = s.nearby
 				a.home = s.home
 				a.orbitPicks = s.orbitPicks
 				a.follow = s.follow
@@ -3077,7 +3150,10 @@ func (a *app) browserRunInTab(t *browserTab, fn func()) {
 			a.preload.close()
 			a.clipPreload.close()
 		}
-		a.browserSuspendTabMedia(t, true)
+		after()
+		if t.mode == modeDouyin {
+			a.useLogin(savedLogin)
+		}
 
 		a.mode = savedMode
 		a.activePluginID = savedPluginID
@@ -3111,6 +3187,7 @@ func (a *app) browserRunInTab(t *browserTab, fn func()) {
 			a.picks = savedPicks
 			a.feed = savedFeed
 			a.appFeed = savedAppFeed
+			a.nearby = savedNearby
 			a.home = savedHome
 			a.orbitPicks = savedOrbitPicks
 			a.follow = savedFollow
@@ -3145,7 +3222,6 @@ func (a *app) browserRunInTab(t *browserTab, fn func()) {
 			a.fetchLiveRoom = savedFetchLive
 			a.sendDanmaku = savedSendDanmaku
 		}
-		a.redraw()
 	}()
 
 	fn()
@@ -3178,6 +3254,10 @@ func (a *app) browserHandleModeSwitch(next appMode, returning bool) bool {
 	if next == modeTikTok && a.tt == nil && a.ensureTikTokClient() == nil {
 		return true
 	}
+	if a.browser.byMode && cur.kind == browserTabMode && cur.mode != next {
+		a.browserShowMode(next)
+		return true
+	}
 	if a.bookOverlap && (cur.mode == modeXimalaya || cur.mode == modeFanqie) && a.browserTabPlaying(cur) {
 		a.openModeBrowserTab(next, false) // the audiobook plays on in its own tab (#1469)
 		return true
@@ -3193,6 +3273,7 @@ func (a *app) browserHandleModeSwitch(next appMode, returning bool) bool {
 	cur.kind = browserTabMode
 	cur.mode = next
 	cur.pluginID = nextPluginID
+	cur.login = a.dyUse
 	cur.customTitle = ""
 	cur.stage = modeMemory{}
 	cur.forward = nil

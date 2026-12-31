@@ -504,8 +504,11 @@ func (l *Live) Seek(at time.Duration) {
 	defer autorelease()()
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if !l.closed && l.vod {
+	if !l.closed && (l.vod || l.route.rewinds()) {
 		at = max(0, at)
+		if !l.vod {
+			at = min(at, l.seekableEndLocked())
+		}
 		if l.seekDone != nil {
 			*l.seekDone = at
 			return
@@ -513,6 +516,20 @@ func (l *Live) Seek(at time.Duration) {
 		l.seekDone = &at
 		l.seekLocked(at)
 	}
+}
+
+// seekableEndLocked is a broadcast's live point as AVPlayer has it, up to a
+// playlist reload behind Window's: a seek past it goes nowhere.
+func (l *Live) seekableEndLocked() time.Duration {
+	ranges := l.item.Send(sel("seekableTimeRanges"))
+	if objc.Send[int](ranges, sel("count")) == 0 {
+		return 0
+	}
+	r := objc.Send[struct {
+		_          structs.HostLayout
+		Start, Dur cmTime
+	}](ranges.Send(sel("lastObject")), sel("CMTimeRangeValue"))
+	return r.Start.dur() + r.Dur.dur()
 }
 
 // AVPlayer cancels unfinished seeks when given another. Finish one decode

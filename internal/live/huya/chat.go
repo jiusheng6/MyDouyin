@@ -136,10 +136,8 @@ func encodeVerifyCookie(a chatAuth) []byte {
 	return wsCommand(wsCmdVerifyCookieReq, req)
 }
 
-// encodeSendMessage is liveui.sendMessage(SendMessageReq) wrapped in a WUP
-// (Tars RequestPacket, version 3) request command. lTid, lSid and lPid all
-// name the presenter, as the web page sends them.
-func encodeSendMessage(a chatAuth, presenter int64, text string, reqID int32) []byte {
+// userID is the HUYA.UserId a signed-in web request names itself with.
+func (a chatAuth) userID() []byte {
 	var user []byte
 	user = TarsWriteInt(user, 0, a.uid)
 	user = TarsWriteStr(user, 1, a.guid)
@@ -149,7 +147,13 @@ func encodeSendMessage(a chatAuth, presenter int64, text string, reqID int32) []
 	user = TarsWriteInt(user, 5, 0)
 	user = TarsWriteStr(user, 6, "chrome")
 	user = TarsWriteStr(user, 7, "")
+	return user
+}
 
+// encodeSendMessage is liveui.sendMessage(SendMessageReq) wrapped in a WUP
+// (Tars RequestPacket, version 3) request command. lTid, lSid and lPid all
+// name the presenter, as the web page sends them.
+func encodeSendMessage(a chatAuth, presenter int64, text string, reqID int32) []byte {
 	var format []byte // ContentFormat: default color and size
 	format = TarsWriteInt(format, 0, -1)
 	format = TarsWriteInt(format, 1, 4)
@@ -168,7 +172,7 @@ func encodeSendMessage(a chatAuth, presenter int64, text string, reqID int32) []
 	senceFormat = TarsWriteInt(senceFormat, 2, 0)
 
 	var req []byte
-	req = tarsWriteStruct(req, 0, user)
+	req = tarsWriteStruct(req, 0, a.userID())
 	req = TarsWriteInt(req, 1, presenter)
 	req = TarsWriteInt(req, 2, presenter)
 	req = TarsWriteStr(req, 3, text)

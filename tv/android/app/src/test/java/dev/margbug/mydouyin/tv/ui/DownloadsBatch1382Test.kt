@@ -70,16 +70,16 @@ class DownloadsBatch1382Test {
     @Test fun selectDramaThenDeleteAcrossFiltersRechecksStateAndExitsOnBack() {
         val vm = open()
         compose.onNodeWithText("春").performTouchInput { longClick() }
-        compose.onNodeWithText("已选 3 集 · 共 1.0 MB").assertExists()
+        compose.onNodeWithText("已选 3 集 · 共 1.5 MB").assertExists()
         compose.runMain { compose.activity.onBackPressedDispatcher.onBackPressed() }
         click("有失败")
         click("批量")
         click("全选")
-        compose.onNodeWithText("已选 2 集 · 共 0 B").assertExists()
+        compose.onNodeWithText("已选 2 集 · 共 1.0 MB").assertExists()
         click("已完成")
         click("夏")
         click("删除")
-        compose.onNodeWithText("共 3 集，将释放 1.0 MB").assertExists()
+        compose.onNodeWithText("共 3 集，将释放 2.0 MB").assertExists()
         assertTrue(actions().isEmpty())
         compose.runMain { vm.downloads.onUpdated(jobs[2].copy(status = "downloading")) }
         compose.onAllNodesWithText("删除").onLast().performClick()
@@ -102,10 +102,10 @@ class DownloadsBatch1382Test {
         compose.runMain { vm.downloads.onUpdated(jobs.first().copy(jobId = "gone", episodeIndex = 5)) }
         click("批量")
         click("全选")
-        compose.onNodeWithText("已选 6 集 · 共 3.0 MB").assertExists()
+        compose.onNodeWithText("已选 6 集 · 共 4.0 MB").assertExists()
         compose.runMain { vm.downloads.refresh() }
         core.await { vm.downloads.items.size == jobs.size }
-        compose.onNodeWithText("已选 5 集 · 共 2.0 MB").assertExists()
+        compose.onNodeWithText("已选 5 集 · 共 3.0 MB").assertExists()
         click("导出")
         core.await { vm.toast?.message == "已发起分享 2 集" }
         val chooser = shadowOf(compose.activity).nextStartedActivity

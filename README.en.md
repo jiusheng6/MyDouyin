@@ -78,7 +78,7 @@ Desktop organizes the ten built-in modes into six content groups (`Cmd+1`–`Cmd
 | `Cmd+3` / `Ctrl+3` | **bilibili (`MyBili`)** | App/Web dual feed, multi-account VIP stream borrowing, multi-CDN DASH acceleration, pure-Go batch downloads, favorites batch manage, segmented danmaku, and 3-tab login | [bilibili](guides/en/bilibili.md) |
 | `Cmd+3` / `Ctrl+3` | **YouTube (`MyYouTube`)** | Pure-Go SABR hardware playback (no Node / yt-dlp), multi-language audio track selector, bilingual subtitles, chapter drawer, and one-click YouTube TV OAuth2 login | [YouTube & Renren](guides/en/youtube-renren.md) |
 | `Cmd+4` / `Ctrl+4` | **Renren Video (`MyRenren`)** | US/KR/JP dramas, movies & anime via pure-Go client, Alibaba Cloud CDN failover, curated danmaku seek, and SMS/QR/WebView zero-copy login | [YouTube & Renren](guides/en/youtube-renren.md#myrenren-mode) |
-| `Cmd+4` / `Ctrl+4` | **MyTV (`TVBox`)** | TVBox subscriptions (FongMi / alist-tvbox), OpenList/WebDAV drives, pure-Go MKV multi-audio & embedded subtitles, M3U live TV, DLNA cast, and optional T3 spider engine | [MyTV / TVBox](guides/en/mytv-tvbox.md) |
+| `Cmd+4` / `Ctrl+4` | **MyTV (`TVBox`)** | TVBox subscriptions (FongMi / alist-tvbox), plain JS sources without an engine, OpenList/WebDAV drives, pure-Go MKV multi-audio & embedded subtitles, M3U live TV, DLNA cast, and optional T3 spider engine | [MyTV / TVBox](guides/en/mytv-tvbox.md) |
 | `Cmd+5` / `Ctrl+5` | **Multi-Live (`MyLive`)** | Huya, Douyu, bilibili, Douyin, PandaLive and Twitch streams, five grid layouts (`1x1` to `2x2`), instant `#1` swap, 300% volume boost, WebSocket danmaku, and PiP cycling | [Multi-Live Hub](guides/en/mylive.md) |
 | `Cmd+6` / `Ctrl+6` | **Fanqie Novel (`MyFanqie`)** | Login-free free chapters, paragraph/chapter/book comments, 50–2000 WPM auto-read, cloud shelf & progress sync, offline/OpenAI TTS, split-pane reader, and custom sources | [Fanqie & Ximalaya](guides/en/fanqie-ximalaya.md) |
 | `Cmd+6` / `Ctrl+6` | **Ximalaya (`MyXimalaya`)** | Audiobooks & podcasts, track manuscripts, `nyx` cloud history resume, persistent bottom mini-bar while reading novels, and honest lite listen-time unlocking | [Fanqie & Ximalaya](guides/en/fanqie-ximalaya.md#myximalaya-mode-ximalaya) |
@@ -124,7 +124,7 @@ curl -fsSL https://github.com/jiusheng6/MyDouyin/releases/latest/download/instal
 
 - **Android Standard (Android 6.0+)**: Install `mydouyin-tv-<version>-universal.apk` if unsure, or the smaller `arm64-v8a` (64-bit) / `armeabi-v7a` (32-bit) build matching your OS ABI.
 - **Legacy Android 5.1 (API 22) TVs**: Install `mydouyin-tv-api22-<version>-<abi>.apk` (separate package `dev.margbug.mydouyin.tv.legacy`).
-- **iOS / iPadOS Unsigned Sideload (iOS / iPadOS 15.0+)**: Download `mydouyin-ios-<version>-unsigned.ipa` and sideload with TrollStore (including iOS 15.0–16.6.1 & iPadOS 16), SideStore, AltStore, or Sideloadly.
+- **iOS / iPadOS Unsigned Sideload (iOS / iPadOS 15.0+)**: Download `mydouyin-ios-<version>-unsigned.ipa` and sideload with TrollStore (including iOS 15.0–16.6.1 & iPadOS 16), SideStore, AltStore, or Sideloadly. Add `https://github.com/jiusheng6/MyDouyin/releases/download/mobile-latest/sidestore-source.json` as a SideStore / AltStore source.
 - Full ABI guide, TCL / Thunderbird TV installation steps, and companion pairing live in [Android & Companion guide](guides/en/android-tv-and-companion.md).
 
 ### 3. Headless Docker companion server (NAS / Linux)

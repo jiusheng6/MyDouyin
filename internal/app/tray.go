@@ -50,10 +50,11 @@ func unreadTrayPNG(base []byte) []byte {
 
 // keepInTray decides what closing the main window does: with 关闭窗口时缩到
 // 托盘 on it keeps the app (true), the video paused unless 缩到托盘时继续播放
-// is on; off, or once a quit is under way, the window closes and the app
+// is on, and with 小窗 open it does so whatever the setting, 小窗 playing on
+// (#1726); else, or once a quit is under way, the window closes and the app
 // with it.
 func (a *app) keepInTray() bool {
-	if !a.closeToTray || a.quitting {
+	if !a.closeToTray && !a.pipOn || a.quitting {
 		return false
 	}
 	a.pauseForTray()
@@ -63,11 +64,11 @@ func (a *app) keepInTray() bool {
 // pauseForTray pauses what plays as the window goes to the tray, unless
 // 缩到托盘时继续播放 keeps it playing, as for music (#362): the player
 // showing, every MyLive room and the split's other side (#1191). Background
-// tabs fall silent while there (trayHushed).
+// tabs fall silent while there (trayHushed). 小窗, still in sight, plays on.
 func (a *app) pauseForTray() {
 	a.leaveHoverPreviews()
 	a.blurAutoPause, a.blurResume = false, nil
-	if !a.trayKeepsPlaying {
+	if !a.trayKeepsPlaying && !a.pipOn {
 		a.pausePlayback()
 		if pause := a.livePlayToggle(); pause != nil {
 			pause()
@@ -78,6 +79,10 @@ func (a *app) pauseForTray() {
 	}
 	a.syncFollowAway()
 }
+
+// playerInTray reports whether what plays is out of sight in the tray: 小窗
+// stays on the screen as the main window goes there (#1726).
+func (a *app) playerInTray() bool { return a.inTray && !a.pipOn }
 
 // trayHushed reports whether background tabs play silent: the window is in
 // the tray without 缩到托盘时继续播放, or behind 老板键 (#1191).
@@ -360,7 +365,8 @@ func (a *app) leaveAs(action string) {
 			a.blurResume = a.pausePlayback()
 		}
 	case blurPip:
-		pip := a.isShortVideo() && a.cur().plays() || a.hgPlaying() || a.biliPlaying() || a.biliLivePlaying() // what 小窗 plays
+		pip := a.isShortVideo() && a.cur().plays() || a.hgPlaying() || a.biliPlaying() || a.biliLivePlaying() ||
+			a.pluginPlaying() && !a.activePlugin().player.isAudioStage() // what 小窗 plays
 		if pip && a.playToggle() != nil {
 			a.setPip(true)
 			a.blurPip = a.pipOn
@@ -463,7 +469,7 @@ func (a *app) pauseOnStreamOpen() func(live bool) bool {
 			}
 			return true
 		}
-		return a.inTray && !a.trayKeepsPlaying
+		return a.playerInTray() && !a.trayKeepsPlaying
 	}
 }
 
@@ -874,7 +880,8 @@ func (a *app) onTrayClick() {
 // hideToTray hides the window, and its Dock icon, behind a tray icon whose
 // click brings them back and whose menu quits, and reports whether it did:
 // without a tray nothing could bring the window back, which stays. What
-// plays there is followed as in a minimized window.
+// plays there is followed as in a minimized window. 小窗 stays open, but for
+// 老板键, which hides everything.
 func (a *app) hideToTray() bool {
 	if !a.makeTray() {
 		return false
@@ -883,7 +890,9 @@ func (a *app) hideToTray() bool {
 	if a.searchInline != nil {
 		a.release(a.searchInline)
 	}
-	a.setPip(false)
+	if a.bossHidden {
+		a.setPip(false)
+	}
 	if a.win != nil {
 		a.win.Hide()
 	}
@@ -1019,16 +1028,17 @@ func (a *app) trayIsMuted() bool {
 }
 
 type trayMenuState struct {
-	english, canHide, muted bool
-	canPlay, playing        bool
-	xm, fq, prev, next      bool // fq: 番茄听书 behind another mode
-	title, subtitle         string
-	tipBase                 string
-	unread                  int
+	canHide, muted     bool
+	lang               string // uiLang
+	canPlay, playing   bool
+	xm, fq, prev, next bool // fq: 番茄听书 behind another mode
+	title, subtitle    string
+	tipBase            string
+	unread             int
 }
 
 func (a *app) trayState() trayMenuState {
-	s := trayMenuState{unread: a.trayDMUnread(), english: uiEnglish.Load(), canHide: !a.inTray && !a.bossHidden, muted: a.trayIsMuted(), xm: a.xmPlaying(), tipBase: a.trayToolTipBase()}
+	s := trayMenuState{unread: a.trayDMUnread(), lang: uiLang(), canHide: !a.inTray && !a.bossHidden, muted: a.trayIsMuted(), xm: a.xmPlaying(), tipBase: a.trayToolTipBase()}
 	if m, book, ok := a.backgroundBook(); ok && m == modeFanqie {
 		s.xm, s.fq, s.prev, s.next = false, true, book.canPrev, book.canNext
 		s.title, s.subtitle = book.title, book.artist
@@ -1068,8 +1078,8 @@ func (a *app) refreshTrayMenu() {
 	if a.tray == nil || a.quitting {
 		return
 	}
-	n, english, tipBase, iconID := a.trayDMUnread(), uiEnglish.Load(), a.trayToolTipBase(), taskMgrIconID(a.taskMgrIconPNG())
-	if n != a.trayDMCount || (n > 0 && english != a.trayDMEnglish) || tipBase != a.trayTipBase || iconID != a.trayIconID {
+	n, lang, tipBase, iconID := a.trayDMUnread(), uiLang(), a.trayToolTipBase(), taskMgrIconID(a.taskMgrIconPNG())
+	if n != a.trayDMCount || (n > 0 && lang != a.trayDMLang) || tipBase != a.trayTipBase || iconID != a.trayIconID {
 		if (n > 0) != (a.trayDMCount > 0) || iconID != a.trayIconID {
 			if err := a.tray.SetIcon(a.trayIcon(n > 0), false); err != nil {
 				log.Printf("douyin: tray icon: %v", err)
@@ -1080,7 +1090,7 @@ func (a *app) refreshTrayMenu() {
 			tip += " (" + fmt.Sprintf(tl("%d 条未读私信"), n) + ")"
 		}
 		a.tray.SetToolTip(tip)
-		a.trayDMCount, a.trayDMEnglish, a.trayTipBase, a.trayIconID = n, english, tipBase, iconID
+		a.trayDMCount, a.trayDMLang, a.trayTipBase, a.trayIconID = n, lang, tipBase, iconID
 	}
 	if tr, ok := a.tray.(*indicatorTray); ok && !tr.hidden {
 		tr.refresh()

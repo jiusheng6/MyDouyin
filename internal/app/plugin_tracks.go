@@ -593,8 +593,10 @@ func isPictureTrack(subs []media.SubtitleTrack, num uint64) bool {
 	return num != 0 && slices.ContainsFunc(subs, func(s media.SubtitleTrack) bool { return s.TrackNum == num && s.Picture() })
 }
 
+// pluginSubtitleOverlay draws the subtitle at at, in 清屏 too, as
+// tvSubtitleOverlay does.
 func (a *app) pluginSubtitleOverlay(c *ui.Context, p *pluginApp, pl *pluginPlayer, at time.Duration, subBottom float32, stage ui.Rect, controls bool) {
-	if a.clear || a.aiSub.on || pl == nil || pl.subOff {
+	if a.aiSub.on || pl == nil || pl.subOff {
 		return
 	}
 	if isPictureTrack(pl.mkvSubTracks, pl.embedSubNum) {

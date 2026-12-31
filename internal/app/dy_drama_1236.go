@@ -2,7 +2,6 @@ package app
 
 import (
 	"fmt"
-	"strings"
 
 	"github.com/egoist/mygo/ui"
 
@@ -180,10 +179,23 @@ func (a *app) dyDramaEpisodeHeader(c *ui.Context, p *page) {
 					}
 				}
 			})
-			meta := strings.Trim(strings.Join([]string{onOff(d.Author != "", "@"+d.Author, ""), onOff(d.Plays > 0, count(int(d.Plays))+" 播放", "")}, " · "), " ·")
-			if meta != "" {
-				ui.Text(c, rawStr(meta)).FontSize(12).TextColor(pal.faint).SingleLine()
-			}
+			ui.Row(c).AlignItems(ui.Center).Children(func() {
+				plays := onOff(d.Plays > 0, count(int(d.Plays))+" 播放", "")
+				if d.Author != "" {
+					name := tl("@"+d.Author) + a.remark(d.AuthorID)
+					b := ui.ButtonBase(c.Key("author")).FocusRing(false).Label(rawStr(name)).Shrink(1).MinWidth(0).Disabled(d.AuthorID == "")
+					b.Children(func() {
+						ui.Text(c, rawStr(name)).FontSize(12).TextColor(onOff(b.Hovered(), pal.accent, pal.faint)).SingleLine()
+					})
+					if b.Clicked() {
+						a.openAuthor(p, d.Author, d.AuthorID)
+					}
+					plays = onOff(plays != "", " · "+plays, "")
+				}
+				if plays != "" {
+					ui.Text(c, tl(plays)).FontSize(12).TextColor(pal.faint).SingleLine().Shrink(0)
+				}
+			})
 		})
 		a.mixCollectButton(c, "dy-drama-collect", d.ID, func() { a.toggleMixCollectFromDrama(*d) })
 		if len(p.list) > 0 && ui.Button(c.Key("dy-drama-play-first"), tl("从第 1 集播放")).Clicked() {

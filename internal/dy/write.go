@@ -7,7 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
+	"net/http"
 	"net/url"
 	"os"
 	"slices"
@@ -16,7 +18,7 @@ import (
 	"sync"
 	"time"
 
-	"douyin/internal/atomicfile"
+	"douyin/internal/securestore"
 )
 
 // Writes (likes, saves, 稍后再看, bullet comments, shares) go through Web,
@@ -118,7 +120,7 @@ func (c *Client) Logout() error {
 
 // writePrivate writes a file only the user reads, whole or not at all.
 func writePrivate(path string, b []byte) error {
-	return atomicfile.Write(path, b, 0o600)
+	return securestore.WriteFile(path, b)
 }
 
 // writeGate serializes page-backed requests while giving interactive user actions
@@ -410,7 +412,7 @@ return { http: r.status, code, text: code === 0 ? t : t.slice(0, 300), passport:
 	if endpoint == followEndpoint && r.HTTP == 403 && r.Text == "" {
 		return nil, errors.New("抖音拒绝了关注操作（HTTP 403），请在抖音网页确认登录和验证状态后重试")
 	}
-	return nil, fmt.Errorf("抖音没接受（HTTP %d）：%.200s", r.HTTP, r.Text)
+	return nil, &refusedError{r.HTTP, r.Text}
 }
 
 // waitForPageJS waits for a page that can read. Android and iOS run a script as
@@ -448,26 +450,41 @@ func (c *Client) pageFetch(method, path, query string) ([]byte, error) {
 		return nil, ErrVerify
 	}
 	args, _ := json.Marshal("https://www.douyin.com" + pagePath(path, query))
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	// A login's replies are answered only when signed, which the page does
+	// from 0.25-2 s after waitForPageJS lets a read go (measured 2026-12-29).
+	// Asked in between, they came back empty and passed for a login without
+	// keys (#1762).
+	wait, timeout := waitForPageJS+"const signingReady = true;\n", 20*time.Second
+	if path == repliesPath && imSession(c.cookies()) != "" {
+		wait, timeout = waitForPageJS+waitForSigningJS, 30*time.Second
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	b, err := c.web.Eval(ctx, "const url = "+string(args)+";\n"+waitForPageJS+pageGuardJS(c.pageGuard(path))+`
+	b, err := c.web.Eval(ctx, "const url = "+string(args)+";\n"+wait+pageGuardJS(c.pageGuard(path))+`
 const capEl = document.getElementById("captcha_container");
 const capBefore = capEl ? capEl.childElementCount : 0;
 const bodyBefore = document.body ? document.body.childElementCount : 0;
 const hasCaptcha = () => {
-  if (capEl && capEl.childElementCount > capBefore) return true;
+  if (capEl && capEl.childElementCount > capBefore) return "capEl";
   if (window.__mdSignPage && document.body && document.body.childElementCount > bodyBefore) {
     for (let i = bodyBefore; i < document.body.children.length; i++) {
       const tag = document.body.children[i].tagName;
-      if (tag !== "SCRIPT" && tag !== "STYLE" && tag !== "LINK") return true;
+      if (tag !== "SCRIPT" && tag !== "STYLE" && tag !== "LINK") return "signBody";
     }
   }
-  if (document.querySelector(".captcha_verify_container, .vc-captcha-verify-container, #secsdk-captcha-drag-wrapper, iframe[src*='/verifycenter/captcha/'], #vc_captcha_wrapper")) return true;
-  return [...document.querySelectorAll("#uc-second-verify *, .second-verify-mask, [class*='second_verify_mask'], [class*='face_auth_mask'], .vc-second-valid-container, .vc-second-valid-mask")].some(el => {
+  const m = document.querySelector(".captcha_verify_container, .vc-captcha-verify-container, #secsdk-captcha-drag-wrapper, iframe[src*='/verifycenter/captcha/'], #vc_captcha_wrapper");
+  if (m) return "sel";
+  if ([...document.querySelectorAll("#uc-second-verify *, .second-verify-mask, [class*='second_verify_mask'], [class*='face_auth_mask'], .vc-second-valid-container, .vc-second-valid-mask")].some(el => {
     const r = el.getBoundingClientRect();
     return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility === "visible";
-  });
+  })) return "secondVerify";
+  return "";
 };
+const vp = (why) => ({
+  why,
+  innerW: typeof innerWidth === "number" ? innerWidth : 0,
+  innerH: typeof innerHeight === "number" ? innerHeight : 0,
+});
 return await new Promise((resolve, reject) => {
   let done = false;
   const finish = (v) => {
@@ -478,12 +495,47 @@ return await new Promise((resolve, reject) => {
     resolve(v);
   };
   const iv = setInterval(() => {
-    if (hasCaptcha()) finish({ http: 200, text: "", verify: true });
+    const reason = hasCaptcha();
+    if (reason) finish(Object.assign({ http: 200, text: "", verify: true }, vp("captcha:" + reason)));
   }, 200);
-  const to = setTimeout(() => finish({ http: 200, text: "", verify: true }), 10000);
-  fetch(url, { method: "`+method+`", credentials: "include", headers: guardHeaders }).then(async (r) => {
+  const to = setTimeout(() => finish(Object.assign({ http: 200, text: "", verify: true }, vp("timeout"))), 10000);
+  if (!guardHeaders.Accept) guardHeaders.Accept = "application/json, text/plain, */*";
+  const getCk = (k) => {
+    if (typeof document.cookie !== "string") return "";
+    const m = document.cookie.match(new RegExp("(?:^|; )" + k + "=([^;]*)"));
+    return m && m[1] ? decodeURIComponent(m[1]) : "";
+  };
+  const ckUifid = getCk("UIFID");
+  if (!guardHeaders.uifid && ckUifid) guardHeaders.uifid = ckUifid;
+  let reqUrl = url;
+  if (typeof URL === "function" && reqUrl.includes("/search/")) {
+    try {
+      const u = new URL(reqUrl);
+      const setIf = (k, v) => { if (v && !u.searchParams.has(k)) u.searchParams.set(k, v); };
+      setIf("update_version_code", "170400");
+      setIf("pc_client_type", "1");
+      setIf("version_code", "190600");
+      setIf("version_name", "19.6.0");
+      setIf("cookie_enabled", "true");
+      if (typeof screen === "object" && screen) {
+        if (screen.width) setIf("screen_width", String(screen.width));
+        if (screen.height) setIf("screen_height", String(screen.height));
+      }
+      if (typeof performance === "object" && performance && typeof performance.getEntriesByType === "function") {
+        for (const pe of performance.getEntriesByType("resource")) {
+          const wm = pe.name && pe.name.match(/[?&]webid=(\d+)/);
+          if (wm && wm[1]) { setIf("webid", wm[1]); break; }
+        }
+      }
+      if (ckUifid) setIf("uifid", ckUifid);
+      const ckFp = getCk("s_v_web_id");
+      if (ckFp) { setIf("verifyFp", ckFp); setIf("fp", ckFp); }
+      reqUrl = u.toString();
+    } catch {}
+  }
+  fetch(reqUrl, { method: "`+method+`", credentials: "include", headers: guardHeaders }).then(async (r) => {
     const text = await r.text();
-    finish({ http: r.status, text, verifyHeader: r.headers.get("x-vc-bdturing-parameters") || "", unsigned: !pageKeys });
+    finish(Object.assign({ http: r.status, text, verifyHeader: r.headers.get("x-vc-bdturing-parameters") || "", unsigned: signingReady && !signed }, vp("resp")));
   }).catch((e) => {
     if (!done) {
       done = true;
@@ -502,9 +554,16 @@ return await new Promise((resolve, reject) => {
 		Verify       bool
 		VerifyHeader string `json:"verifyHeader"`
 		Unsigned     bool
+		InnerW       int    `json:"innerW"`
+		InnerH       int    `json:"innerH"`
+		Why          string `json:"why"`
 	}
 	if err := json.Unmarshal(b, &r); err != nil {
 		return nil, err
+	}
+	if strings.Contains(path, "/search/") && (r.Verify || strings.TrimSpace(r.VerifyHeader) != "" || r.HTTP != 200) {
+		log.Printf("dy: pageGet %s held back: http=%d why=%s bdt=%t inner=%dx%d",
+			path, r.HTTP, r.Why, strings.TrimSpace(r.VerifyHeader) != "", r.InnerW, r.InnerH)
 	}
 	switch {
 	case r.Verify || strings.TrimSpace(r.VerifyHeader) != "":
@@ -656,6 +715,61 @@ func (c *Client) SetCommentLiked(videoID, cid string, reply, on bool) error {
 	return c.post("/aweme/v1/web/comment/digg", q.Encode(), "", form)
 }
 
+// postWriteHostGuarded sends a form POST directly to www-hj.douyin.com signed
+// with local bd-ticket-guard material (guard.json) and a_bogus so background
+// watch-history writes do not spawn a WebView on every window blur (#38).
+func (c *Client) postWriteHostGuarded(path, body string) error {
+	h, err := c.guardHeaders(path, c.now())
+	if err != nil {
+		return err
+	}
+	l := c.requestCookies()
+	q := baseQuery
+	ms := l.msToken
+	if ms == "" {
+		ms = randString(107, token)
+	}
+	q += "&msToken=" + url.QueryEscape(ms)
+	q += "&a_bogus=" + url.QueryEscape(c.signer.Sign(q, body))
+	req, err := http.NewRequest("POST", writeHost+path+"?"+q, strings.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", form)
+	req.Header.Set("User-Agent", ua)
+	req.Header.Set("Origin", "https://www.douyin.com")
+	req.Header.Set("Referer", "https://www.douyin.com/")
+	req.Header.Set("Accept", "application/json, text/plain, */*")
+	req.Header.Set("Cookie", l.cookie)
+	if l.uifid != "" {
+		req.Header.Set("uifid", l.uifid)
+		req.Header.Set("x-tt-argus", "1")
+	}
+	for k, v := range h {
+		req.Header[k] = v
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	b, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode != http.StatusOK || len(b) == 0 {
+		return fmt.Errorf("dy: %s HTTP %d", path, resp.StatusCode)
+	}
+	var r status
+	if err := json.Unmarshal(b, &r); err != nil {
+		return err
+	}
+	if r.Code != 0 {
+		return fmt.Errorf("dy: %s: status %d", path, r.Code)
+	}
+	return nil
+}
+
 // Watched tells Douyin the user watched the video with the given ID, as its
 // page does as one plays: into 观看历史, and a play counted. Without it the
 // recommend feed brings back what was watched here (2026-11-19).
@@ -663,13 +777,19 @@ func (c *Client) SetCommentLiked(videoID, cid string, reply, on bool) error {
 // Video.AwemeType.
 func (c *Client) Watched(id, authorUID string, awemeType int) error {
 	q := url.Values{"author_id": {authorUID}, "aweme_id": {id}}
+	statsQ := url.Values{"aweme_type": {strconv.Itoa(awemeType)}, "item_id": {id}, "play_delta": {"1"}, "source": {"0"}}
+	if c.http != nil && c.signer != nil {
+		if err := c.postWriteHostGuarded("/aweme/v1/web/history/write/", q.Encode()); err == nil {
+			_, _ = c.call("POST", "/aweme/v2/web/aweme/stats/", "", statsQ.Encode())
+			return nil
+		}
+	}
 	if err := c.sendOpt("/aweme/v1/web/history/write/", "", q.Encode(), form, 3, false, false); err != nil {
 		return err
 	}
 	// Best effort, once: Douyin answers most videos' play with nothing, its
 	// own page's too (2026-11-19, 3 of 4 from www.douyin.com, fetch and XHR).
-	q = url.Values{"aweme_type": {strconv.Itoa(awemeType)}, "item_id": {id}, "play_delta": {"1"}, "source": {"0"}}
-	c.sendOpt("/aweme/v2/web/aweme/stats/", "", q.Encode(), form, 1, false, false)
+	c.sendOpt("/aweme/v2/web/aweme/stats/", "", statsQ.Encode(), form, 1, false, false)
 	return nil
 }
 

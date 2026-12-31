@@ -1,5 +1,6 @@
 package dev.margbug.mydouyin.tv.ui
 
+import android.view.inputmethod.InputMethodManager
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
@@ -9,14 +10,18 @@ import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotFocused
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.unit.dp
 import dev.margbug.mydouyin.tv.core.CoreClient
@@ -49,6 +54,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowLooper
 
@@ -316,6 +322,49 @@ class TvNavigationAndModalTest {
         composeRule.runMain { vm.onKey(KeyInput(RemoteKey.BACK, KeyPhase.DOWN)) }
         pumpFrames()
         assertEquals(RemoteState.BrowseRail, vm.remote)
+    }
+
+    /** #1712: the address box takes the remote's focus, and OK on it opens the TV's input method for a domain name. */
+    @Test
+    fun companionAddressTakesADomainNameFromTheRemote() {
+        val vm = createReadyVm()
+        composeRule.setContent {
+            CompositionLocalProvider(LocalIsTv provides true) {
+                Box(Modifier.size(960.dp, 540.dp)) {
+                    AppRoot(vm)
+                }
+            }
+        }
+        pumpFrames()
+        composeRule.onNodeWithText("桌面伴侣").performClick()
+        pumpFrames()
+        composeRule.onNodeWithText("手动输入地址").performClick()
+        pumpFrames()
+        val imm = Shadows.shadowOf(composeRule.activity.getSystemService(InputMethodManager::class.java))
+        val field = composeRule.onNodeWithContentDescription(MANUAL_ADDRESS_LABEL)
+        fun press(key: Key) {
+            composeRule.onRoot().performKeyInput { pressKey(key) }
+            pumpFrames()
+        }
+
+        // Number keys type an IP as before.
+        press(Key.One)
+        press(Key.Zero)
+        press(Key.Period)
+        field.assertTextEquals("10.")
+
+        // Up from where it opens is the box. Passing over it covers nothing; OK opens the input method.
+        press(Key.DirectionUp)
+        field.assertIsFocused()
+        assertFalse(imm.isSoftInputVisible)
+        press(Key.Enter)
+        assertTrue("a remote sending Enter for OK opens it over what is there", imm.isSoftInputVisible)
+        field.performTextReplacement("nas.example.com:54321")
+        pumpFrames()
+        field.performImeAction()
+        pumpFrames()
+        assertEquals("nas.example.com", vm.pairing?.peer?.host)
+        assertEquals(54321, vm.pairing?.peer?.port)
     }
 
     @Test

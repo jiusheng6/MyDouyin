@@ -38,6 +38,7 @@ type splitPicker struct {
 	searchErr string
 	gen       int
 	liveList  ui.ListState
+	liveRail  ui.ListState
 	hist      map[hub.Source]*splitHist // the site's own history, by source, as last read
 }
 
@@ -547,7 +548,7 @@ func (a *app) sidePickerTVLive(c *ui.Context, playing bool, w float32) {
 		ui.ScrollHorizontal(c.Key("split-tv-live-srcs")).Height(34+barGutter).Padding(2, pad+barGutter, barGutter, pad).Gap(14).AlignItems(ui.Center).Children(func() {
 			for i, src := range t.loaded.Lives {
 				if a.rrUnderlineTab(c, fmt.Sprintf("split-tv-lsrc:%d", i), tvFirst(src.Name, fmt.Sprintf("直播源 %d", i+1)), i == t.liveSrc) && i != t.liveSrc {
-					a.split.picker.liveList = ui.ListState{}
+					a.split.picker.liveList, a.split.picker.liveRail = ui.ListState{}, ui.ListState{}
 					a.tvLoadLive(i)
 				}
 			}
@@ -567,26 +568,32 @@ func (a *app) sidePickerTVLive(c *ui.Context, playing bool, w float32) {
 		return
 	}
 
-	ui.ScrollHorizontal(c.Key("split-tv-live-groups")).Height(30+barGutter).Padding(4, pad+barGutter, barGutter, pad).Gap(6).AlignItems(ui.Center).Children(func() {
-		for i, g := range t.liveGroups {
-			if a.rrPill(c, fmt.Sprintf("split-tv-lg:%d", i), fmt.Sprintf("%s %d", g.Name, len(g.Channels)), i == t.liveGroupIdx && t.liveFilter == "") {
-				t.liveGroupIdx, t.liveFilter = i, ""
-				a.split.picker.liveList = ui.ListState{}
-			}
+	room := max(160, w-2*pad-barGutter)
+	ui.Row(c.Key("split-tv-live-menu")).Grow(1).MinHeight(0).AlignItems(ui.Stretch).Children(func() {
+		left := pad
+		if len(t.liveGroups) > 1 {
+			railW := onOff(wide, float32(180), 124)
+			a.tvLiveGroupRail(c, "split-tv-lg", t, &a.split.picker.liveRail, &a.split.picker.liveList, railW)
+			left = 6
+			room = max(100, w-railW-left-pad-barGutter)
 		}
+		ui.Column(c.Key("split-tv-live-channels")).Grow(1).Basis(0).MinWidth(0).MinHeight(0).AlignItems(ui.Stretch).Children(func() {
+			a.sideTVLiveChannels(c, t, room, left, pad)
+		})
 	})
+}
 
+func (a *app) sideTVLiveChannels(c *ui.Context, t *tvApp, room, left, pad float32) {
 	chs := t.liveChannels()
 	if len(chs) == 0 {
 		a.tvEmpty(c, "没有匹配的频道", "")
 		return
 	}
-	room := max(160, w-2*pad-barGutter)
 	cols := max(1, min(4, int((room+10)/(190+10))))
 	nRows := (len(chs) + cols - 1) / cols
 	a.split.picker.liveList.KeepOffset = true
 	ui.List(c.Key(fmt.Sprintf("split-tv-live-grid:%d:%d", t.liveSrc, t.liveGroupIdx)), &a.split.picker.liveList, nRows, func(row int) {
-		ui.Row(c).Padding(0, pad+barGutter, 10, pad).Gap(10).AlignItems(ui.Stretch).Children(func() {
+		ui.Row(c).Padding(0, pad+barGutter, 10, left).Gap(10).AlignItems(ui.Stretch).Children(func() {
 			for j := range cols {
 				idx := row*cols + j
 				if idx >= len(chs) {
@@ -848,13 +855,16 @@ func (a *app) sideModeSwitcher(c *ui.Context) {
 			Background(pal.popover).Border(1, pal.popoverBd).Shadow(0, 14, 34, -6, pal.cardShadow).Role(ui.RoleMenu).FocusGroup(ui.Vertical).
 			Transition(ui.ElementTransition{Animation: &ui.Snappy, Enter: &ui.Motion{Scale: 0.97, Y: -4}, Exit: &ui.Motion{Scale: 0.98}})
 		panel.Children(func() {
-			for _, g := range sideGroups {
-				if len(g.modes) == 1 {
-					a.sideModeItem(c, g.modes[0])
-				} else {
-					a.sideModeGroupRow(c, g)
+			_, h := c.Size()
+			ui.Scroll(c.Key("split-side-modes")).MaxHeight(max(h-130, 120)).Gap(4).Children(func() {
+				for _, g := range sideGroups {
+					if len(g.modes) == 1 {
+						a.sideModeItem(c, g.modes[0])
+					} else {
+						a.sideModeGroupRow(c, g)
+					}
 				}
-			}
+			})
 		})
 	})
 	if !open && a.split.menu == sideMenuMode {
@@ -923,7 +933,7 @@ const sideModeGroupColumns = 3
 // [人人 | MyTV]) as compact side-by-side segmented pill items,
 // sideModeGroupColumns a row.
 func (a *app) sideModeGroupRow(c *ui.Context, g modeGroup) {
-	ui.Column(c.Key("split-side-group:"+g.id.String())).Padding(3).Gap(4).Radius(9).
+	ui.Column(c.Key("split-side-group:"+g.key)).Padding(3).Gap(4).Radius(9).
 		Background(pal.pillBg).Border(1, pal.hairline).Children(func() {
 		for start := 0; start < len(g.modes); start += sideModeGroupColumns {
 			ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
@@ -1121,8 +1131,7 @@ func (a *app) sidePickerTile(c *ui.Context, section string, it hub.Item, st spli
 				})
 			}
 			if it.Progress > 0 && it.Duration > 0 {
-				frac := min(1, float32(it.Progress)/float32(it.Duration))
-				ui.Box(c).Absolute().Left(0).Bottom(0).Height(3).Width(w * frac).Background(a.hubSourceColor(it.Source))
+				a.watchBar(c, watchedFrac(it, 0), a.hubSourceColor(it.Source))
 			}
 		})
 		ui.Text(c, tl(title)).FontSize(st.titleSize).FontWeight(boldWeight(600)).TextColor(onOff(hot, pal.strong, pal.text)).TextAlign(ui.Start).MaxLines(2)
@@ -1152,8 +1161,7 @@ func (a *app) sidePickerCard(c *ui.Context, section string, it hub.Item) {
 				ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(onOff(a.hubPortrait(it.Source), ui.Contain, ui.Cover)).Transition(coverFadeFor(bmp))
 			}
 			if it.Progress > 0 && it.Duration > 0 {
-				frac := min(1, float32(it.Progress)/float32(it.Duration))
-				ui.Box(c).Absolute().Left(0).Bottom(0).Height(3).Width(thumbW * frac).Background(a.hubSourceColor(it.Source))
+				a.watchBar(c, watchedFrac(it, 0), a.hubSourceColor(it.Source))
 			}
 		})
 		ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(4).Children(func() {

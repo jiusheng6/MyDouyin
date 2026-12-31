@@ -23,7 +23,7 @@ func TestBiliCDNPlaybackCache(t *testing.T) {
 	if err := os.WriteFile(file, []byte(`{"on":true,"mirrors":true}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	a := &app{dir: dir}
+	a := &app{settingsFile: filepath.Join(dir, "settings.json")}
 	p := a.biliAccelPrefs()
 	if !p.On || !p.Mirrors || p.CDN != nil {
 		t.Fatalf("legacy prefs: %+v", p)
@@ -38,7 +38,7 @@ func TestBiliCDNPlaybackCache(t *testing.T) {
 	base := "https://source.bilivideo.com/upgcxcode/test.m4s?" + biliTestQuery
 	open := func(want string) {
 		t.Helper()
-		restarted := &app{dir: dir}
+		restarted := &app{settingsFile: filepath.Join(dir, "settings.json")}
 		bp := &biliPlayer{}
 		src := &media.DASHSource{Video: media.DASHTrack{URLs: []string{base}}, Audio: &media.DASHTrack{URLs: []string{base}}}
 		restarted.biliAccelStart(bp)(src)
@@ -104,7 +104,6 @@ func TestBiliCDNSettingsSequential(t *testing.T) {
 	})}}
 	a, tt, _ := newBiliTestApp(t, svc)
 	tt.SetSize(1440, 960)
-	a.dir = t.TempDir()
 	a.switchMode(modeBili)
 	tt.Frame()
 	a.biliCDN.remember([]string{"https://upos-hz-mirrorakam.akamaized.net/upgcxcode/test.m4s", "https://example.org/test.m4s"})
@@ -117,8 +116,15 @@ func TestBiliCDNSettingsSequential(t *testing.T) {
 		}
 		tt.Frame()
 	}
-	tt.Scroll(800, 480, 0, 340)
+	tt.Scroll(800, 480, 0, 460)
 	tt.Frame()
+	// #1868: the switch stays on for the next launch, which empties a.dir.
+	a.dir = filepath.Join(t.TempDir(), "videos")
+	click("大陆 CDN 节点扩展开关")
+	os.RemoveAll(a.dir)
+	if next := (&app{settingsFile: a.settingsFile, dir: a.dir}).biliAccelPrefs(); !next.On || !next.Mirrors {
+		t.Fatalf("after a relaunch: %+v", next)
+	}
 	click("CDN 节点测速与优选")
 	if !tt.HasText(winner) || !tt.HasText("upos-hz-mirrorakam.akamaized.net") || !tt.HasText("未测速") {
 		t.Fatal("missing untested mirrors")
@@ -128,7 +134,7 @@ func TestBiliCDNSettingsSequential(t *testing.T) {
 	if peak.Load() != 1 || int(calls.Load()) != len(biliMirrorHosts)+2 {
 		t.Fatalf("peak %d, calls %d", peak.Load(), calls.Load())
 	}
-	cache := loadBiliAccelPrefs(a.dir).CDN
+	cache := loadBiliAccelPrefs(a.biliDir()).CDN
 	if cache == nil {
 		t.Fatal("CDN measurements were not saved")
 	}
@@ -141,12 +147,12 @@ func TestBiliCDNSettingsSequential(t *testing.T) {
 			t.Fatalf("expected fastest %s, got %+v", winner, cache)
 		}
 	}
-	raw, err := os.ReadFile(filepath.Join(a.dir, biliAccelFile))
+	raw, err := os.ReadFile(filepath.Join(a.biliDir(), biliAccelFile))
 	if err != nil || bytes.Contains(raw, []byte("sample=1")) {
 		t.Fatal("expected hostname-only records")
 	}
 	click("设为首选")
-	if loadBiliAccelPrefs(a.dir).CDN.Pinned == "" || !tt.HasText("手动优选") {
+	if loadBiliAccelPrefs(a.biliDir()).CDN.Pinned == "" || !tt.HasText("手动优选") {
 		t.Fatal("pin not saved")
 	}
 	before := calls.Load()
@@ -155,15 +161,15 @@ func TestBiliCDNSettingsSequential(t *testing.T) {
 	waitUntil(t, a, tt, "first probe", func() bool { return calls.Load() > before && tt.HasText("测速中") })
 	click("取消测速")
 	waitUntil(t, a, tt, "cancel", func() bool { return tt.HasText("已取消测速") })
-	if calls.Load() != before+1 || active.Load() != 0 || loadBiliAccelPrefs(a.dir).CDN.Pinned == "" {
+	if calls.Load() != before+1 || active.Load() != 0 || loadBiliAccelPrefs(a.biliDir()).CDN.Pinned == "" {
 		t.Fatal("cancel lost preference or left probes running")
 	}
 	click("自动优选")
-	if loadBiliAccelPrefs(a.dir).CDN.Pinned != "" {
+	if loadBiliAccelPrefs(a.biliDir()).CDN.Pinned != "" {
 		t.Fatal("pin survived auto select")
 	}
 	click("清除测速记录")
-	if loadBiliAccelPrefs(a.dir).CDN != nil || !tt.HasText("未测速") {
+	if loadBiliAccelPrefs(a.biliDir()).CDN != nil || !tt.HasText("未测速") {
 		t.Fatal("results survived clear")
 	}
 }

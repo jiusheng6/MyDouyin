@@ -20,6 +20,7 @@ import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
@@ -61,6 +62,7 @@ import dev.margbug.mydouyin.tv.ui.phone.PhoneCastSheet
 import dev.margbug.mydouyin.tv.ui.phone.stageSwipeFor
 import dev.margbug.mydouyin.tv.ui.theme.MyDouyinTvTheme
 import androidx.compose.ui.unit.dp
+import dev.margbug.mydouyin.tv.R
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlinx.serialization.json.JsonPrimitive
@@ -137,6 +139,10 @@ class PhoneLongPlayerTest {
                         MockResponse().addHeader("Connection", "close").setBody(CoreJson.encodeToString(CommentPage(listOf(Comment("c-$mode", author = "观众", text = "评论-$mode")))))
                     }
                     path.endsWith("/detail") -> MockResponse().addHeader("Connection", "close").setBody(CoreJson.encodeToString(detailFor(path.removePrefix("/api/v1/modes/").substringBefore('/'))))
+                    // A broadcast's last ten minutes, as the core lists one with DVR; its segments never come.
+                    path == "/dvr.m3u8" -> MockResponse().setBody(
+                        "#EXTM3U\n#EXT-X-TARGETDURATION:5\n#EXT-X-MEDIA-SEQUENCE:1\n" + (1..120).joinToString("") { "#EXTINF:5.000,\nloading.mp4?$it\n" },
+                    )
                     path == "/loading.mp4" -> MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE)
                     else -> MockResponse().addHeader("Connection", "close").setResponseCode(404)
                 }
@@ -332,6 +338,28 @@ class PhoneLongPlayerTest {
         compose.onNodeWithText("弹幕").performClick()
         compose.onNodeWithText("主播好").assertExists()
         compose.onNodeWithText("粉丝团").assertExists()
+    }
+
+    /** #1863: YouTube's DVR through the real ExoPlayer: back by seek and 从头播放, and 回到直播 to the live point. */
+    @Test fun broadcastWithDvrRewindsAndReturnsToLive() {
+        val s = session(Mode.YOUTUBE, "live").copy(isLive = true, liveDvr = true, streamType = "hls", streamUrl = server.url("/dvr.m3u8").toString())
+        vm.intent(UiIntent.PlayLong(live = true))
+        val pb = vm.playback
+        val back = compose.activity.getString(R.string.live_back)
+        compose.runMain { pb.open(s, PlayRequest(s.source, s.id)) }
+        render()
+        waitFor { pb.durationMs() == 600_000L }
+        compose.runMain { assertEquals(0L, pb.behindLiveMs()) }
+        compose.onNodeWithText("LIVE").assertExists()
+        compose.onNodeWithText(back).assertDoesNotExist()
+
+        compose.runMain { pb.seekBy(-120) }
+        waitFor { pb.behindLiveMs() == 120_000L }
+        waitFor { compose.onAllNodesWithText(back).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText(compose.activity.getString(R.string.live_from_start)).performClick()
+        waitFor { pb.positionMs() == 0L }
+        compose.onNodeWithText(back).performClick()
+        waitFor { pb.behindLiveMs() == 0L && pb.positionMs() > 500_000L }
     }
 
     @Test fun castSendsTheEpisodePlayingToTheTelevisionAndStops() {

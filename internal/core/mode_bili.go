@@ -175,13 +175,30 @@ func (b *biliMode) Feed(ctx context.Context, q FeedQuery) (FeedPage, error) {
 			},
 		}}
 		all := strings.TrimSpace(q.Filter.Get("type")) != "video"
+		var (
+			ups []bili.DynamicUp
+			wg  sync.WaitGroup
+		)
+		if q.Cursor == "" {
+			// Without them the feed is whole all the same.
+			wg.Go(func() { ups, _ = svc.DynamicUps(ctx) })
+		}
 		dp, derr := svc.DynamicVideos(ctx, bili.DynamicQuery{
 			Offset:      q.Cursor,
 			All:         all,
 			IncludeText: all,
 		})
+		wg.Wait()
 		if derr != nil {
 			return FeedPage{}, derr
+		}
+		if len(ups) > 0 {
+			shelf := Shelf{ID: "ups", Title: "最常访问", Aspect: Aspect1x1}
+			for _, u := range ups {
+				shelf.Items = append(shelf.Items, *authorHero(b.e, ModeBili, strconv.FormatInt(u.MID, 10), u.Name, u.Avatar, "",
+					map[string]any{"kind": "user", "followed": true, "canFollow": true}))
+			}
+			out.Shelves = []Shelf{shelf}
 		}
 		out.Items = b.dynamicCards(dp.Items)
 		out.NextCursor, out.HasMore = dp.NextOffset, dp.HasMore && dp.NextOffset != ""

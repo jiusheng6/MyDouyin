@@ -268,6 +268,12 @@ func (a *app) pluginView(c *ui.Context) {
 					a.pluginCalendarView(c, p)
 				case pluginRootAISearch:
 					a.pluginAISearchView(c, p)
+				case pluginRootHome:
+					if pluginIsVideo(p) {
+						a.pluginVideoHomeView(c, p)
+					} else {
+						a.pluginHomeView(c, p)
+					}
 				default:
 					a.pluginHomeView(c, p)
 				}
@@ -291,6 +297,15 @@ func (a *app) pluginDockState(p *pluginApp) func(dockSpec) dockState {
 		case pluginIsSocialFeed(p):
 			cur, _ := p.waterfallChannel()
 			return dockState{on: p.listPage() == nil && ch == cur.ID, click: func() { a.pluginWaterfallSelect(p, ch) }}
+		case pluginIsVideo(p):
+			chID, _ := strings.CutPrefix(sp.id, pluginDockChannel)
+			if chID == "" {
+				chID = pluginVideoCurrentChannel(p).ID
+			}
+			return dockState{
+				on:    len(p.stack) == 0 && p.root == pluginRootHome && chID == pluginVideoCurrentChannel(p).ID,
+				click: func() { a.pluginVideoSelectChannel(p, chID) },
+			}
 		}
 		root := pluginRootKind(sp.root)
 		return dockState{on: len(p.stack) == 0 && p.root == root, click: func() { a.pluginSelectRootFor(p, root) }}
@@ -868,8 +883,13 @@ func (a *app) pluginPosterCard(
 	a.pluginPosterCardWithAspect(c, p, key, card, cardW, badgeOverride, rank, onPick, openInTab)
 }
 
+// playsVideo reports whether p's works are watched, not read or listened to.
+func (p *pluginApp) playsVideo() bool {
+	return p != nil && !isRadioPlugin(p) && !p.hasCap(plugin.CapReader) && !p.hasCap(plugin.CapComic) && !p.manifest.IsAudio()
+}
+
 func (p *pluginApp) dramaPosters() bool {
-	if p == nil || isRadioPlugin(p) || p.hasCap(plugin.CapReader) || p.hasCap(plugin.CapComic) || p.manifest.IsAudio() || pluginIsFeed(p) || pluginIsSocialFeed(p) {
+	if !p.playsVideo() || pluginIsFeed(p) || pluginIsSocialFeed(p) {
 		return false
 	}
 	group := p.manifest.EffectiveGroup()
@@ -927,6 +947,10 @@ func (a *app) pluginPosterCardWithAspect(
 	openInTab func(background bool),
 	scopeAspects ...string,
 ) {
+	if pluginIsVideo(p) {
+		a.pluginVideoCard(c, p, key, card, cardW, badgeOverride, onPick, openInTab, scopeAspects...)
+		return
+	}
 	card = p.bindPoster(card)
 	title := pluginFirstNonEmpty(card.Title, card.ID)
 	isRadio := isRadioCard(p, card)
@@ -958,8 +982,34 @@ func (a *app) pluginPosterCardWithAspect(
 			if p != nil && p.img != nil && card.PosterURL != "" {
 				bmp = p.img.getSized(card.PosterURL, coverEdge)
 			}
+			isLogoTile := false
 			if bmp != nil {
-				ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover).Transition(coverFadeFor(bmp))
+				bw, bh := bmp.Size()
+				isLogoTile = strings.EqualFold(strings.TrimSpace(card.ContentKind), "tv_live") &&
+					bw > 0 && bh > 0 && (float32(bw) < float32(bh)*1.55 || bw <= 240)
+				if isLogoTile {
+					hasFooter := pluginFirstNonEmpty(badgeOverride, card.Remarks) != ""
+					footH := onOff(hasFooter, float32(26), float32(8))
+					stageH := max(float32(36), posterH-footH)
+					badgeH := min(float32(50), max(float32(34), stageH-14))
+					badgeW := min(float32(104), max(float32(72), cardW*0.54))
+					ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).
+						Gradient(pal.raised, pal.well, 160)
+					ui.Box(c).Absolute().Top(0).Left(0).Right(0).Height(stageH).Center().Children(func() {
+						badgeBg := onOff(pal.dark, ui.Hex("#F3F5F8"), white)
+						badgeBd := onOff(pal.dark, ui.RGBA(255, 255, 255, 0.22), pal.cardBorder)
+						badge := ui.Box(c).Size(badgeW, badgeH).Radius(10).Padding(6, 12).
+							Background(badgeBg).Border(1, badgeBd)
+						if !pal.dark {
+							badge.Shadow(0, 2, 8, -2, pal.cardShadow)
+						}
+						badge.Children(func() {
+							ui.Image(c, bmp).Fill().Fit(ui.Contain).Transition(coverFadeFor(bmp))
+						})
+					})
+				} else {
+					ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover).Transition(coverFadeFor(bmp))
+				}
 			} else if isRadio {
 				renderRadioProceduralCover(c, key, card, cardW, false)
 			}
@@ -1004,46 +1054,42 @@ func (a *app) pluginPosterCardWithAspect(
 			if p.dramaPosters() && !a.incognitoFor(p.hubSource()) {
 				if e, ok := p.hist.Get(card.ID); ok && (e.PositionSec > 0 || e.EpisodeNum > 0 || len(e.Watched) > 0) {
 					release, badgeOverride = pluginWatchCaption(e)
-					card.PositionSec, card.DurationSec, card.ProgressPercent = e.PositionSec, e.DurationSec, 0
+					card.PositionSec, card.DurationSec, card.ProgressPercent = e.PositionSec, e.DurationSec, onOff[float64](e.Finished() && !e.Rewatching, 100, 0)
 				}
 			}
-			progFrac := float32(0)
-			if card.ProgressPercent > 0 {
-				progFrac = float32(card.ProgressPercent / 100)
-			} else if card.PositionSec > 0 && card.DurationSec > 0 {
-				progFrac = float32(card.PositionSec / card.DurationSec)
+			watched := float32(0)
+			switch {
+			case card.ProgressPercent > 0:
+				watched = float32(card.ProgressPercent / 100)
+			case card.PositionSec > 0 && card.DurationSec > 0:
+				watched = float32(card.PositionSec / card.DurationSec)
+			case p.playsVideo() && !p.dramaPosters():
+				watched = a.watchedOn(p.hubSource(), card.ID, 0)
 			}
-			if progFrac < 0 {
-				progFrac = 0
-			} else if progFrac > 1 {
-				progFrac = 1
-			}
-			hasProgress := progFrac > 0 && (progFrac < 1 || release != "")
 			remark := pluginFirstNonEmpty(badgeOverride, card.Remarks)
 			if remark != "" || release != "" {
-				remBottom := onOff(hasProgress, float32(4), 0)
-				ui.Column(c).Absolute().Left(0).Right(0).Bottom(remBottom).Padding(16, 8, 7, 8).Gap(2).
-					Gradient(ui.RGBA(0, 0, 0, 0), ui.RGBA(0, 0, 0, 0.82), 180).AlignItems(ui.Stretch).Children(func() {
-					if release != "" {
-						rawText(c, release).FontSize(11).FontWeight(boldWeight(600)).TextColor(white).SingleLine()
-					}
-					if remark != "" {
-						rawText(c, remark).FontSize(11).FontWeight(boldWeight(600)).TextColor(white).SingleLine().MinWidth(0)
-					}
-				})
-			}
-			if hasProgress {
-				accent := pal.accent
-				frac := progFrac
-				ui.Box(c.Key(key + ":progress")).Absolute().Left(0).Right(0).Bottom(0).Height(4).PassThrough().Draw(func(painter *ui.Painter, rect ui.Rect) {
-					painter.Fill(rect, ui.RGBA(0, 0, 0, 0.45), 0)
-					fillW := rect.W * frac
-					if fillW > 0 {
-						painter.Fill(ui.Rect{X: rect.X, Y: rect.Y, W: fillW, H: rect.H}, accent, 0)
-					}
-				})
+				remBottom := onOff(watched > 0, float32(3), 0)
+				if isLogoTile && release == "" {
+					footBg := onOff(pal.dark, ui.RGBA(255, 255, 255, 0.05), ui.RGBA(15, 23, 42, 0.045))
+					ui.Row(c).Absolute().Left(0).Right(0).Bottom(remBottom).Height(26).Padding(0, 9).Gap(5).
+						AlignItems(ui.Center).Background(footBg).Children(func() {
+						ui.Box(c).Size(5, 5).Radius(2.5).Background(ui.Hex("#EF4444"))
+						rawText(c, remark).FontSize(11).FontWeight(boldWeight(500)).TextColor(pal.muted).SingleLine().MinWidth(0)
+					})
+				} else {
+					ui.Column(c).Absolute().Left(0).Right(0).Bottom(remBottom).Padding(16, 8, 7, 8).Gap(2).
+						Gradient(ui.RGBA(0, 0, 0, 0), ui.RGBA(0, 0, 0, 0.82), 180).AlignItems(ui.Stretch).Children(func() {
+						if release != "" {
+							rawText(c, release).FontSize(11).FontWeight(boldWeight(600)).TextColor(white).SingleLine()
+						}
+						if remark != "" {
+							rawText(c, remark).FontSize(11).FontWeight(boldWeight(600)).TextColor(white).SingleLine().MinWidth(0)
+						}
+					})
+				}
 			}
 			a.pluginCardHoverPreview(c, p, poster, card)
+			a.watchBar(c, watched, pal.accent)
 		})
 
 		rawText(c, title).FontSize(13.5).FontWeight(boldWeight(600)).
@@ -1229,6 +1275,8 @@ func (a *app) pluginHomeHead(c *ui.Context, p *pluginApp) {
 			sub = "追更书架与多源漫画发现"
 		} else if isRadioPlugin(p) {
 			sub = "全球直播电台精选与最近收听"
+		} else if p.manifest.EffectiveGroup() == plugin.GroupLiveHub {
+			sub = "央视、全国卫视、地方台与广播直播"
 		} else if p.hasCap(plugin.CapShortDrama) {
 			sub = "热播电影、剧集、动漫、短剧与你的续看片单"
 		}
@@ -1680,6 +1728,9 @@ func (a *app) pluginSearchView(c *ui.Context, p *pluginApp, pg *pluginPage) {
 		return
 	}
 	inset, cols, cardW := a.pluginPosterLayout(c)
+	if pluginIsVideo(p) {
+		inset, cols, cardW, _ = a.pluginVideoGridLayout(c)
+	}
 	l := pg.search
 	prefix := "pl-" + p.id
 	hasAI := p.hasCap(plugin.CapAISearch)
@@ -1703,10 +1754,12 @@ func (a *app) pluginSearchView(c *ui.Context, p *pluginApp, pg *pluginPage) {
 					foundMsg = fmt.Sprintf("共找到 %d 个相关电台", len(l.items))
 				} else if p.hasCap(plugin.CapReader) {
 					foundMsg = fmt.Sprintf("共找到 %d 本相关书籍", len(l.items))
-				} else if isInsPlugin(p) {
+				} else if p.socialStyle() {
 					foundMsg = fmt.Sprintf("共找到 %d 条相关帖子", len(l.items))
 				} else if pluginIsWaterfall(p) {
 					foundMsg = fmt.Sprintf("共找到 %d 篇相关笔记", len(l.items))
+				} else if pluginIsVideo(p) {
+					foundMsg = fmt.Sprintf("共找到 %d 个相关视频", len(l.items))
 				}
 				ui.Text(c, tl(foundMsg)).FontSize(12.5).TextColor(pal.muted)
 			}
@@ -1733,10 +1786,12 @@ func (a *app) pluginSearchView(c *ui.Context, p *pluginApp, pg *pluginPage) {
 				searchLoad = "正在搜索漫画…"
 			} else if p.hasCap(plugin.CapReader) {
 				searchLoad = "正在搜索书籍…"
-			} else if isInsPlugin(p) {
+			} else if p.socialStyle() {
 				searchLoad = "正在搜索帖子…"
 			} else if pluginIsWaterfall(p) {
 				searchLoad = "正在搜索笔记…"
+			} else if pluginIsVideo(p) {
+				searchLoad = "正在搜索视频…"
 			}
 			ui.Text(c, tl(searchLoad)).FontSize(13.5).TextColor(pal.muted).Padding(20, 0)
 			return
@@ -1749,16 +1804,18 @@ func (a *app) pluginSearchView(c *ui.Context, p *pluginApp, pg *pluginPage) {
 				emptyMsg = "没有找到匹配的电台"
 			} else if p.hasCap(plugin.CapReader) {
 				emptyMsg = "没有找到相关书籍"
-			} else if isInsPlugin(p) {
+			} else if p.socialStyle() {
 				emptyMsg = "没有找到相关帖子"
 			} else if pluginIsWaterfall(p) {
 				emptyMsg = "没有找到相关笔记"
+			} else if pluginIsVideo(p) {
+				emptyMsg = "没有找到相关视频"
 			}
 			ui.Text(c, tl(emptyMsg)).FontSize(13.5).TextColor(pal.muted).Padding(20, 0)
 			return
 		}
 
-		if isInsPlugin(p) {
+		if p.socialStyle() {
 			a.pluginInsMasonry(c, p, prefix+"-search-grid", l, l.items, cardW*float32(cols)+pluginPosterGap*float32(cols-1), false)
 			a.pluginWaterfallFoot(c, p, prefix+":search", l, func() { a.pluginLoadSearchPage(p, pg, true) })
 			return

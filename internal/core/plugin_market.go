@@ -13,7 +13,7 @@ import (
 	"douyin/internal/plugin"
 )
 
-// marketSources are Plugin Market indexes merged over the official one and
+// marketSources are Plugin Market indexes merged after the official one and
 // the settings' PluginMarketURLs. Tests point it at a local index.
 var marketSources []string
 
@@ -40,23 +40,30 @@ type MarketPlugin struct {
 	Tags             []string `json:"tags"`
 	Official         bool     `json:"official,omitempty"`
 	IconURL          string   `json:"iconUrl,omitempty"`
+	// Source is the subscription (Settings.PluginMarketURLs) that carries it.
+	Source           string `json:"source,omitempty"`
+	ReplacesOfficial bool   `json:"replacesOfficial,omitempty"`
+	// Requires is what the market's version needs of the app, Unsupported why
+	// this one cannot run it, "" when it can. Installing it answers the same.
+	Requires    []string `json:"requires,omitempty"`
+	Unsupported string   `json:"unsupported,omitempty"`
 }
 
 func (c *Core) marketClient() *http.Client {
 	return plugin.NewMarketHTTPClient(c.env.settings.Get().ProxyURL)
 }
 
-func (c *Core) fetchMarket(ctx context.Context) []plugin.MarketItem {
+func (c *Core) fetchMarket(ctx context.Context) ([]plugin.MarketItem, error) {
 	// The sources are asked one after another: slow ones must not outlast the
 	// 45 s the apps wait, or the official plugins would not show either.
 	ctx, cancel := context.WithTimeout(ctx, 40*time.Second)
 	defer cancel()
 	extra := append(c.env.settings.Get().PluginMarketURLs, marketSources...)
-	items, _ := plugin.FetchMarket(ctx, c.marketClient(), extra)
+	items, err := plugin.FetchMarket(ctx, c.marketClient(), extra)
 	c.marketMu.Lock()
 	c.market = items
 	c.marketMu.Unlock()
-	return items
+	return items, err
 }
 
 func (c *Core) marketItem(ctx context.Context, id string) (plugin.MarketItem, bool) {
@@ -66,7 +73,8 @@ func (c *Core) marketItem(ctx context.Context, id string) (plugin.MarketItem, bo
 	if it, ok := findMarketItem(cached, id); ok {
 		return it, true
 	}
-	return findMarketItem(c.fetchMarket(ctx), id)
+	items, _ := c.fetchMarket(ctx)
+	return findMarketItem(items, id)
 }
 
 func findMarketItem(items []plugin.MarketItem, id string) (plugin.MarketItem, bool) {
@@ -77,12 +85,18 @@ func findMarketItem(items []plugin.MarketItem, id string) (plugin.MarketItem, bo
 	return items[i], true
 }
 
-// listPluginMarket serves GET /api/v1/plugins/market.
+// listPluginMarket serves GET /api/v1/plugins/market. Its warning is why a
+// source could not be read; the others' plugins are listed all the same.
 func (c *Core) listPluginMarket(r *http.Request) (any, error) {
 	if q := r.URL.Query(); q.Get("refresh") == "1" || q.Get("force") == "1" {
 		netproxy.InvalidateReleaseIndex()
 	}
-	return map[string]any{"plugins": marketPlugins(c.fetchMarket(r.Context()), c.plugins.Manifests())}, nil
+	items, err := c.fetchMarket(r.Context())
+	out := map[string]any{"plugins": marketPlugins(items, c.plugins.Manifests())}
+	if err != nil {
+		out["warning"] = err.Error()
+	}
+	return out, nil
 }
 
 // marketPlugins lists the market's plugins, then installed plugins the market does not carry.
@@ -117,25 +131,32 @@ func marketPlugins(items []plugin.MarketItem, installed []plugin.Manifest) []Mar
 
 func toMarketPlugin(it plugin.MarketItem, inst plugin.Manifest, installed bool) MarketPlugin {
 	p := MarketPlugin{
-		ID:           it.ID,
-		Label:        adaptFirst(strings.TrimSpace(it.Label), strings.TrimSpace(it.Name), it.ID),
-		Description:  it.Description,
-		Author:       it.Author,
-		Version:      it.Version,
-		State:        MarketNotInstalled,
-		Group:        it.Group,
-		AccentColor:  it.AccentColor,
-		Capabilities: append([]string{}, it.Capabilities...),
-		Tags:         append([]string{}, it.Tags...),
-		Official:     it.Official,
-		IconURL:      it.IconURL,
+		ID:               it.ID,
+		Label:            adaptFirst(strings.TrimSpace(it.Label), strings.TrimSpace(it.Name), it.ID),
+		Description:      it.Description,
+		Author:           it.Author,
+		Version:          it.Version,
+		State:            MarketNotInstalled,
+		Group:            it.Group,
+		AccentColor:      it.AccentColor,
+		Capabilities:     append([]string{}, it.Capabilities...),
+		Tags:             append([]string{}, it.Tags...),
+		Official:         it.Official,
+		IconURL:          it.IconURL,
+		Source:           it.Source,
+		ReplacesOfficial: it.ReplacesOfficial,
+		Requires:         it.Requires,
+	}
+	if err := it.CheckHost(); err != nil {
+		p.Unsupported = err.Error()
 	}
 	if !installed {
 		return p
 	}
 	p.InstalledVersion = inst.Version
 	p.State = MarketInstalled
-	if it.Version != "" && inst.Version != "" && plugin.CompareVersions(it.Version, inst.Version) > 0 {
+	// An update this app cannot run is not offered: the installed one goes on.
+	if p.Unsupported == "" && it.Version != "" && inst.Version != "" && plugin.CompareVersions(it.Version, inst.Version) > 0 {
 		p.State = MarketUpdateAvailable
 	}
 	if len(inst.PNGBytes) > 0 || len(inst.IconBytes) > 0 {
@@ -151,6 +172,9 @@ func (c *Core) installMarketPlugin(r *http.Request) (any, error) {
 	item, ok := c.marketItem(r.Context(), id)
 	if !ok {
 		return nil, errNotFound("插件市场里没有：" + id)
+	}
+	if err := item.CheckHost(); err != nil {
+		return nil, errBadRequest(err.Error())
 	}
 	bundle, err := plugin.PullMarketItem(r.Context(), c.marketClient(), item)
 	if err != nil {

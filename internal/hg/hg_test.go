@@ -721,12 +721,13 @@ func TestHistoryStorePersistenceFavoritesAndPruning(t *testing.T) {
 		t.Fatalf("Favorites after RemoveHistory = %d, want 1", len(reloaded.Favorites()))
 	}
 
-	// Add > 200 non-favorited history entries and verify favorites survive pruning.
+	// History has no limit: every series watched stays, across a reload (#1841).
+	const watched = 600
 	reloaded.now = func() time.Time {
 		step++
 		return baseTime.Add(time.Duration(step) * time.Second)
 	}
-	for i := 1; i <= maxNonFavoriteHistory+15; i++ {
+	for i := 1; i <= watched; i++ {
 		id := fmt.Sprintf("hist-%03d", i)
 		err := reloaded.RecordProgress(
 			Series{ID: id, Title: id},
@@ -738,18 +739,18 @@ func TestHistoryStorePersistenceFavoritesAndPruning(t *testing.T) {
 		}
 	}
 
+	if reloaded, err = NewHistoryStore(storePath); err != nil {
+		t.Fatal(err)
+	}
 	if !reloaded.IsFavorited("s1") {
-		t.Fatal("favorite s1 was pruned when history grew past limit")
+		t.Fatal("favorite s1 was lost as history grew")
 	}
 	recent := reloaded.Recent()
-	if len(recent) != maxNonFavoriteHistory {
-		t.Fatalf("len(Recent) = %d, want %d", len(recent), maxNonFavoriteHistory)
+	if len(recent) != watched {
+		t.Fatalf("len(Recent) = %d, want %d", len(recent), watched)
 	}
-	if recent[0].SeriesID != fmt.Sprintf("hist-%03d", maxNonFavoriteHistory+15) {
-		t.Fatalf("newest recent = %q, want newest entry", recent[0].SeriesID)
-	}
-	if _, ok := reloaded.Get("hist-001"); ok {
-		t.Fatal("oldest non-favorite entry hist-001 was not pruned")
+	if recent[0].SeriesID != "hist-600" || recent[watched-1].SeriesID != "hist-001" {
+		t.Fatalf("Recent runs from %q to %q, want newest to oldest", recent[0].SeriesID, recent[watched-1].SeriesID)
 	}
 }
 

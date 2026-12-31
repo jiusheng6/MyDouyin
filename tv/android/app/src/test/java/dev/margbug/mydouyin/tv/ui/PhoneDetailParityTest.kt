@@ -28,6 +28,7 @@ import dev.margbug.mydouyin.tv.core.Mode
 import dev.margbug.mydouyin.tv.core.Route
 import dev.margbug.mydouyin.tv.ui.phone.castCreatorAuthorId
 import dev.margbug.mydouyin.tv.ui.phone.castMembersOf
+import dev.margbug.mydouyin.tv.ui.phone.castOf
 import dev.margbug.mydouyin.tv.ui.phone.creatorUsesNameSearch
 import dev.margbug.mydouyin.tv.core.producer
 import dev.margbug.mydouyin.tv.ui.CreatorUi
@@ -253,6 +254,16 @@ class PhoneDetailParityTest {
         val upload = MediaCard(Mode.BILI, "BV1", author = "老番茄", authorId = "546195")
         assertEquals("546195", castCreatorAuthorId(upload, "老番茄"))
         assertEquals("cast:声优甲", castCreatorAuthorId(upload, "声优甲"))
+
+        // #1817: 红果's whole cast, each with a page of their own rather than a search's first results.
+        val drama = CoreJson.decodeFromString<Detail>(
+            """{"actors":["吴逸迦","章铭雯"],"cast":[{"id":"195065733452244","name":"章铭雯","role":"饰 徐妙云"},{"id":"1","name":"刘靖雯"}]}""",
+        )
+        val cast = castOf(drama, Mode.HONGGUO)
+        assertEquals(listOf("章铭雯", "刘靖雯"), cast.map { it.name })
+        assertEquals("饰 徐妙云", cast[0].role)
+        assertFalse(creatorUsesNameSearch(CreatorUi(Mode.HONGGUO, cast[0].authorId)))
+        assertEquals(listOf("吴逸迦", "章铭雯"), castOf(drama.copy(cast = emptyList()), Mode.HONGGUO).map { it.name })
 
         // Hongguo comments are per episode; other modes take the title id.
         assertEquals("1001:ep7", detailCommentTargetId(MediaCard(Mode.HONGGUO, "1001"), "ep7"))

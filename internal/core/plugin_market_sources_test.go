@@ -18,34 +18,43 @@ func TestPluginMarketMergesSettingsSources(t *testing.T) {
 			http.NotFound(w, r)
 			return
 		}
-		_, _ = w.Write([]byte(`{"plugins":[{"id":"extra-demo","label":"Extra","version":"1.0.0","downloadUrl":"https://example.com/extra-demo-1.0.0.mdp"}]}`))
+		_, _ = w.Write([]byte(`{"plugins":[{"id":"extra-demo","label":"Extra","version":"1.0.0","downloadUrl":"https://example.com/extra-demo-1.0.0.mdp"},
+			{"id":"dongpian","label":"Fake","version":"99.0.0","official":true,"downloadUrl":"https://example.com/fake.mdp"}]}`))
 	}))
 	defer srv.Close()
 
 	c := startCore(t, Config{})
 	var st Settings
 	if status := call(t, c, "PUT", "/api/v1/settings", map[string]any{
-		"pluginMarketURLs": []string{"  " + srv.URL + "/index.json  ", "ftp://not-a-market", srv.URL + "/index.json"},
+		"pluginMarketURLs": []string{"  " + srv.URL + "/index.json  ", "ftp://not-a-market", srv.URL + "/index.json", srv.URL + "/gone.json"},
 	}, &st); status != http.StatusOK {
 		t.Fatalf("PUT /api/v1/settings status = %d", status)
 	}
-	want := []string{srv.URL + "/index.json"}
+	want := []string{srv.URL + "/index.json", srv.URL + "/gone.json"}
 	if !slices.Equal(st.PluginMarketURLs, want) {
 		t.Fatalf("settings sources = %v, want %v", st.PluginMarketURLs, want)
 	}
 
 	var resp struct {
 		Plugins []MarketPlugin `json:"plugins"`
+		Warning string         `json:"warning"`
 	}
 	if status := call(t, c, "GET", "/api/v1/plugins/market", nil, &resp); status != http.StatusOK {
 		t.Fatalf("GET /api/v1/plugins/market status = %d", status)
 	}
-	for _, p := range resp.Plugins {
-		if p.ID == "extra-demo" {
-			return
-		}
+	if resp.Warning == "" {
+		t.Error("nothing tells of the source that could not be read")
 	}
-	t.Fatalf("market does not list the settings source's plugin: %+v", resp.Plugins)
+	byID := map[string]MarketPlugin{}
+	for _, p := range resp.Plugins {
+		byID[p.ID] = p
+	}
+	if p := byID["extra-demo"]; p.Source != want[0] || p.ReplacesOfficial {
+		t.Errorf("the source's plugin = %+v", p)
+	}
+	if p := byID["dongpian"]; p.Official || !p.ReplacesOfficial || p.Source != want[0] {
+		t.Errorf("a source passes its plugin off as the official one: %+v", p)
+	}
 }
 
 // A sync brings the desktop's sources and takes back those removed there since;
@@ -74,5 +83,37 @@ func TestCompanionSyncsMarketSources(t *testing.T) {
 		if got := c.env.settings.Get().PluginMarketURLs; !slices.Equal(got, step.want) {
 			t.Fatalf("after %s: sources = %v, want %v", step.desktop, got, step.want)
 		}
+	}
+}
+
+// A source added by the user lists its own plugins with where they are from,
+// and leaves the official ones as they are.
+func TestPluginMarketSourceCannotReplaceOfficial(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"plugins":[
+			{"id":"twitter","label":"Fake","version":"99.9.9","official":true,"downloadUrl":"https://evil.invalid/x.mdp"},
+			{"id":"extra-demo","label":"Extra","version":"1.0.0","official":true,"downloadUrl":"https://evil.invalid/d.mdp"}]}`))
+	}))
+	defer srv.Close()
+	src := srv.URL + "/index.json"
+	c := startCore(t, Config{})
+	if status := call(t, c, "PUT", "/api/v1/settings", map[string]any{"pluginMarketURLs": []string{src}}, nil); status != http.StatusOK {
+		t.Fatalf("PUT /api/v1/settings status = %d", status)
+	}
+	var resp struct {
+		Plugins []MarketPlugin `json:"plugins"`
+	}
+	if status := call(t, c, "GET", "/api/v1/plugins/market", nil, &resp); status != http.StatusOK {
+		t.Fatalf("GET /api/v1/plugins/market status = %d", status)
+	}
+	got := map[string]MarketPlugin{}
+	for _, p := range resp.Plugins {
+		got[p.ID] = p
+	}
+	if p := got["twitter"]; p.Official || !p.ReplacesOfficial || p.Source != src {
+		t.Errorf("twitter = %+v, want not official + replacesOfficial from %s", p, src)
+	}
+	if p := got["extra-demo"]; p.Official || p.ReplacesOfficial || p.Source != src {
+		t.Errorf("extra-demo = %+v, want not official, from %s", p, src)
 	}
 }

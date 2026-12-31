@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/url"
+	"slices"
 	"strings"
 )
 
@@ -219,7 +220,7 @@ func (c *Client) LiveWatch(ctx context.Context, id string) (*WatchSession, error
 	// page is incomplete or still asks for sign-in after its web-cookie retry.
 	// An OK public page needs no additional account request.
 	account := false
-	if (err != nil || playability(wp.player) == "" || wantsSignIn(wp.player)) && c.hasOAuth() {
+	if (err != nil || playability(wp.player) == "" || wantsSignIn(wp.player)) && c.hasOAuth() && !c.hasWebCookie() && !c.cfg.PureWeb {
 		player, authErr := c.accountPlayer(ctx, id, asInt(wp.ytCfg["STS"]))
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
@@ -236,13 +237,21 @@ func (c *Client) LiveWatch(ctx context.Context, id string) (*WatchSession, error
 			return nil, ErrLivePlayerRequest
 		}
 	}
+	// From a flagged proxy exit the page wants a sign-in that MWEB does not
+	// (2026-12-29), and a members' broadcast plays only signed in: play it as
+	// Watch does, with the web sign-in or without one.
+	if !account && (err != nil || !slices.Contains([]string{"OK", "LIVE_STREAM_OFFLINE"}, playability(wp.player))) {
+		if sess, err := c.watchPureWeb(ctx, id); err == nil && sess.playable() && sess.Detail.ChannelID != "" {
+			return sess, nil
+		}
+	}
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
 		// Channel pages can work while /watch is rate limited or serves an
-		// incomplete shell. The player API can still provide playback data,
-		// or an explicit sign-in/restriction instead of a false offline state.
+		// incomplete shell. The player API can still tell an explicit
+		// sign-in or restriction instead of a false offline state.
 		player, apiErr := c.postInnerTube(ctx, "player", map[string]any{"videoId": id})
 		if apiErr != nil || playability(player) == "" {
 			return nil, err

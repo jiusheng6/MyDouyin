@@ -161,7 +161,7 @@ class VideoShareTest {
 
         vm.toggleVideoDownload()
         waitFor { vm.toast?.message?.startsWith("已保存视频") == true }
-        assertEquals("已保存视频：Movies/MyDouyin/街头 夜景 合集.mp4", vm.toast!!.message)
+        assertEquals("已保存视频：Movies/MyDouyin/抖音_街头 夜景 合集.mp4", vm.toast!!.message)
         assertArrayEquals(video, output.toByteArray())
         val values = resolver.insertStatements.single().contentValues
         assertEquals("video/mp4", values.getAsString(Media.MIME_TYPE))

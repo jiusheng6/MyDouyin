@@ -223,7 +223,7 @@ func TestSeeThroughMenuAndSlider(t *testing.T) {
 	a.alwaysOnTop = false
 	a.openSettings(settingsLook)
 	tt.Frame()
-	if !tt.HasText("透明度") || !tt.HasText("0%") {
+	if !tt.HasText("主窗口透明度") || !tt.HasText("0%") {
 		t.Fatalf("settings 外观与窗口: %q", tt.Texts())
 	}
 	tvClickScrolled(t, a, tt, "窗口透明度")
@@ -935,7 +935,7 @@ func TestSettingsTrayHints(t *testing.T) {
 		tt := newTester(a)
 		tt.Frame()
 		for _, note := range []string{
-			"关窗后应用留在托盘，默认暂停播放。点击托盘图标恢复窗口，右键可退出",
+			"关窗后应用留在托盘，默认暂停播放。点击托盘图标恢复窗口，右键可退出。小窗开着时，关窗总会缩到托盘，小窗接着播",
 			"最小化时可按设置暂停或打开小窗。缩到托盘后，任务栏图标会隐藏，第三方 Dock 也可能不再显示窗口",
 			"适合听音乐。关闭或最小化到托盘后继续在后台播放，不会自动暂停或打开小窗",
 		} {
@@ -1385,7 +1385,7 @@ func TestSaveSettingsTimerDoesNotRecreateRemovedDir(t *testing.T) {
 	}
 }
 
-func TestLiveAccountsSummarySixPlatforms(t *testing.T) {
+func TestLiveAccountsSummaryPlatforms(t *testing.T) {
 	wantPlatforms := []livepkg.Platform{
 		livepkg.PlatformHuya,
 		livepkg.PlatformDouyu,
@@ -1393,17 +1393,16 @@ func TestLiveAccountsSummarySixPlatforms(t *testing.T) {
 		livepkg.PlatformDouyin,
 		livepkg.PlatformYouTube,
 		livepkg.PlatformPandaLive,
+		livepkg.PlatformTwitch,
+		livepkg.PlatformSOOP,
 	}
-	if len(liveAccountPlatforms) != 6 {
-		t.Fatalf("len(liveAccountPlatforms) = %d, want 6 (%v)", len(liveAccountPlatforms), liveAccountPlatforms)
+	if len(liveAccountPlatforms) != len(wantPlatforms) {
+		t.Fatalf("len(liveAccountPlatforms) = %d, want %d (%v)", len(liveAccountPlatforms), len(wantPlatforms), liveAccountPlatforms)
 	}
 	for i, want := range wantPlatforms {
 		if liveAccountPlatforms[i] != want {
 			t.Fatalf("liveAccountPlatforms[%d] = %q, want %q (all=%v)", i, liveAccountPlatforms[i], want, liveAccountPlatforms)
 		}
-	}
-	if liveHasAccount(livepkg.PlatformTwitch) {
-		t.Fatal("Twitch must not be counted in liveAccountPlatforms")
 	}
 
 	cases := []struct {
@@ -1421,7 +1420,7 @@ func TestLiveAccountsSummarySixPlatforms(t *testing.T) {
 		{"youtube and pandalive", false, false, false, false, true, true, 2},
 		{"domestic four plus youtube", true, true, true, true, true, false, 5},
 		{"domestic four plus pandalive", true, true, true, true, false, true, 5},
-		{"all six", true, true, true, true, true, true, 6},
+		{"all but twitch and soop", true, true, true, true, true, true, 6},
 	}
 
 	for _, tc := range cases {
@@ -1443,7 +1442,7 @@ func TestLiveAccountsSummarySixPlatforms(t *testing.T) {
 			}
 
 			got := a.liveAccountsSummary()
-			want := fmt.Sprintf("虎牙 / 斗鱼 / B站 / 抖音 / YouTube / PandaLive · 已登录 %d / 6 平台", tc.wantN)
+			want := fmt.Sprintf("虎牙 / 斗鱼 / B站 / 抖音 / YouTube / PandaLive / Twitch / SOOP · 已登录 %d / 8 平台", tc.wantN)
 			if got != want {
 				t.Fatalf("liveAccountsSummary() = %q, want %q", got, want)
 			}
@@ -1466,7 +1465,7 @@ func TestLiveAccountsSummarySixPlatforms(t *testing.T) {
 	backend := newStubLiveBackend()
 	backend.pandaNick = "mock-panda"
 	a.ml.svc = backend
-	if got, want := tl(a.liveAccountsSummary()), "Huya / Douyu / Bilibili / Douyin / YouTube / PandaLive · 6 / 6 signed in"; got != want {
+	if got, want := tl(a.liveAccountsSummary()), "Huya / Douyu / Bilibili / Douyin / YouTube / PandaLive / Twitch / SOOP · 6 / 8 signed in"; got != want {
 		t.Fatalf("English liveAccountsSummary() = %q, want %q", got, want)
 	}
 }

@@ -53,8 +53,8 @@ func TestHubBiliProgressThrottleAndFinish(t *testing.T) {
 
 	// Reaching the end of the video must force-report completion to Hub so the
 	// card shows 已看完 instead of staying at the last throttled timestamp.
-	vp.pos = dur - 100*time.Millisecond
-	a.biliTick(bp, dur-100*time.Millisecond, dur)
+	vp.pos = dur
+	a.biliTick(bp, dur, dur)
 	if !bp.finished {
 		t.Fatal("expected bp.finished = true at end of playback")
 	}

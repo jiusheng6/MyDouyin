@@ -56,6 +56,7 @@ type biliWindow struct {
 	id        uint64
 	lastFocus uint64
 	app       *app
+	home      *biliApp     // lists it; another tab's may be app.bili (#1810)
 	win       *mygo.Window // nil in headless tests; driven directly via bw.view
 
 	player *biliPlayer
@@ -337,7 +338,7 @@ var (
 
 func init() {
 	newBiliOSWindow = (*biliWindow).ensureOSWindow
-	biliSwitchToBili = func(a *app) { a.switchMainMode(modeBili) }
+	biliSwitchToBili = func(a *app) { a.showSession(&browserTab{mode: modeBili, bili: a.bili}) }
 }
 
 // biliFocusMainForBrowse brings the main window to the foreground on MyBili
@@ -429,7 +430,7 @@ func (a *app) biliHandoffFor(bp *biliPlayer) {
 	}
 	src, ok := b.svc.(biliHDRSource)
 	if ok && src.SDROnly() && b.svc.LoggedIn() && b.svc.CurrentAccount().IsVIP() &&
-		(bp.wantQN == 0 || bp.wantQN == 120) && pb.Quality != 125 && pb.Quality != 126 {
+		(bp.wantQN == 0 || bp.wantQN >= 120) && pb.Quality != 125 && pb.Quality != 126 {
 		bvid, cid := bp.video.BVID, pb.CID
 		s.upgrade = func(ctx context.Context) (string, media.StreamOptions, bool) {
 			ctx, cancel := context.WithTimeout(ctx, biliHDRTimeout)
@@ -556,6 +557,7 @@ func (a *app) biliNewWindow() *biliWindow {
 	bw := &biliWindow{
 		id:     b.nextWinID,
 		app:    a,
+		home:   b,
 		volume: vol,
 		muted:  a.muted,
 		speed:  sp,
@@ -893,11 +895,7 @@ func (bw *biliWindow) close() {
 	bw.teardownPlayer()
 	bw.awayMin, bw.awayOff = false, false
 	bw.closed = true
-	if b := bw.app.bili; b != nil {
-		if idx := slices.Index(b.windows, bw); idx >= 0 {
-			b.windows = slices.Delete(b.windows, idx, idx+1)
-		}
-	}
+	bw.home.windows = slices.DeleteFunc(bw.home.windows, func(w *biliWindow) bool { return w == bw })
 	if bw.win != nil {
 		w := bw.win
 		bw.win = nil
@@ -1217,7 +1215,7 @@ func (bw *biliWindow) registerShortcuts(c *ui.Context, root ui.Element, blocked 
 	bind(actTheater, bw.toggleTheater)
 	bind(actBiliTheater, bw.toggleTheater)
 	bind(actClear, func() { bw.setClear(!bw.clear) })
-	bind(actBiliDrawer, func() { bp.drawerOpen = !bp.drawerOpen })
+	bind(actBiliDrawer, func() { a.biliOpenPanel(bp, !bp.drawerOpen) })
 	bind(actRotateVideo, func() { bw.rot.change(func(o *orientation) { o.turn(1) }) })
 	bind(actResetRotation, func() { bw.rot.change((*orientation).reset) })
 	bind(actMirrorH, func() { bw.rot.change(func(o *orientation) { o.mirror(true) }) })

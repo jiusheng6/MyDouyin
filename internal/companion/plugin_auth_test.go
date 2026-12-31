@@ -1,6 +1,10 @@
 package companion
 
-import "testing"
+import (
+	"testing"
+
+	"douyin/internal/plugin"
+)
 
 func TestPluginAuthPathClassification(t *testing.T) {
 	for _, wantPlugin := range []string{
@@ -137,6 +141,25 @@ func TestInspectPluginSession(t *testing.T) {
 			wantIn:   true,
 		},
 		{
+			name:     "dongpian visitor",
+			pluginID: "dongpian",
+			raw:      `{"anonymous_id":"anon1","cookies":[{"name":"ai_movie_session","value":"guest"}]}`,
+			wantIn:   false,
+		},
+		{
+			name:     "weread short token expired, renewable",
+			pluginID: "weread",
+			raw:      `{"is_authenticated":true,"cookies":[{"name":"wr_rt","value":"rt"},{"name":"wr_vid","value":"12345"},{"name":"wr_name","value":"%E5%B0%8F%E6%98%8E"}]}`,
+			wantIn:   true,
+			wantUser: "小明",
+		},
+		{
+			name:     "reddit guest cookies only",
+			pluginID: "reddit",
+			raw:      `{"cookies":[{"name":"loid","value":"guest"}]}`,
+			wantIn:   false,
+		},
+		{
 			name:     "external plugin custom token json",
 			pluginID: "myplug",
 			raw:      `{"token":"plug-secret"}`,
@@ -160,5 +183,38 @@ func TestInspectPluginSession(t *testing.T) {
 				t.Fatalf("Username = %q, want %q", got.Username, tc.wantUser)
 			}
 		})
+	}
+}
+
+func TestInspectPluginSessionOfDeclaredCookies(t *testing.T) {
+	reg, err := plugin.NewRegistry(plugin.RegistryOptions{DisableBuiltin: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reg.Close()
+	for id, auth := range map[string]*plugin.AuthSpec{
+		"forum":  {SessionCookies: []string{"sid", "sid2"}, RequiredCookies: []string{"csrf"}},
+		"guests": {SessionCookies: []string{"sid"}, VisitorSession: true},
+		"bare":   {WebSign: true},
+	} {
+		reg.RegisterCustom(plugin.Manifest{ID: id, Auth: auth}, nil)
+	}
+	for _, tc := range []struct {
+		name, id, raw string
+		want          PluginSessionInfo
+	}{
+		{"any session with all required", "forum", `{"nickname":"小明","cookies":[{"name":"sid2","value":"a"},{"name":"csrf","value":"b"}]}`, PluginSessionInfo{true, "小明"}},
+		{"required missing", "forum", `{"is_authenticated":true,"cookies":[{"name":"sid","value":"a"}]}`, PluginSessionInfo{}},
+		{"session missing", "forum", `{"is_authenticated":true,"cookies":[{"name":"csrf","value":"b"}]}`, PluginSessionInfo{}},
+		{"session expired", "forum", `{"cookies":[{"name":"sid","value":"a","expires":1000},{"name":"csrf","value":"b"}]}`, PluginSessionInfo{}},
+		{"visitor's session", "guests", `{"is_authenticated":false,"cookies":[{"name":"sid","value":"a"}]}`, PluginSessionInfo{}},
+		{"signed in", "guests", `{"is_authenticated":true,"cookies":[{"name":"sid","value":"a"}]}`, PluginSessionInfo{true, "已导入 Cookie"}},
+		{"names no cookies", "bare", `{"is_authenticated":true,"cookies":[{"name":"x","value":"a"}]}`, PluginSessionInfo{true, "已导入 Cookie"}},
+		{"names no cookies, signed out", "bare", `{"is_authenticated":false,"cookies":[{"name":"x","value":"a"}]}`, PluginSessionInfo{}},
+		{"not installed", "twitter", `{"cookies":[{"name":"auth_token","value":"a"}]}`, PluginSessionInfo{}},
+	} {
+		if got := InspectPluginSessionOf(reg, tc.id, []byte(tc.raw)); got != tc.want {
+			t.Errorf("%s: %+v, want %+v", tc.name, got, tc.want)
+		}
 	}
 }

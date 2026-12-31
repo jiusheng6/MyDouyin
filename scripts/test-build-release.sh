@@ -1043,11 +1043,11 @@ func main() {
 }`),
 		"mydouyin/tvbox-engine-1.3.2-jvm.zip":       []byte("old-tvbox"),
 		"mydouyin/tvbox-engine-1.3.2-source.tar.gz": []byte("old-tvbox-src"),
-		"mydouyin/tvbox-engine-1.3.3-jvm.zip":       []byte("cur-tvbox"),
-		"mydouyin/tvbox-engine-1.3.3-source.tar.gz": []byte("cur-tvbox-src"),
+		"mydouyin/tvbox-engine-1.6.1-jvm.zip":       []byte("cur-tvbox"),
+		"mydouyin/tvbox-engine-1.6.1-source.tar.gz": []byte("cur-tvbox-src"),
 		"mydouyin/tvbox-engine.json": []byte(`{
-  "version": "1.3.3",
-  "packages": {"jvm": {"url": "https://dl.example.invalid/mydouyin/tvbox-engine-1.3.3-jvm.zip"}}
+  "version": "1.6.1",
+  "packages": {"jvm": {"url": "https://dl.example.invalid/mydouyin/tvbox-engine-1.6.1-jvm.zip"}}
 }`),
 		"mydouyin/plugins/dist/radio-0.1.0.mdp":    []byte("old-radio"),
 		"mydouyin/plugins/dist/radio-0.1.1.mdp":    []byte("cur-radio"),
@@ -1204,7 +1204,7 @@ func main() {
 		"mydouyin/mydouyin-tv-0.4.0-universal.apk",
 		"mydouyin/mydouyin-ios-0.4.0-unsigned.ipa",
 		"mydouyin/mydouyin-companion-0.3.3-linux-amd64.tar.gz",
-		"mydouyin/tvbox-engine-1.3.3-jvm.zip",
+		"mydouyin/tvbox-engine-1.6.1-jvm.zip",
 		"mydouyin/plugins/dist/radio-0.1.1.mdp",
 	} {
 		if _, ok := store[kept]; !ok {
@@ -1303,7 +1303,14 @@ while [[ $# -gt 0 ]]; do
   shift
 done
 mkdir -p "$rel_dir/ios"
-printf 'mock-ios-ipa-%s\n' "$ver" >"$rel_dir/ios/mydouyin-ios-${ver}-unsigned.ipa"
+python3 - "$ver" "$rel_dir/ios/mydouyin-ios-${ver}-unsigned.ipa" <<'PY'
+import plistlib, sys, zipfile
+with zipfile.ZipFile(sys.argv[2], "w") as z:
+    z.writestr("Payload/MyDouyin.app/Info.plist", plistlib.dumps({
+        "CFBundleIdentifier": "dev.margbug.mydouyin.ios", "CFBundleShortVersionString": sys.argv[1],
+        "CFBundleVersion": "7", "MinimumOSVersion": "16.0", "NSCameraUsageDescription": "scan",
+    }, fmt=plistlib.FMT_BINARY))
+PY
 EOF
 chmod +x "$mob_repo/scripts/build-android-tv.sh" "$mob_repo/scripts/build-ios-ipa.sh"
 
@@ -1330,6 +1337,22 @@ latest_ed = [l for l in gh if "release edit mobile-latest" in l]
 assert len(v_create) == 1 and "-R jiusheng6/MyDouyin" in v_create[0] and "--latest=false" in v_create[0], gh
 assert len(latest_up) == 1 and "--clobber" in latest_up[0], gh
 assert len(latest_ed) == 1 and "--latest=false" in latest_ed[0], gh
+
+# The SideStore source is Puffin's own, on its GitHub releases, and says what the IPA says.
+assert "sidestore-source.json" in v_create[0] and "sidestore-source.json" in latest_up[0], gh
+source = json.loads((mob_out / "sidestore-source.json").read_text(encoding="utf-8"))
+base = "https://github.com/jiusheng6/MyDouyin/releases/download/mobile-latest"
+assert source["identifier"] == "com.github.jiusheng6.mydouyin.source", source
+assert source["sourceURL"] == base + "/sidestore-source.json", source
+assert "margbug01" not in json.dumps(source) and "mydouyin.pages.dev" not in json.dumps(source), source
+app, = source["apps"]
+version, = app["versions"]
+ipa = mob_out / "ios" / "mydouyin-ios-0.4.5-unsigned.ipa"
+assert app["bundleIdentifier"] == "dev.margbug.mydouyin.ios", app
+assert version["version"] == "0.4.5" and version["size"] == ipa.stat().st_size, version
+assert version["downloadURL"] == base + "/mydouyin-ios-0.4.5-unsigned.ipa", version
+assert (version["buildVersion"], version["minOSVersion"]) == ("7", "16.0"), version
+assert app["appPermissions"] == {"entitlements": [], "privacy": {"NSCameraUsageDescription": "scan"}}, app
 PY
 
 # Start local 127.0.0.1 loopback server serving valid/bad/slow mobile manifests.
@@ -1360,15 +1383,20 @@ assert "mydouyin-ios-0.4.5-unsigned.ipa" not in m["assets"], m["assets"]
 assert "mydouyin-tv-0.4.5-arm64-v8a.apk" in m["assets"], m["assets"]
 assert "mydouyin-tv-api22-0.4.5-universal.apk" in m["assets"], m["assets"]
 assert "mydouyin-tv-0.4.5-arm64-v8a.apk" in sums and "mydouyin-ios-0.4.6-unsigned.ipa" in sums, sums
+source = json.loads((pathlib.Path(sys.argv[1]).parent / "sidestore-source.json").read_text(encoding="utf-8"))
+assert source["apps"][0]["versions"][0]["version"] == "0.4.6", source
 PY
 
 # 10c. --only android against live 127.0.0.1 manifest preserves live iOS IPA in mobile-latest.json and SHA256SUMS.
 android_only_out="$tmp/mobile-android-only"
+mkdir -p "$android_only_out"
+printf '{"stale":true}\n' >"$android_only_out/sidestore-source.json"
 : >"$mob_log"
 PATH="$pub_fake_bin:$PATH" MYDOUYIN_REPO="$mob_repo" MOCK_PUB_LOG="$mob_log" \
   MOCK_GH_VIEW_MODE=mobile-only-rolling \
   MOCK_CURL_MOBILE_MANIFEST_URL="${mob_srv_url}/ok/mobile-latest.json" \
   "$mobile_script" --only android --version 0.4.6 --out "$android_only_out" --no-prune >/dev/null
+[[ ! -e "$android_only_out/sidestore-source.json" ]] || { echo "android-only release retained stale SideStore source" >&2; exit 1; }
 python3 - "$android_only_out/mobile-latest.json" "$android_only_out/SHA256SUMS" <<'PY'
 import json, pathlib, sys
 m = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))

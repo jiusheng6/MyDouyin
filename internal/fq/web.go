@@ -1167,6 +1167,50 @@ func (w *webClient) CategoryList(ctx context.Context, gender string) ([]FilterOp
 	return allCats, nil
 }
 
+const libraryPageSize = 18
+
+// Library lists the books of every category as fanqienovel.com/library does:
+// their IDs alone, as the page's text is scrambled by a font of its own.
+// gender is as for CategoryList, filters is keyed as libraryFilters.
+func (w *webClient) Library(ctx context.Context, gender string, filters map[string]string, offset int) (ids []string, hasMore bool, err error) {
+	q := url.Values{}
+	q.Set("page_count", strconv.Itoa(libraryPageSize))
+	q.Set("page_index", strconv.Itoa(offset/libraryPageSize))
+	q.Set("category_id", AllCategoriesID)
+	q.Set("book_type", "-1")
+	q.Set("gender", "-1")
+	if gender == "0" || gender == "1" {
+		q.Set("gender", gender)
+	}
+	for _, g := range libraryFilters {
+		q.Set(g.Key, firstNonEmpty(filters[g.Key], g.Options[0].Value))
+	}
+	body, err := w.get(ctx, w.webBaseURL+"/api/author/library/book_list/v0/?"+q.Encode(), false, maxPageBytes)
+	if err != nil {
+		return nil, false, err
+	}
+	var env struct {
+		Code flexInt `json:"code"`
+		Msg  string  `json:"message"`
+		Data struct {
+			BookList []struct {
+				BookID flexString `json:"book_id"`
+			} `json:"book_list"`
+			HasMore flexBool `json:"has_more"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &env); err != nil {
+		return nil, false, fmt.Errorf("fq: parse library json: %w", err)
+	}
+	if env.Code.Int() != 0 {
+		return nil, false, fmt.Errorf("fq: library error code %d: %s", env.Code.Int(), env.Msg)
+	}
+	for _, b := range env.Data.BookList {
+		ids = append(ids, b.BookID.String())
+	}
+	return ids, env.Data.HasMore.Bool(), nil
+}
+
 // FetchFontTTF downloads a WOFF or TTF font URL from a trusted ByteDance CDN
 // (enforcing SSRF IP/redirect guards) and returns raw SFNT (TTF/OTF) bytes.
 func (w *webClient) FetchFontTTF(ctx context.Context, fontURL string) ([]byte, error) {

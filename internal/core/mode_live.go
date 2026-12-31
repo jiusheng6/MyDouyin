@@ -2,6 +2,7 @@ package core
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/tls"
 	"encoding/json"
@@ -27,6 +28,7 @@ import (
 	"douyin/internal/live/pandalive"
 	"douyin/internal/media"
 	"douyin/internal/netproxy"
+	"douyin/internal/securestore"
 )
 
 func init() { constructors[ModeLive] = newLiveMode }
@@ -101,6 +103,10 @@ type liveMode struct {
 	hotPages       *cursorPages[live.SearchRoom]
 	hotCtx         context.Context // the hot lists', which outlive the request that starts one
 	stopHot        context.CancelFunc
+
+	qrMu                          sync.Mutex
+	qr                            *liveQR
+	huyaLoginBase, douyuLoginBase string // "" is the platforms' own; tests point them elsewhere
 }
 
 func newLiveMode(e *env) (adapter, error) {
@@ -155,8 +161,10 @@ func newLiveMode(e *env) (adapter, error) {
 		HTTPClient:            m.domesticClient,
 		OverseasHTTPClient:    m.apiClient,
 		FollowsPath:           followsPath,
-		HuyaCookies:           func() string { return readLiveCookieHeader(filepath.Join(e.profileDir, "huya-cookies.json")) },
-		DouyuCookies:          func() string { return readLiveCookieHeader(douyuCookiePath) },
+		HuyaCookies:           func() string { return liveCredential(e.profileDir, live.PlatformHuya) },
+		DouyuCookies:          func() string { return liveCredential(e.profileDir, live.PlatformDouyu) },
+		TwitchToken:           func() string { return liveCredential(e.profileDir, live.PlatformTwitch) },
+		SOOPCookies:           func() string { return liveCredential(e.profileDir, live.PlatformSOOP) },
 		DouyuCookiesUpdated:   func(cs []*http.Cookie) { mergeLiveCookieFile(douyuCookiePath, cs, ".douyu.com") },
 		DouyuCookiesUpdatedAt: func() time.Time { return liveCookieFileModTime(douyuCookiePath) },
 		Bili:                  biliSvc,
@@ -585,7 +593,7 @@ func (m *liveMode) feedFollowed(ctx context.Context, tab, group string) (FeedPag
 		}
 		filtered = append(filtered, ch)
 	}
-	wantAccountFollows := m.hub != nil && tab != liveChHuya
+	wantAccountFollows := m.hub != nil
 	if len(filtered) == 0 && !wantAccountFollows {
 		return FeedPage{Items: []MediaCard{}}, nil
 	}
@@ -1288,7 +1296,7 @@ func (m *liveMode) Detail(ctx context.Context, dq DetailQuery) (Detail, error) {
 		if dq.Extra["pandaProfile"] == true {
 			q, err := m.hub.PandaLiveProfile(ctx, rid)
 			if err != nil {
-				return Detail{}, m.pandaRequestError(err)
+				return Detail{}, pandaWebError(err)
 			}
 			q.Avatar = m.e.ImageURL(ModeLive, normalizeLiveCoverURL(q.Avatar))
 			return Detail{Card: MediaCard{Source: ModeLive, ID: "pandalive:" + rid, Title: q.Nick, Author: q.Nick, Extra: map[string]any{"pandaProfile": q, "pandaLocal": followed}}}, nil
@@ -1297,7 +1305,7 @@ func (m *liveMode) Detail(ctx context.Context, dq DetailQuery) (Detail, error) {
 	st, serr := m.hub.CheckStatus(ctx, p, rid)
 	if serr != nil {
 		if p == live.PlatformPandaLive {
-			return Detail{}, m.pandaRequestError(serr)
+			return Detail{}, pandaWebError(serr)
 		}
 		if !followed {
 			return Detail{}, ErrUpstream(serr)
@@ -1370,7 +1378,7 @@ func (m *liveMode) Interact(ctx context.Context, in Interaction) (PlayActions, e
 		}
 		followed, err := m.hub.PandaLiveBookmark(ctx, rid, in.Action)
 		if err != nil {
-			return PlayActions{}, m.pandaRequestError(err)
+			return PlayActions{}, pandaWebError(err)
 		}
 		return PlayActions{CanFollow: true, Followed: followed}, nil
 	}
@@ -1465,7 +1473,7 @@ func (m *liveMode) Play(ctx context.Context, scope *PlayScope, req PlayRequest) 
 	})
 	if err != nil {
 		if p == live.PlatformPandaLive {
-			return PlaySession{}, m.pandaRequestError(err)
+			return PlaySession{}, pandaWebError(err)
 		}
 		return PlaySession{}, ErrUpstream(err)
 	}
@@ -1524,7 +1532,7 @@ func (m *liveMode) Play(ctx context.Context, scope *PlayScope, req PlayRequest) 
 		headers["Referer"] = plan.Referer
 	}
 
-	opts := media.StreamOptions{Headers: headers, Client: newLiveStreamClient(m, p)}
+	opts := media.StreamOptions{Headers: headers, Client: cmp.Or(plan.MediaClient, newLiveStreamClient(m, p))}
 	var proxiedURL string
 	if p == live.PlatformBili && lineID == "" && len(plan.Lines) > 1 {
 		urls := make([]string, len(plan.Lines))
@@ -1763,13 +1771,14 @@ func (m *liveMode) Image(ctx context.Context, rawURL string) ([]byte, string, bo
 	return data, resp.Header.Get("Content-Type"), true, nil
 }
 
+var liveCookiePlatforms = []live.Platform{live.PlatformHuya, live.PlatformDouyu, live.PlatformTwitch, live.PlatformSOOP}
+
 func (m *liveMode) Auth(context.Context) AuthState {
 	var parts []string
-	if readLiveCookieHeader(filepath.Join(m.e.profileDir, "huya-cookies.json")) != "" {
-		parts = append(parts, "虎牙")
-	}
-	if readLiveCookieHeader(filepath.Join(m.e.profileDir, "douyu-cookies.json")) != "" {
-		parts = append(parts, "斗鱼")
+	for _, p := range liveCookiePlatforms {
+		if liveCredential(m.e.profileDir, p) != "" {
+			parts = append(parts, livePlatformLabel(p))
+		}
 	}
 	return AuthState{
 		SignedIn:  len(parts) > 0,
@@ -1785,12 +1794,9 @@ func (m *liveMode) ImportAuth(_ context.Context, raw []byte) (AuthState, error) 
 		return AuthState{}, err
 	}
 	if header == "" {
-		return AuthState{}, errBadRequest("未解析到有效的虎牙或斗鱼 Cookie")
+		return AuthState{}, errBadRequest("未解析到有效的直播登录 Cookie")
 	}
-	fileName := "huya-cookies.json"
-	if platform == live.PlatformDouyu {
-		fileName = "douyu-cookies.json"
-	}
+	fileName := string(platform) + "-cookies.json"
 	if err := writeFileAtomic(filepath.Join(m.e.profileDir, fileName), normalized); err != nil {
 		return AuthState{}, err
 	}
@@ -1798,30 +1804,32 @@ func (m *liveMode) ImportAuth(_ context.Context, raw []byte) (AuthState, error) 
 }
 
 func (m *liveMode) Logout(context.Context) error {
-	_ = os.Remove(filepath.Join(m.e.profileDir, "huya-cookies.json"))
-	_ = os.Remove(filepath.Join(m.e.profileDir, "douyu-cookies.json"))
+	for _, p := range liveCookiePlatforms {
+		_ = os.Remove(filepath.Join(m.e.profileDir, string(p)+"-cookies.json"))
+	}
 	return nil
 }
 
 func hasLiveCookieFiles(profileDir string) bool {
-	if profileDir == "" {
-		return false
-	}
-	return readLiveCookieHeader(filepath.Join(profileDir, "huya-cookies.json")) != "" ||
-		readLiveCookieHeader(filepath.Join(profileDir, "douyu-cookies.json")) != ""
+	return slices.ContainsFunc(liveCookiePlatforms, func(p live.Platform) bool {
+		return liveCredential(profileDir, p) != ""
+	})
 }
 
-func readLiveCookieHeader(path string) string {
-	if path == "" {
+func liveCredential(dir string, p live.Platform) string {
+	if dir == "" {
 		return ""
 	}
-	data, err := os.ReadFile(path)
+	data, err := securestore.ReadFile(filepath.Join(dir, string(p)+"-cookies.json"))
 	if err != nil {
 		return ""
 	}
-	_, hdr, _, err := parseLiveCookiePayload(data)
+	_, hdr, list, err := parseLiveCookiePayload(data)
 	if err != nil {
 		return ""
+	}
+	if live.Overseas(p) {
+		_, hdr = livehub.OverseasLogin(p, list)
 	}
 	return hdr
 }
@@ -1846,7 +1854,7 @@ func mergeLiveCookieFile(path string, incoming []*http.Cookie, defaultDomain str
 	liveCookieFileMu.Lock()
 	defer liveCookieFileMu.Unlock()
 
-	raw, err := os.ReadFile(path)
+	raw, err := securestore.ReadFile(path)
 	if err != nil {
 		return
 	}
@@ -1891,6 +1899,10 @@ func parseLiveAuthImport(raw []byte) (live.Platform, string, []byte, error) {
 			explicit = live.PlatformHuya
 		case "douyu", "dy", "斗鱼":
 			explicit = live.PlatformDouyu
+		case "twitch":
+			explicit = live.PlatformTwitch
+		case "soop":
+			explicit = live.PlatformSOOP
 		case string(live.PlatformPandaLive):
 			return "", "", nil, errBadRequest("请使用 PandaLive 独立授权入口")
 		}
@@ -1910,8 +1922,11 @@ func parseLiveAuthImport(raw []byte) (live.Platform, string, []byte, error) {
 	if p == "" {
 		p = inferred
 	}
-	if p != live.PlatformHuya && p != live.PlatformDouyu {
-		return "", "", nil, errBadRequest("无法识别是虎牙还是斗鱼 Cookie（请导入含 .huya.com / yyuid 或 .douyu.com / acf_uid 的 Cookie）")
+	if !slices.Contains(liveCookiePlatforms, p) {
+		return "", "", nil, errBadRequest("请导入虎牙、斗鱼、Twitch 或 SOOP 登录 Cookie")
+	}
+	if live.Overseas(p) {
+		cs, hdr = livehub.OverseasLogin(p, cs)
 	}
 	norm, err := json.Marshal(cs)
 	if err != nil {
@@ -1974,6 +1989,10 @@ func parseLiveCookiePayload(raw []byte) (live.Platform, string, []dy.Cookie, err
 		pairs = append(pairs, name+"="+val)
 		lname := strings.ToLower(name)
 		switch {
+		case platform == "" && name == "auth-token":
+			platform = live.PlatformTwitch
+		case platform == "" && name == "AuthTicket":
+			platform = live.PlatformSOOP
 		case strings.Contains(dom, "huya.com"), lname == "yyuid", lname == "udb_biztoken", lname == "udb_passdata":
 			if platform == "" {
 				platform = live.PlatformHuya
@@ -1989,7 +2008,7 @@ func parseLiveCookiePayload(raw []byte) (live.Platform, string, []dy.Cookie, err
 
 // parsePlainCookieText parses Cookie header strings ("k1=v1; k2=v2" or
 // "Cookie: ..."), Netscape cookies.txt tab-separated lines, or newline-delimited
-// key=value pairs for Huya and Douyu without enforcing TikTok session cookie names.
+// key=value pairs for MyLive.
 func parsePlainCookieText(raw string) []dy.Cookie {
 	var out []dy.Cookie
 	seen := map[string]int{}

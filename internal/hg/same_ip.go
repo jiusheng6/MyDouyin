@@ -35,8 +35,8 @@ func sameIPIDs(raw []byte) []string {
 			if json.Unmarshal([]byte(book.Related), &byApp) != nil {
 				continue
 			}
-			for _, ids := range byApp[hongguoAppID] {
-				for _, id := range ids {
+			for _, bt := range []string{"203", "205"} {
+				for _, id := range byApp[hongguoAppID][bt] {
 					out = append(out, id.String())
 				}
 			}

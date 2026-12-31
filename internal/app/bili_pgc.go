@@ -969,6 +969,7 @@ func (a *app) biliPGCCard(c *ui.Context, b *biliApp, s bili.PGCSeason) ui.Elemen
 					ui.Text(c, tl(s.Score)).FontSize(12).FontWeight(boldWeight(800)).TextColor(ui.Hex("#ffb020")).SingleLine()
 				}
 			})
+			a.watchBar(c, a.watchedOn(hub.Bili, biliSeasonID(s.SeasonID), 0), pal.accent)
 		})
 		ui.Text(c, tl(s.Title)).FontSize(14).FontWeight(500).
 			TextColor(onOff(card.Hovered(), pal.accent, pal.strong)).MaxLines(2)

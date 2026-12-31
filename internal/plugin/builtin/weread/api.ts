@@ -3,9 +3,9 @@
 // 算法实现见 crypto.ts / chapter.ts。
 
 import {
-  chapterContentParams, decryptFragments, xhtmlContent, splitLines, ChapterImage,
+  chapterContentParams, decodeEntities, decryptFragments, xhtmlContent, splitLines, ChapterImage,
 } from "./chapter";
-import { encodeE, sortedQS, chapterSign } from "./crypto";
+import { encodeE, sortedQS, chapterSign, utf8Base64 } from "./crypto";
 
 declare const host: {
   config(): { baseUrl: string; proxyUrl: string; direct: boolean };
@@ -44,9 +44,13 @@ export function cookieHeader(url: string): string {
   return host.getCookieHeader(url) || "";
 }
 
+function loginCookie(key: string): string {
+  return cookieValue(cookieHeader(apiBase() + "/web/user"), key);
+}
+
+// wr_skey 到期后宿主不再带它，这时有 wr_rt 仍算登录：下一次请求会先续期（#1754）。
 export function signedIn(): boolean {
-  return /wr_skey=/.test(cookieHeader(apiBase() + "/web/user")) &&
-    /wr_vid=/.test(cookieHeader(apiBase() + "/web/user"));
+  return !!loginCookie("wr_vid") && !!(loginCookie("wr_skey") || loginCookie("wr_rt"));
 }
 
 function cookieValue(header: string, key: string): string {
@@ -59,7 +63,7 @@ function cookieValue(header: string, key: string): string {
 }
 
 export function userVid(): string {
-  return cookieValue(cookieHeader(apiBase() + "/web/user"), "wr_vid");
+  return loginCookie("wr_vid");
 }
 
 // 正文和进度上报的签名带时间戳：比服务器快 3 秒起，每一章（免费章、导入的书也一样）都回空，
@@ -143,9 +147,25 @@ function errFor(out: any): ApiError {
 const SESSION_EXPIRED = [-2012, -2010];
 const RENEWED_BUT_NOT_FOR_PAYMENT = -12013;
 
-async function renewSession(path: string): Promise<boolean> {
-  if (!signedIn()) return false;
-  const ql = cookieValue(cookieHeader(apiBase() + "/web/user"), "wr_ql") === "1";
+// 首页和书架并发发请求，会一起撞上过期：共用一次续期，晚到的看到 wr_skey 已不是自己用的 stale 就直接重试。
+let renewing: Promise<boolean> | undefined;
+
+async function renewSession(path: string, stale: string): Promise<boolean> {
+  if (!loginCookie("wr_vid") || !loginCookie("wr_rt")) return false;
+  const skey = loginCookie("wr_skey");
+  if (skey && skey !== stale) return true;
+  if (!renewing) renewing = requestRenewal(path).finally(() => { renewing = undefined; });
+  return renewing;
+}
+
+// 发请求前拿 wr_skey，已到期就先续。
+async function freshSkey(path: string): Promise<string> {
+  if (!loginCookie("wr_skey")) await renewSession(path, "");
+  return loginCookie("wr_skey");
+}
+
+async function requestRenewal(path: string): Promise<boolean> {
+  const ql = loginCookie("wr_ql") === "1";
   try {
     const r = await rawRequest("POST", apiBase() + "/web/login/renewal", { rq: encodeURIComponent(path), ql });
     const out = JSON.parse(r.text || "{}");
@@ -166,9 +186,10 @@ function parseJSON(text: string): any {
 
 async function webCall(method: string, path: string, url: string, body: unknown, timeoutMs?: number): Promise<any> {
   for (let attempt = 0; ; attempt++) {
+    const skey = await freshSkey(path);
     const out = parseJSON((await rawRequest(method, url, body, undefined, timeoutMs)).text);
     if (typeof out.errCode !== "number" || out.errCode === 0) return out;
-    if (SESSION_EXPIRED.indexOf(out.errCode) >= 0 && attempt === 0 && await renewSession(path)) continue;
+    if (SESSION_EXPIRED.indexOf(out.errCode) >= 0 && attempt === 0 && await renewSession(path, skey)) continue;
     throw errFor(out);
   }
 }
@@ -220,6 +241,8 @@ export async function authStatus(): Promise<{ signedIn: boolean; account: string
 // getLoginUid 拿一个 uid，二维码内容是 https://weread.qq.com/web/confirm?uid=<uid>；
 // getLoginInfo 是长轮询：未扫码时服务端挂 ~55s 后回 LOGIN_TIMEOUT（网页当作二维码失效），
 // 确认后回 { succeed, webLoginVid, accessToken }，网页把它们写成 wr_vid / wr_skey Cookie。
+// 网页处理它的代码还有 refreshToken 一项（没有真扫码核对过）；阅读页的扫码登录把这一项交给
+// /web/login/session/init，由它写下 wr_rt（一年），这里照做。
 // 扫码状态存在服务端（NEED_OTP 后网页带验证码用同一 uid 再轮询），所以轮询可以分段。
 
 export const LOGIN_CONFIRM_URL = "https://weread.qq.com/web/confirm?uid=";
@@ -235,6 +258,7 @@ export interface LoginInfo {
   logicCode: string;
   webLoginVid: string;
   accessToken: string;
+  refreshToken: string;
 }
 
 // 最多等 timeoutMs；到点没结果返回 null（下一次轮询接着等）。
@@ -251,7 +275,20 @@ export async function getLoginInfo(uid: string, otp: string, timeoutMs: number):
     logicCode: String(out.logicCode || ""),
     webLoginVid: out.webLoginVid ? String(out.webLoginVid) : "",
     accessToken: String(out.accessToken || ""),
+    refreshToken: String(out.refreshToken || ""),
   };
+}
+
+// 没有 refreshToken 或 session/init 失败，也已登录，只是 wr_skey 到期后要重新扫码。
+export async function saveLogin(info: LoginInfo): Promise<void> {
+  host.clearCookies(); // 上一个账号的 wr_rt 不能留给这一个
+  importCookie("wr_vid=" + info.webLoginVid + "; wr_skey=" + info.accessToken);
+  if (!info.refreshToken) return;
+  try {
+    await rawRequest("POST", apiBase() + "/web/login/session/init", {
+      vid: info.webLoginVid, skey: info.accessToken, rt: info.refreshToken, pf: 2, ql: 0,
+    });
+  } catch (e) { /* 见上 */ }
 }
 
 // ---------- 首页：大家都在看 + 榜单（未登录可用） ----------
@@ -487,23 +524,49 @@ export interface ChapterText {
   // offsets[i]：第 i 段在解密正文（epub 的 XHTML 原文 / txt 纯文本）里的字符位置，
   // 与网页阅读器进度里的 chapterOffset 同一单位。
   offsets: number[];
+  // ends[i]：第 i 段最后一个字之后的位置；插图段、对不上原文的段为 0（不能划线）。
+  ends: number[];
   images: ChapterImage[];
   empty: boolean;
   // preview：没买的付费章节，epub 也只回约 200 字的试读纯文本（没有标签，结尾「...」）。
   preview: boolean;
 }
 
-// probes[i] 是第 i 段在正文里找得到的开头（插图段用图片地址）。
-function paragraphOffsets(source: string, probes: string[]): number[] {
-  const out: number[] = [];
-  let from = 0;
-  for (const p of probes) {
-    const probe = p.trim().slice(0, 6);
-    const at = probe ? source.indexOf(probe, from) : -1;
-    if (at >= 0) from = at;
-    out.push(from);
+// 每段在正文里的起止。正文按「看得见的字 → 原文位置」对，段里的标签、实体不影响；
+// 插图段用图片地址找。对不上的段落在上一段的位置，止为 0。
+function paragraphSpans(source: string, paragraphs: string[], images: ChapterImage[]): { offsets: number[]; ends: number[] } {
+  let visible = "";
+  const at: number[] = [];
+  const upto: number[] = [];
+  const body = Math.max(0, source.indexOf("<body"));
+  for (const m of source.slice(body).matchAll(/<[^>]*>|&[#\w]+;|\S/g)) {
+    if (m[0].length > 1 && m[0][0] === "<") continue;
+    const ch = m[0].length > 1 ? decodeEntities(m[0]).trim() : m[0];
+    for (let k = 0; k < ch.length; k++) {
+      at.push(body + m.index!);
+      upto.push(body + m.index! + m[0].length);
+    }
+    visible += ch;
   }
-  return out;
+  const urls: { [index: number]: string } = {};
+  for (const im of images) if (!im.inline) urls[im.index] = im.url;
+  const offsets: number[] = [];
+  const ends: number[] = [];
+  let from = 0; // 原文
+  let seen = 0; // visible
+  paragraphs.forEach((p, i) => {
+    const text = p.replace(/[\s\uFFFC]+/g, "");
+    const v = text ? visible.indexOf(text, seen) : -1;
+    if (v >= 0) {
+      from = at[v];
+      seen = v + text.length;
+    } else if (urls[i]) {
+      from = Math.max(from, source.indexOf(urls[i], from));
+    }
+    offsets.push(from);
+    ends.push(v >= 0 ? upto[seen - 1] : 0);
+  });
+  return { offsets, ends };
 }
 
 // 一章正文最多取几次、每次隔多久：约四分之一的请求随机回空（txt 空串，epub 是 {}），
@@ -518,10 +581,12 @@ const CHAPTER_RETRY_MS = [300, 700, 1500];
 export async function readChapterText(bookId: string, chapterUid: number, format: string, wordCount = 0): Promise<ChapterText> {
   const isTxt = format === "txt";
   const eps = isTxt ? ["t_0", "t_1"] : ["e_0", "e_1", "e_2", "e_3"];
+  const page = "/web/reader/" + encodeE(bookId);
   const fetchAll = () => Promise.all(eps.map((ep) => fetchOneFragment(ep, bookId, chapterUid, ep === "e_2" ? 1 : 0)));
+  const skey = await freshSkey(page);
   let bodies = await fetchAll();
   // 会话过期时碎片回 {"errCode":-2012}，续期后重取一次（否则会被当成未购买的锁定章）。
-  if (bodies.some((b) => /"errCode"\s*:\s*-201[02]\b/.test(b)) && await renewSession("/web/reader/" + encodeE(bookId))) {
+  if (bodies.some((b) => /"errCode"\s*:\s*-201[02]\b/.test(b)) && await renewSession(page, skey)) {
     bodies = await fetchAll();
   }
   // 正文的几段（epub 的 e0/e1/e3、txt 的 t0/t1）任一为空就重取：缺一段会解出乱码或半章，
@@ -545,10 +610,7 @@ export async function readChapterText(bookId: string, chapterUid: number, format
     ? !!source && /\.\.\.\s*$/.test(source) && wordCount > 0 && source.length < wordCount / 2
     : !!plain.html && plain.html.indexOf("<") < 0;
   const { paragraphs, images } = isTxt || preview ? { paragraphs: splitLines(source), images: [] } : xhtmlContent(plain.html);
-  // 段落在正文里的开头：插图段用图片地址，行内图（U+FFFC）之后的字在原文里隔着 <img>。
-  const probes = paragraphs.map((p) => p.split("\uFFFC")[0]);
-  for (const im of images) if (!im.inline) probes[im.index] = im.url;
-  return { paragraphs, images, offsets: paragraphOffsets(source, probes), empty: plain.empty || !source, preview };
+  return { paragraphs, images, ...paragraphSpans(source, paragraphs, images), empty: plain.empty || !source, preview };
 }
 
 // ---------- 阅读进度 ----------
@@ -653,6 +715,75 @@ export async function fetchReviews(bookId: string, offset: number, count: number
     });
   }
   return { reviews, hasMore: all.length >= offset + count };
+}
+
+// ---------- 划线与想法 ----------
+//
+// 端点与字段取自网页阅读器的脚本（2026-12-29）。range 是「起-止」，与进度的 chapterOffset 同一单位，止不含。
+
+export interface Note {
+  id: string;
+  thought: boolean; // 想法（/web/review），否则是划线（/web/book/bookmark）
+  start: number;
+  text: string;     // 划下的原文
+  note: string;     // 想法的内容
+  createdAt: number; // 秒
+}
+
+const REVIEW_LIST_MINE = 11; // ReviewListTypeNote
+
+export async function fetchNotes(bookId: string, chapterUid: number): Promise<Note[]> {
+  const [marks, thoughts] = await Promise.all([
+    webGet("/web/book/bookmarklist", { bookId }),
+    webGet("/web/review/list", { bookId, listType: REVIEW_LIST_MINE, userVid: userVid(), mine: 1, maxIdx: 0, count: 0, listMode: 2, synckey: 0 }),
+  ]);
+  const notes: Note[] = [];
+  for (const m of marks.updated || []) {
+    if (m.type !== 1 || m.chapterUid !== chapterUid) continue; // type 0 是书签
+    notes.push({ id: m.bookmarkId, thought: false, start: parseInt(m.range, 10), text: m.markText || "", note: "", createdAt: m.createTime || 0 });
+  }
+  for (const r of thoughts.reviews || []) {
+    const rv = r.review;
+    if (rv.chapterUid !== chapterUid || !rv.range) continue; // 没有 range 的是整章、整本的点评
+    notes.push({ id: r.reviewId, thought: true, start: parseInt(rv.range, 10), text: rv.abstract || "", note: rv.content || "", createdAt: rv.createTime || 0 });
+  }
+  return notes.sort((a, b) => a.start - b.start);
+}
+
+export interface NoteTarget {
+  bookId: string;
+  chapterUid: number;
+  chapterIdx: number;
+  start: number;
+  end: number;
+  text: string;
+}
+
+export async function addHighlight(at: NoteTarget): Promise<void> {
+  const out = await webPost("/web/book/addBookmark", {
+    bookId: at.bookId, chapterUid: at.chapterUid, chapterIdx: at.chapterIdx, bookVersion: await bookVersion(at.bookId),
+    type: 1, style: 1, colorStyle: 0, range: at.start + "-" + at.end, markText: utf8Base64(at.text),
+  });
+  if (!out.bookmarkId) throw new ApiError(-1, "微信读书没有收下这条划线");
+}
+
+// 网页写想法时可选公开；这里一律「仅自己可见」。
+export async function addThought(at: NoteTarget, content: string): Promise<void> {
+  const out = await webPost("/web/review/add", {
+    type: 1, bookId: at.bookId, chapterUid: at.chapterUid, bookVersion: await bookVersion(at.bookId),
+    range: at.start + "-" + at.end, abstract: at.text, content, isPrivate: 1,
+  });
+  if (!out.reviewId) throw new ApiError(-1, "微信读书没有收下这条想法");
+}
+
+export async function removeNote(id: string, thought: boolean): Promise<void> {
+  const out = await (thought ? webPost("/web/review/delete", { reviewId: id }) : webPost("/web/book/removeBookmark", { bookmarkId: id }));
+  if (out.succ !== 1) throw new ApiError(-1, "微信读书没有删除这一条");
+}
+
+async function bookVersion(bookId: string): Promise<number> {
+  const out = await webGet("/web/book/info", { bookId });
+  return (out.bookInfo || out).version || 0;
 }
 
 // 服务端上的阅读位置（任一端上报的），没读过返回 null。

@@ -66,6 +66,7 @@ import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
+import okhttp3.mockwebserver.SocketPolicy
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -97,6 +98,7 @@ class PlaybackStabilityAndDiagnosticsTest {
     private val plays = CopyOnWriteArrayList<String>()
     private val closed = CopyOnWriteArrayList<String>()
     private val requestedQualities = CopyOnWriteArrayList<String>()
+    private val deadLines = CopyOnWriteArrayList<String>()
     private val uploadedDiagnostics = CopyOnWriteArrayList<DiagnosticsSnapshot>()
     private var mockRemoteWebUrl: String = ""
     private val releaseB = CountDownLatch(1)
@@ -120,11 +122,21 @@ class PlaybackStabilityAndDiagnosticsTest {
                     uploadedDiagnostics += CoreJson.decodeFromString<DiagnosticsSnapshot>(request.body.readUtf8())
                     return MockResponse().addHeader("Connection", "close").setBody("""{"ok":true}""")
                 }
+                if (path == "/video-hangs") return MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE)
                 if (path != "/api/v1/play") return MockResponse().addHeader("Connection", "close").setResponseCode(404)
                 val req = CoreJson.decodeFromString<PlayRequest>(request.body.readUtf8())
                 plays += req.id
                 requestedQualities += req.quality
                 if (req.id == "B") releaseB.await(5, TimeUnit.SECONDS)
+                if (req.source == Mode.DONGPIAN) {
+                    if (req.quality in deadLines) return MockResponse().addHeader("Connection", "close").setResponseCode(502)
+                        .setBody("""{"error":{"code":"upstream","message":"线路打不开"}}""")
+                    val line = req.quality.ifEmpty { "line-1" }
+                    return MockResponse().addHeader("Connection", "close").setBody(CoreJson.encodeToString(PlaySession(
+                        "sid-${plays.size}", req.source, req.id, streamUrl = "$videoUrl-hangs", durationSec = 2700,
+                        qualities = listOf("line-1", "line-2", "line-3").map { QualityOption(it, it, it == line) },
+                    )))
+                }
                 // Douyin plays its unnamed 智能 pick unless a definition is asked for.
                 val douyinLadder = (req.source == Mode.DOUYIN || req.source == Mode.TIKTOK) && req.id.startsWith("dy-")
                 // A video Douyin serves in 1080P only, next to its 智能 pick.
@@ -380,6 +392,68 @@ class PlaybackStabilityAndDiagnosticsTest {
         vm.playback.handlePlayerError(cutOff())
         waitFor { plays.size == exhausted + 1 && !vm.playback.switching }
         assertEquals(request, vm.playback.request)
+    }
+
+    /** Plays a 懂片帝 episode to [atMs], where its stream hangs. */
+    private fun playLineTo(atMs: Long) {
+        vm.play(PlayRequest(Mode.DONGPIAN, "dp-1", episodeIndex = 2, episodeId = "ep-3"), live = false)
+        waitFor { vm.playback.session?.id == "dp-1" }
+        vm.playback.onFirstFrameRendered()
+        checkNotNull(vm.playback.player).seekTo(atMs)
+    }
+
+    private fun pass(seconds: Int) = repeat(seconds) { ShadowLooper.idleMainLooper(1, TimeUnit.SECONDS) }
+
+    /** #1752: what leaving the video and coming back does, by itself; the next line only once that did not help. */
+    @Test fun aStreamThatHangsIsResolvedAgainWhereItStoodThenGoesThroughTheOtherLines() {
+        playLineTo(362_700)
+        val first = vm.playback.session?.sessionId
+        pass(8)
+        assertEquals("a wait this long is still a slow network", listOf(""), requestedQualities.toList())
+        pass(4)
+        waitFor { requestedQualities.size == 2 && !vm.playback.switching }
+        assertEquals("the same line, resolved anew", listOf("", ""), requestedQualities.toList())
+        assertEquals(362_000L, vm.playback.positionMs())
+        assertEquals("ep-3", vm.playback.request?.episodeId)
+        waitFor { first in closed }
+
+        for (line in listOf("line-2", "line-3")) {
+            val before = requestedQualities.size
+            pass(12)
+            waitFor { requestedQualities.size == before + 1 && !vm.playback.switching }
+            assertEquals(line, requestedQualities.last())
+            assertEquals(362_000L, vm.playback.positionMs())
+        }
+        pass(60)
+        assertEquals("each line once, not round and round", listOf("", "", "line-2", "line-3"), requestedQualities.toList())
+    }
+
+    @Test fun aPausedStreamIsLeftAlone1752() {
+        playLineTo(362_000)
+        vm.playback.playWhenReady(false)
+        pass(60)
+        assertEquals(listOf(""), requestedQualities.toList())
+    }
+
+    @Test fun aLineTheCoreCannotOpenLeavesTheChoiceToThePluginAndPlayRetriesAtThePosition1752() {
+        playLineTo(362_000)
+        val cut = PlaybackException("bad upstream", null, PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS)
+        vm.playback.handlePlayerError(cut)
+        waitFor { requestedQualities.size == 2 && !vm.playback.switching }
+        deadLines += "line-2"
+        vm.playback.handlePlayerError(cut)
+        waitFor { requestedQualities.size == 4 && !vm.playback.switching }
+        assertEquals(listOf("", "", "line-2", ""), requestedQualities.toList())
+        assertNull(vm.playback.error)
+
+        // Nothing opens at all: 播放 asks again, still from where it stood.
+        deadLines += listOf("", "line-3")
+        vm.playback.handlePlayerError(cut)
+        waitFor { vm.playback.error != null }
+        deadLines.clear()
+        vm.playback.togglePlayPause()
+        waitFor { vm.playback.error == null && !vm.playback.switching }
+        assertEquals(362_000L, vm.playback.positionMs())
     }
 
     @Test fun decoderFailureAfterRebuildStepsDownThatTitleAlone() {
@@ -889,22 +963,26 @@ class PlaybackStabilityAndDiagnosticsTest {
 
     @Test fun softwareDecodeLagNeedsMostFramesDroppedTwoWindowsRunningAndSaysSoOnce() {
         val lag = SoftwareDecodeLag()
-        val w = SoftwareDecodeLag.WINDOW_MS
+        // Getting going, 50 dropped against 10 shown does not count.
         assertNull(lag.observe(0, 0, 0))
-        // A busy window: 40 dropped against 140 shown.
-        assertNull(lag.observe(w, 140, 40))
-        assertNull("not before the window ends", lag.observe(w + 1_000, 160, 80))
-        // One hiccup skipped to the next keyframe: 100 dropped against 40 shown, then it keeps up (#1546).
-        assertNull(lag.observe(2 * w, 180, 140))
-        assertNull(lag.observe(3 * w, 340, 145))
-        // A slide show goes on.
-        assertNull(lag.observe(4 * w, 380, 245))
-        assertEquals(90 to 50, lag.observe(5 * w, 430, 335))
-        assertNull("once", lag.observe(6 * w, 450, 500))
-        // A new player starts over.
+        assertNull(lag.observe(1_000, 2, 25))
+        assertNull(lag.observe(2_000, 10, 50))
+        // A busy window: 20 dropped against 40 shown.
+        assertNull(lag.observe(4_000, 50, 70))
+        assertNull("not before the window ends", lag.observe(5_000, 55, 95))
+        // One hiccup skipped to the next keyframe: 100 dropped against 20 shown, then it keeps up (#1546).
+        assertNull(lag.observe(6_000, 70, 170))
+        assertNull(lag.observe(8_000, 125, 175))
+        // A slide show goes on: said 4 s after it began.
+        assertNull(lag.observe(10_000, 140, 220))
+        assertEquals(40 to 20, lag.observe(12_000, 160, 260))
+        assertNull("once", lag.observe(14_000, 170, 310))
+        // The next stream on this player, whose counts start over, gets going first too.
         lag.reset()
-        assertNull(lag.observe(0, 0, 0))
-        assertNull("too few to count", lag.observe(w, 5, 20))
+        assertNull(lag.observe(20_000, 500, 100))
+        assertNull(lag.observe(21_000, 5, 40))
+        assertNull(lag.observe(23_000, 10, 90))
+        assertNull("too few to count", lag.observe(25_000, 15, 99))
     }
 
     @Test fun landscape1080pOnMtkAndPortrait1080pOnOtherDecodersPlayOn() {
@@ -1034,6 +1112,8 @@ class PlaybackStabilityAndDiagnosticsTest {
     @Test fun bufferingStallNeedsDataAheadWhilePlayingForEightSeconds() {
         val network = VodStallTracker()
         repeat(30) { assertFalse(network.observe(it * 1000L, true, 4_000L)) }
+        val slow = VodNoDataTracker()
+        repeat(30) { assertFalse("something still comes", slow.observe(it * 1000L, true, it * 100L)) }
         val decoder = VodStallTracker()
         repeat(8) { assertFalse(decoder.observe(it * 1000L, true, 33_576L)) }
         assertFalse(decoder.observe(8_000L, false, 33_576L))

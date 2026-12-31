@@ -1,12 +1,16 @@
 package companion
 
 import (
+	"bytes"
 	"compress/gzip"
 	"context"
 	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path"
 	"strings"
 	"testing"
 	"testing/iotest"
@@ -62,6 +66,35 @@ func TestLoopbackRelayMakesRelativeRedirectsAbsolute(t *testing.T) {
 	resp.Body.Close()
 	if want := media.URL + "/real.m3u8?t=1"; resp.StatusCode != http.StatusFound || resp.Header.Get("Location") != want {
 		t.Fatalf("relayed redirect = %d %q, want 302 %q", resp.StatusCode, resp.Header.Get("Location"), want)
+	}
+}
+
+// #1858: a player that hangs up is no failure to log; an engine out of reach is.
+func TestEngineProxyLogsOnlyUpstreamFailures(t *testing.T) {
+	ctx, hangUp := context.WithCancel(context.Background())
+	engine := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		hangUp()
+		<-r.Context().Done()
+	}))
+	defer engine.Close()
+	s, c := startPair(t, Handlers{EngineURL: func(context.Context) (string, error) { return engine.URL, nil }})
+	var logged bytes.Buffer
+	log.SetOutput(&logged)
+	defer log.SetOutput(os.Stderr)
+	call := func(ctx context.Context) {
+		r := httptest.NewRequestWithContext(ctx, http.MethodGet, "/", nil)
+		r.SetPathValue("key", path.Base(c.EngineURL()))
+		r.SetPathValue("rest", "health")
+		s.engine(httptest.NewRecorder(), r)
+	}
+	call(ctx)
+	if ctx.Err() == nil || logged.Len() != 0 {
+		t.Fatalf("a client that hung up logged %q", logged.String())
+	}
+	engine.Close()
+	call(context.Background())
+	if !strings.Contains(logged.String(), "proxy error") {
+		t.Fatalf("an engine out of reach logged %q", logged.String())
 	}
 }
 

@@ -50,15 +50,12 @@ func MergeCloudProgressRecords(cur, cand CloudProgress) CloudProgress {
 func ReadCloudHistory(ctx context.Context, api interface {
 	CloudHistory(ctx context.Context, bookType, offset, limit int) (CloudHistoryPage, error)
 }) ([]CloudProgress, error) {
-	const (
-		pageSize   = 100
-		historyCap = 2000
-	)
+	const pageSize = 100
 	var out []CloudProgress
 	at := map[string]int{}
 	for _, bookType := range []int{BookTypeSeries, BookTypeAlbum, BookTypeSingle} {
 		read := 0
-		for offset := 0; read < historyCap; {
+		for offset := 0; ; {
 			page, err := api.CloudHistory(ctx, bookType, offset, pageSize)
 			if err != nil {
 				if bookType == BookTypeSeries && read == 0 {

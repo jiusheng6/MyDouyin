@@ -78,6 +78,10 @@ class TvAccounts1074Test {
 
     private fun answer(req: RecordedRequest): String? {
         val path = req.requestUrl!!.encodedPath
+        if (path == "/api/v1/hub/history") {
+            val id = saved.getValue(Mode.HONGGUO).active
+            return """{"items":[{"source":"hongguo","id":"$id","title":"剧$id"}]}"""
+        }
         if (path == "/api/v1/auth/status") return authJson()
         val m = saved.keys.firstOrNull { path.startsWith("/api/v1/auth/${it.id}/") } ?: return null
         val s = saved.getValue(m)
@@ -107,6 +111,7 @@ class TvAccounts1074Test {
 
     @Before fun setUp() {
         Shadows.shadowOf(compose.activity.application.packageManager).setSystemFeature(PackageManager.FEATURE_LEANBACK, true)
+        saved[Mode.HONGGUO] = Saved(linkedMapOf("11" to "家人甲", "22" to "家人乙"), "11")
         saved[Mode.BILI] = Saved(linkedMapOf("1001" to "老账号", "2002" to "小明"), "1001")
         saved[Mode.DOUYIN] = Saved(linkedMapOf("sec-a" to "抖音甲", "sec-b" to "抖音乙"), "sec-a")
         core.route = { req, _ -> synchronized(saved) { answer(req) }?.let { PhoneTestCore.json(it) } }
@@ -117,6 +122,7 @@ class TvAccounts1074Test {
             "auth",
             AuthStatus(
                 mapOf(
+                    "hongguo" to AuthModeStatus(signedIn = true, account = "家人甲", canQr = true, multiAccount = true),
                     "bili" to AuthModeStatus(signedIn = true, account = "老账号", canQr = true, multiAccount = true),
                     "douyin" to AuthModeStatus(signedIn = true, account = "抖音甲", multiAccount = true),
                 ),
@@ -213,6 +219,18 @@ class TvAccounts1074Test {
         assertEquals("小红", vm.accountName(Mode.BILI))
         compose.onNodeWithText("小红").assertIsDisplayed()
         focused().assert(hasText("小红"))
+    }
+
+    @Test fun hongguoSwitchReplacesThePreviousViewersHistory() {
+        compose.runMain { vm.refreshHistory() }
+        core.await { vm.history.valueOrNull?.singleOrNull()?.id == "11" }
+        openFromSettings(Mode.HONGGUO)
+        focused().assert(hasText("家人甲"))
+        press(Key.DirectionDown)
+        press(Key.DirectionCenter)
+        core.await { vm.savedAccounts.singleOrNull { it.active }?.name == "家人乙" }
+        assertEquals(1, sent("POST", "/api/v1/auth/hongguo/accounts/22/switch"))
+        core.await { vm.history.valueOrNull?.singleOrNull()?.id == "22" }
     }
 
     @Test fun douyinAccountsSwitchWithTheRemoteToo() {

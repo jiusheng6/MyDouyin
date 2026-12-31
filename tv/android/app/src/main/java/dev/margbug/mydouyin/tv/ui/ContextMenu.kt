@@ -15,7 +15,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -34,6 +37,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
+import dev.margbug.mydouyin.tv.image.SavedPost
+import dev.margbug.mydouyin.tv.image.savedPost
+import dev.margbug.mydouyin.tv.AppActivity
 import dev.margbug.mydouyin.tv.R
 import dev.margbug.mydouyin.tv.core.InteractAction
 import dev.margbug.mydouyin.tv.core.MediaCard
@@ -47,6 +53,7 @@ import dev.margbug.mydouyin.tv.core.isHongguoReservation
 import dev.margbug.mydouyin.tv.core.isUserCard
 import dev.margbug.mydouyin.tv.image.downloadCover
 import dev.margbug.mydouyin.tv.remote.OpenAction
+import dev.margbug.mydouyin.tv.remote.RemoteKey
 import dev.margbug.mydouyin.tv.remote.RemoteState
 import dev.margbug.mydouyin.tv.remote.UiIntent
 import dev.margbug.mydouyin.tv.remote.openActionFor
@@ -106,12 +113,14 @@ internal fun cardSupportsCreatorMenu(card: MediaCard): Boolean =
     !card.isDynamicPostCard && card.creatorAuthorId.isNotEmpty() && (
         card.isUserCard ||
             card.source == Mode.DOUYIN ||
+            card.source == Mode.TIKTOK ||
             card.source == Mode.BILI ||
             card.source == Mode.YOUTUBE
         )
 
 internal fun AppViewModel.canShowDouyinDislike(feedKey: String?): Boolean =
-    page != Page.HISTORY && feedKey != this.feedKey(Mode.DOUYIN, "mine") && feedKey != this.feedKey(Mode.DOUYIN, "history")
+    page != Page.HISTORY && feedKey != this.feedKey(Mode.DOUYIN, "mine") && feedKey != this.feedKey(Mode.DOUYIN, "history") &&
+        feedKey?.startsWith(this.feedKey(Mode.DOUYIN, "me:")) != true
 
 private fun dislikeAction(vm: AppViewModel, card: MediaCard? = null) =
     ContextMenuAction(id = "dislike", label = "不感兴趣", leading = Glyph.Close) {
@@ -119,10 +128,10 @@ private fun dislikeAction(vm: AppViewModel, card: MediaCard? = null) =
         vm.dislikeDouyinVideo(card)
     }
 
-private fun coverAction(vm: AppViewModel, url: String) =
+private fun coverAction(vm: AppViewModel, url: String, post: SavedPost) =
     ContextMenuAction("download_cover", "下载封面", Glyph.Download) {
         vm.closeModal()
-        vm.downloadCover(url)
+        vm.downloadCover(url, post)
     }
 
 /** [historyPicks] offers 继续观看's 批量删除, which only the TV pane has (#887). */
@@ -135,7 +144,7 @@ internal fun buildContextMenu(vm: AppViewModel, returnTo: RemoteState, historyPi
                     vm.closeModal()
                     vm.refreshDouyinRecommend()
                 })
-                vm.sessionCoverUrl(vm.playback.session).takeIf { it.isNotBlank() }?.let { add(coverAction(vm, it)) }
+                vm.sessionCoverUrl(vm.playback.session).takeIf { it.isNotBlank() }?.let { add(coverAction(vm, it, vm.savedPost(vm.playback.session))) }
                 if (vm.canShowDouyinDislike(vm.playbackQueue?.feedKey)) add(dislikeAction(vm))
             },
         )
@@ -150,6 +159,7 @@ internal fun buildContextMenu(vm: AppViewModel, returnTo: RemoteState, historyPi
             Page.FEED -> vm.currentChannel()?.title?.let { "当前频道：$it" }.orEmpty()
             Page.SEARCH -> "搜索"
             Page.HISTORY -> "继续观看"
+            Page.ME -> "我的"
             Page.SETTINGS -> "设置"
             Page.COMPANION -> "桌面伴侣"
         }
@@ -225,7 +235,7 @@ internal fun buildContextMenu(vm: AppViewModel, returnTo: RemoteState, historyPi
                     vm.dismissContextMenuForAction()
                     vm.openDetail(related)
                 })
-                if (related.cover.isNotBlank()) add(coverAction(vm, vm.coverUrl(related)))
+                if (related.cover.isNotBlank()) add(coverAction(vm, vm.coverUrl(related), vm.savedPost(related)))
             })
         }
         val card = det?.card ?: detailUi?.card
@@ -236,7 +246,7 @@ internal fun buildContextMenu(vm: AppViewModel, returnTo: RemoteState, historyPi
                 val route = det.routes.firstOrNull { it.id == detailUi.routeId } ?: det.routes.firstOrNull()
                 val episodes = route?.episodes.orEmpty()
                 val resumeEp = episodes.firstOrNull { it.index == det.resumeEpisodeIndex }
-                val book = card.source == Mode.FANQIE
+                val book = card.source == Mode.FANQIE || vm.readsAsBook(card)
                 val canResume = resumeEp != null && if (book) det.resumeRouteId.isNotEmpty() else det.resumePositionSec > 0
                 add(
                     ContextMenuAction(
@@ -277,7 +287,7 @@ internal fun buildContextMenu(vm: AppViewModel, returnTo: RemoteState, historyPi
                     )
                 }
             }
-            if (card != null && card.cover.isNotBlank()) add(coverAction(vm, vm.coverUrl(card)))
+            if (card != null && card.cover.isNotBlank()) add(coverAction(vm, vm.coverUrl(card), vm.savedPost(card)))
             add(
                 ContextMenuAction(id = "refresh", label = "刷新详情", leading = Glyph.Refresh) {
                     vm.closeModal()
@@ -328,7 +338,7 @@ internal fun buildContextMenu(vm: AppViewModel, returnTo: RemoteState, historyPi
                 add(
                     ContextMenuAction(
                         id = "play",
-                        label = if (card.source == Mode.FANQIE) "立即阅读" else "立即播放",
+                        label = if (card.source == Mode.FANQIE || vm.readsAsBook(card)) "立即阅读" else "立即播放",
                         leading = Glyph.Play,
                         primary = true,
                     ) {
@@ -345,7 +355,7 @@ internal fun buildContextMenu(vm: AppViewModel, returnTo: RemoteState, historyPi
                     },
                 )
             }
-            if (card.cover.isNotBlank()) add(coverAction(vm, vm.coverUrl(card)))
+            if (card.cover.isNotBlank()) add(coverAction(vm, vm.coverUrl(card), vm.savedPost(card)))
             if (cardSupportsCreatorMenu(card) && returnTo != RemoteState.CreatorSheet) {
                 add(
                     ContextMenuAction(
@@ -522,6 +532,7 @@ internal fun buildContextMenu(vm: AppViewModel, returnTo: RemoteState, historyPi
         Page.FEED -> "${modeInfo.label} · 快捷菜单"
         Page.SEARCH -> "搜索 · 快捷菜单"
         Page.HISTORY -> "继续观看 · 快捷菜单"
+        Page.ME -> "我的 · 快捷菜单"
         Page.SETTINGS -> "设置 · 快捷菜单"
         Page.COMPANION -> "桌面伴侣 · 快捷菜单"
     }
@@ -584,6 +595,8 @@ internal fun ContextMenuModal(vm: AppViewModel, returnTo: RemoteState) {
     if (!isTv && returnTo !is RemoteState.ShortFeed && returnTo !is RemoteState.LongPlayer) return PhoneContextMenuSheet(vm, returnTo)
     val menu = buildContextMenu(vm, returnTo, historyPicks = isTv)
     val firstFocus = remember { FocusRequester() }
+    // The OK held to open the menu is still down as it takes the focus: only a new press picks a row (#1836).
+    var okPressedHere by remember { mutableStateOf(false) }
     OverlayFrame(TvColors.scrim, vm::closeModal) {
         Column(
             Modifier
@@ -592,11 +605,16 @@ internal fun ContextMenuModal(vm: AppViewModel, returnTo: RemoteState) {
                 .border(1.dp, TvColors.border, RoundedCornerShape(20.dp))
                 .pointerInput(Unit) { detectTapGestures {} }
                 .onPreviewKeyEvent { e ->
-                    if (e.type == KeyEventType.KeyDown && e.key == Key.Menu) {
-                        vm.closeModal()
-                        true
-                    } else {
-                        false
+                    when {
+                        e.type == KeyEventType.KeyDown && e.key == Key.Menu -> {
+                            vm.closeModal()
+                            true
+                        }
+                        AppActivity.remoteKeyOf(e.nativeKeyEvent.keyCode) == RemoteKey.OK -> {
+                            if (e.type == KeyEventType.KeyDown && e.nativeKeyEvent.repeatCount == 0) okPressedHere = true
+                            !okPressedHere
+                        }
+                        else -> false
                     }
                 }
                 .verticalScroll(rememberScrollState())

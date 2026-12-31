@@ -58,9 +58,7 @@ func (c *Client) LiveChat(ctx context.Context, videoID string, onMessage func(Li
 	if s.version == "" {
 		s.version = defaultClientVersion
 	}
-	if c.cfg.WebCookies != nil && (!c.cfg.RequireWebConsent || c.WebPlaybackEnabled()) {
-		s.cookie = c.cfg.WebCookies()
-	}
+	s.cookie = c.webCookie()
 	var page string
 	var err error
 	for attempt := 0; attempt < 4; attempt++ {
@@ -206,6 +204,8 @@ func (c *Client) liveChatPoll(ctx context.Context, s liveChatSession, token stri
 	}
 	if s.cookie != "" {
 		req.Header.Set("Cookie", s.cookie)
+		req.Header.Set("Authorization", webAuthorization(s.cookie, c.now()))
+		req.Header.Set("X-Origin", defaultBaseURL)
 	}
 	resp, err := c.doSensitive(req)
 	if err != nil {

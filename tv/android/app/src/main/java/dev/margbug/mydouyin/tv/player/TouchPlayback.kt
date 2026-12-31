@@ -1,7 +1,9 @@
 package dev.margbug.mydouyin.tv.player
 
+import android.content.Context
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
+import android.view.LayoutInflater
 import androidx.activity.compose.LocalActivity
 import androidx.annotation.OptIn
 import androidx.compose.foundation.Canvas
@@ -12,26 +14,33 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.awaitTouchSlopOrCancellation
+import androidx.compose.foundation.gestures.awaitVerticalTouchSlopOrCancellation
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.gestures.horizontalDrag
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import dev.margbug.mydouyin.tv.ui.theme.TvIcons
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -44,6 +53,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -61,6 +71,8 @@ import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.input.pointer.AwaitPointerEventScope
+import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.isPrimaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
@@ -76,8 +88,10 @@ import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpSize
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.PopupProperties
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
@@ -86,11 +100,13 @@ import androidx.media3.ui.PlayerView
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import dev.margbug.mydouyin.tv.LocalPipController
+import dev.margbug.mydouyin.tv.R
 import dev.margbug.mydouyin.tv.core.Chapter
 import dev.margbug.mydouyin.tv.core.TapToPause
 import dev.margbug.mydouyin.tv.core.VideoScaleMode
 import dev.margbug.mydouyin.tv.ui.DeviceStatus
 import dev.margbug.mydouyin.tv.ui.LocalInMultiWindow
+import dev.margbug.mydouyin.tv.ui.ScaledPopup
 import dev.margbug.mydouyin.tv.ui.rememberDeviceStatus
 import dev.margbug.mydouyin.tv.ui.TouchScreenOrientation
 import dev.margbug.mydouyin.tv.ui.formatTime
@@ -214,26 +230,42 @@ internal fun TouchPlayerSurface(
     scale: VideoScaleMode = VideoScaleMode.FIT_CENTER,
     keepContentOnReset: Boolean = false,
 ) {
-    val targetResizeMode = scale.playerResizeMode()
-    val targetScaling = scale.videoScalingMode()
-    AndroidView(
-        factory = { context -> PlayerView(context).apply {
-            useController = false
-            resizeMode = targetResizeMode
-            setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
-            setKeepContentOnPlayerReset(keepContentOnReset)
-            setEnableComposeSurfaceSyncWorkaround(true)
-        } },
-        modifier = modifier,
-        onRelease = { it.player = null },
-        update = { view ->
-            if (view.resizeMode != targetResizeMode) view.resizeMode = targetResizeMode
-            view.setKeepContentOnPlayerReset(keepContentOnReset)
-            if (view.player !== pb.player) view.player = pb.player
-            pb.videoScaling = targetScaling
-        },
-    )
+    val orientation by VideoOrientationStore.remember()
+    val texture = !orientation.isDefault
+    // A TextureView is clipped to the stage, so there the view crops rather than the decoder.
+    val viewCrops = texture && scale == VideoScaleMode.CROP_ZOOM
+    val targetResizeMode = if (viewCrops) AspectRatioFrameLayout.RESIZE_MODE_ZOOM else scale.playerResizeMode()
+    val targetScaling = if (viewCrops) C.VIDEO_SCALING_MODE_SCALE_TO_FIT else scale.videoScalingMode()
+    key(texture) {
+        AndroidView(
+            factory = { context -> touchPlayerView(context, texture).apply {
+                resizeMode = targetResizeMode
+                setKeepContentOnPlayerReset(keepContentOnReset)
+                setEnableComposeSurfaceSyncWorkaround(true)
+            } },
+            modifier = modifier.videoOrientation(orientation),
+            onRelease = { it.player = null },
+            update = { view ->
+                if (view.resizeMode != targetResizeMode) view.resizeMode = targetResizeMode
+                view.setKeepContentOnPlayerReset(keepContentOnReset)
+                if (view.player !== pb.player) view.player = pb.player
+                pb.videoScaling = targetScaling
+            },
+        )
+    }
 }
+
+/** A bare PlayerView, on a TextureView for a picture that is turned or mirrored. */
+@OptIn(UnstableApi::class)
+internal fun touchPlayerView(context: Context, texture: Boolean): PlayerView {
+    val view = if (texture) LayoutInflater.from(context).inflate(R.layout.player_texture_view, null) as PlayerView else PlayerView(context)
+    view.useController = false
+    view.setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
+    return view
+}
+
+/** [TouchPlayerHeader] under the status bar: a chip and the padding around it. */
+internal val TouchPlayerHeaderHeight = 52.dp
 
 /** What the landscape feed's 竖屏 pill and progress line take at the bottom. */
 private val LANDSCAPE_CONTROLS_HEIGHT = 56.dp
@@ -342,12 +374,16 @@ internal fun TouchPlayerHeader(
     orientationPref: TouchScreenOrientation = TouchScreenOrientation.AUTO,
     staysLandscape: Boolean = false,
     onFullScreen: (() -> Unit)? = null,
+    /** Whether 方向 is offered: not over pictures or while only the sound plays. */
+    turnsPicture: Boolean = true,
     onPip: (() -> Unit)? = null,
     onBack: () -> Unit,
 ) {
     val activity = LocalActivity.current
     val config = LocalConfiguration.current
     val multiWindow = LocalInMultiWindow.current
+    val orientation by VideoOrientationStore.remember()
+    var orientationMenuOpen by remember { mutableStateOf(false) }
     TouchPlayerOrientation(pb, autoLandscape, orientationPref, staysLandscape)
     val landscape = config.orientation == Configuration.ORIENTATION_LANDSCAPE
     if (!visible) {
@@ -382,6 +418,33 @@ internal fun TouchPlayerHeader(
                 playerStatusText(rememberDeviceStatus()), style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
                 color = Color.White, maxLines = 1, modifier = Modifier.testTag(PLAYER_STATUS_TAG),
             )
+        }
+        if (turnsPicture) Box {
+            HeaderChip(if (orientation.isDefault) "方向" else "方向 ·") { orientationMenuOpen = true }
+            if (orientationMenuOpen) {
+                ScaledPopup(
+                    Alignment.TopEnd, IntOffset(0, 8),
+                    { orientationMenuOpen = false }, PopupProperties(focusable = true),
+                ) {
+                    val accent = LocalAccent.current
+                    Column(
+                        Modifier.width(IntrinsicSize.Max).heightIn(max = 320.dp)
+                            .clip(RoundedCornerShape(12.dp)).background(Color(0xF01C1C1E))
+                            .verticalScroll(rememberScrollState()).padding(vertical = 4.dp),
+                    ) {
+                        VideoOrientationChoices { label, selected, pick ->
+                            Text(
+                                label,
+                                Modifier.fillMaxWidth()
+                                    .clickable(role = Role.Button) { pick(); orientationMenuOpen = false }
+                                    .padding(horizontal = 22.dp, vertical = 10.dp),
+                                color = if (selected) accent else Color.White,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+            }
         }
         if (onPip != null && !multiWindow) PipButton(onPip)
         if (multiWindow) {
@@ -430,11 +493,6 @@ private fun HeaderChip(text: String, onClick: () -> Unit) {
             .padding(horizontal = 12.dp, vertical = 6.dp),
     )
 }
-
-internal const val SHORT_SEEK_STEP_SEC = 10
-
-internal fun shortSeekTarget(positionMs: Long, durationMs: Long, deltaSec: Int): Long =
-    (positionMs + deltaSec * 1000L).coerceIn(0L, durationMs.coerceAtLeast(0L))
 
 internal fun touchSeekPosition(fraction: Float, durationMs: Long): Long =
     (fraction.coerceIn(0f, 1f).toDouble() * durationMs.coerceAtLeast(0)).roundToLong()
@@ -842,6 +900,35 @@ internal fun longStageTap(double: Boolean, mode: TapToPause, seekDelta: Int, liv
     else -> StageTap.TOGGLE_CONTROLS
 }
 
+/** Follows a vertical drag from [down], claimed at [first], and steps the feed with it on release. */
+private suspend fun AwaitPointerEventScope.dragToStep(down: PointerInputChange, first: PointerInputChange, slide: ShortSlide?, step: (Int) -> Unit) {
+    var dy = first.position.y - down.position.y
+    slide?.dragTo(dy)
+    val released = drag(first.id) {
+        dy = it.position.y - down.position.y
+        slide?.dragTo(dy)
+        it.consume()
+    }
+    val dir = if (released) swipeStep(dy, 40.dp.toPx()) else null
+    if (slide != null) slide.release(dir, step) else dir?.let(step)
+}
+
+/**
+ * Steps the feed with a vertical swipe that starts on buttons over the picture, which are hit before it (#1783).
+ * Claiming the drag cancels the button's click, as a scrolling list does; a tap stays the button's.
+ */
+@Composable
+internal fun Modifier.stepsFeed(slide: ShortSlide, onStep: (Int) -> Unit): Modifier {
+    val step by rememberUpdatedState(onStep)
+    return pointerInput(slide) {
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false)
+            val first = awaitVerticalTouchSlopOrCancellation(down.id) { change, _ -> change.consume() } ?: return@awaitEachGesture
+            dragToStep(down, first, slide, step)
+        }
+    }
+}
+
 @Composable
 internal fun TouchStageGestures(
     pb: PlaybackController,
@@ -919,15 +1006,7 @@ internal fun TouchStageGestures(
                     }
                     return@awaitEachGesture
                 }
-                var dy = delta.y
-                slide?.dragTo(dy)
-                val released = drag(first.id) {
-                    dy = it.position.y - down.position.y
-                    slide?.dragTo(dy)
-                    it.consume()
-                }
-                val dir = if (released) swipeStep(dy, 40.dp.toPx()) else null
-                if (slide != null) slide.release(dir, step) else dir?.let(step)
+                dragToStep(down, first, slide, step)
                 return@awaitEachGesture
             }
             val zone = sidewaysZone(down.position.y, size.height.toFloat())

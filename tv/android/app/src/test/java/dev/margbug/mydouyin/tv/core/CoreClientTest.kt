@@ -243,7 +243,7 @@ class CoreClientTest {
         assertEquals("硬科幻", CoreJson.decodeFromString(AISearchRequest.serializer(), ai.body.readUtf8()).prompt)
 
         server.enqueue(json("""{"plugins":[{"id":"radio","label":"网络电台","version":"0.1.0","state":"not_installed","capabilities":[],"tags":[]}]}"""))
-        assertEquals("radio", client.pluginMarket().single().id)
+        assertEquals("radio", client.pluginMarket().plugins.single().id)
         assertEquals("/api/v1/plugins/market", server.takeRequest().path)
         server.enqueue(json("""{"ok":true,"plugin":{"id":"radio"}}"""))
         client.installPlugin("radio")

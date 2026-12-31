@@ -38,6 +38,10 @@ const (
 	// sabrLiveWindow is how many of the newest segments a live playlist lists.
 	sabrLiveWindow = 8
 	sabrLiveGrace  = 60 * time.Second
+	// sabrDVRMargin is kept clear of the oldest moment YouTube still gives,
+	// which moves on with the broadcast: asked for less than 20 s after it,
+	// the server answers with later segments (2026-12-30).
+	sabrDVRMargin = 30 * time.Second
 )
 
 // ErrSABRLiveUnsupported: the muxed fMP4 bridge (AV1 on Windows) cuts a VOD
@@ -103,6 +107,10 @@ type SABRSource struct {
 	// Live streams start at the broadcast head and keep following it: the
 	// playlists list the newest segments fetched instead of a fixed timeline.
 	Live bool
+	// DVR is the length of a broadcast's segments when it can be rewound, 0
+	// when it cannot: the playlists then list all of its past YouTube keeps
+	// (12 h at most), fetched when the player asks for it.
+	DVR time.Duration
 
 	// OnReload fetches the stream anew. rejected tells that YouTube turned
 	// away its proof and a fresh one, so the same stream again would not help.
@@ -149,7 +157,7 @@ func newSABRTrackState(t SABRTrack) *sabrTrackState {
 // Only the video track of a high-resolution VOD needs a larger cache.
 func newSABRVideoState(src *SABRSource) *sabrTrackState {
 	ts := newSABRTrackState(src.Video)
-	ts.live = src.Live
+	ts.live = src.Live && src.DVR == 0
 	ts.highResVOD = !src.Live && min(src.Video.Width, src.Video.Height) > 1080
 	return ts
 }
@@ -353,6 +361,33 @@ func (ts *sabrTrackState) contiguousRangeBefore(segNum int) *sabrBufferedRange {
 	}
 }
 
+// sabrWindow is what of a broadcast can be played, as LiveMetadata last told:
+// its segments are all segMs long, headSeq starting at headMs.
+type sabrWindow struct {
+	headSeq              int
+	headMs, minMs, maxMs int64
+	segMs                int64
+}
+
+func (w sabrWindow) seqAt(ms int64) int {
+	return w.headSeq - int((w.headMs-ms+w.segMs/2)/w.segMs)
+}
+
+func (w sabrWindow) startMs(seq int) int64 {
+	return w.headMs - int64(w.headSeq-seq)*w.segMs
+}
+
+// seqs are the first and last segments to list. Segment 0 is left out: SABR
+// headers do not tell it from a segment without a number.
+func (w sabrWindow) seqs() (first, last int) {
+	last = w.seqAt(w.maxMs)
+	first = 1
+	if w.minMs > 0 {
+		first = w.seqAt(w.minMs + sabrDVRMargin.Milliseconds())
+	}
+	return max(1, min(first, last)), last
+}
+
 type sabrPlan struct {
 	life    context.Context
 	client  *http.Client
@@ -386,17 +421,24 @@ type sabrPlan struct {
 	bandwidthBps     int64
 	reloadCount      int
 	nextBackoffUntil time.Time
-	liveHeadSeq      int // newest segment the broadcast reported (live)
+	liveHeadSeq      int       // newest segment the broadcast reported (live)
+	rewoundAt        time.Time // when the player last asked for the past (DVR)
+	lastTrace        string
+	lastInfo         string
 	// adSkips are the server-stitched ad slots announced so far, each sent back
 	// as declined so the server goes on with the video: ads are never played.
 	adSkips map[string]sabrAdBreak
 
-	// progMu guards the tracks' initData, initMetas and progress, which is
+	// progMu guards the tracks' initData, initMetas, window and progress, which is
 	// closed and replaced each time a segment lands or a request ends: a
 	// request runs on while the player starts on its first segments.
 	progMu    sync.Mutex
 	progress  chan struct{}
 	initMetas map[int]sabrFormatInitMeta
+	window    sabrWindow // DVR
+	// dvrOrigin is the first segment of the first playlist served, where the
+	// player's clock starts.
+	dvrOrigin int
 }
 
 // changed returns what the next segment to land, or request to end, closes.
@@ -522,7 +564,7 @@ func newSABRPlan(ctx, life context.Context, client *http.Client, src *SABRSource
 	var aState *sabrTrackState
 	if src.Audio != nil && src.Audio.Itag > 0 {
 		aState = newSABRTrackState(*src.Audio)
-		aState.live = src.Live
+		aState.live = vState.live
 	}
 
 	p := &sabrPlan{
@@ -582,6 +624,12 @@ func newSABRPlan(ctx, life context.Context, client *http.Client, src *SABRSource
 	initMetas := maps.Clone(p.initMetas)
 	p.progMu.Unlock()
 	if src.Live {
+		if p.window.headSeq == 0 { // nothing told what can be rewound to
+			p.src.DVR, vState.live = 0, true
+			if aState != nil {
+				aState.live = true
+			}
+		}
 		p.video.videoRange = extractInitVideoRange(p.video.initData)
 		if p.audio != nil {
 			p.audio.channels = extractInitAudioChannels(p.audio.initData)
@@ -650,9 +698,9 @@ func (p *sabrPlan) bootstrapLocked(ctx context.Context, playerTimeMs int64) erro
 		}
 	}
 	if len(p.video.initData) == 0 {
-		return errors.New("media: SABR bootstrap did not return video init segment")
+		return fmt.Errorf("media: SABR bootstrap did not return video init segment (%s; trace=%s)", p.lastInfo, p.lastTrace)
 	}
-	return errors.New("media: SABR bootstrap did not return audio init segment")
+	return fmt.Errorf("media: SABR bootstrap did not return audio init segment (%s; trace=%s)", p.lastInfo, p.lastTrace)
 }
 
 func (p *sabrPlan) finalizeTrackInit(ts *sabrTrackState, initMeta sabrFormatInitMeta, parseInit bool) error {
@@ -709,24 +757,42 @@ func (p *sabrPlan) finalizeTrackInit(ts *sabrTrackState, initMeta sabrFormatInit
 // followLive keeps a live plan's caches at the broadcast head until ctx (the
 // route's) ends: each request reports the newest run as buffered, so the
 // server answers with the segments after it.
+//
+// While the player is in the past its own requests bring the window's news,
+// and what it missed of the head is left to be asked for.
 func (p *sabrPlan) followLive(ctx context.Context) {
+	buffered := func(ts *sabrTrackState) *sabrBufferedRange {
+		br := ts.liveBuffered()
+		if br != nil && p.src.DVR > 0 && br.endSeg < p.liveHeadSeq-sabrLiveWindow {
+			return nil
+		}
+		return br
+	}
 	for ctx.Err() == nil {
 		p.fetchMu.Lock()
+		if p.src.DVR > 0 && time.Since(p.rewoundAt) < 3*p.src.DVR {
+			p.fetchMu.Unlock()
+			if sabrSleep(ctx, time.Second) != nil {
+				return
+			}
+			continue
+		}
 		before := p.video.liveRun(1)
 		var ranges []sabrBufferedRange
 		playerMs := int64(sabrLiveEdgeMs)
-		if br := p.video.liveBuffered(); br != nil {
+		if br := buffered(p.video); br != nil {
 			ranges = append(ranges, *br)
 			playerMs = br.startMs + br.durMs
 		}
 		if p.audio != nil {
-			if br := p.audio.liveBuffered(); br != nil {
+			if br := buffered(p.audio); br != nil {
 				ranges = append(ranges, *br)
 			}
 		}
 		_, err := p.executeSABRRequestLocked(ctx, playerMs, ranges)
 		after := p.video.liveRun(1)
 		atHead := len(after) == 0 || after[0] >= p.liveHeadSeq
+		backoff := time.Until(p.nextBackoffUntil) // waited out here, not with fetchMu held from a seek
 		p.unlockFetch()
 
 		wait := 200 * time.Millisecond // behind the head: catch up
@@ -736,7 +802,7 @@ func (p *sabrPlan) followLive(ctx context.Context) {
 		case atHead || (len(before) > 0 && len(after) > 0 && after[0] == before[0]):
 			wait = time.Second // at the head: the next segment is still being made
 		}
-		if sabrSleep(ctx, wait) != nil {
+		if sabrSleep(ctx, max(wait, backoff)) != nil {
 			return
 		}
 	}
@@ -779,6 +845,43 @@ func buildSABRLivePlaylist(ts *sabrTrackState, initURI, segPrefix string) string
 		durs[i] = ts.liveDurLocked(n)
 	}
 	ts.mu.Unlock()
+	first := 0
+	if len(run) > 0 {
+		first = run[0]
+	}
+	return sabrOpenPlaylist(first, durs, initURI, segPrefix)
+}
+
+// livePlaylist is ts's playlist: its newest segments, or with DVR all that
+// can be played.
+func (p *sabrPlan) livePlaylist(ts *sabrTrackState, initURI, segPrefix string) string {
+	if p.src.DVR == 0 {
+		return buildSABRLivePlaylist(ts, initURI, segPrefix)
+	}
+	p.progMu.Lock()
+	w := p.window
+	first, last := w.seqs()
+	if p.dvrOrigin == 0 {
+		p.dvrOrigin = first
+	}
+	p.progMu.Unlock()
+	return sabrOpenPlaylist(first, slices.Repeat([]int64{w.segMs}, last-first+1), initURI, segPrefix)
+}
+
+// dvrWindow is what a player of the DVR playlists can seek to, on its clock,
+// to its live point: three segments before the end, as HLS has it.
+func (p *sabrPlan) dvrWindow() (start, end time.Duration) {
+	p.progMu.Lock()
+	defer p.progMu.Unlock()
+	if p.dvrOrigin == 0 {
+		return 0, 0
+	}
+	first, last := p.window.seqs()
+	return time.Duration(first-p.dvrOrigin) * p.src.DVR, time.Duration(last-2-p.dvrOrigin) * p.src.DVR
+}
+
+// sabrOpenPlaylist lists the segments from first on, durs long, with no end.
+func sabrOpenPlaylist(first int, durs []int64, initURI, segPrefix string) string {
 	maxMs := int64(1000)
 	for _, d := range durs {
 		maxMs = max(maxMs, d)
@@ -792,15 +895,15 @@ func buildSABRLivePlaylist(ts *sabrTrackState, initURI, segPrefix string) string
 		b.WriteString("#EXTM3U\n#EXT-X-VERSION:7\n")
 	}
 	fmt.Fprintf(&b, "#EXT-X-TARGETDURATION:%d\n", (maxMs+999)/1000)
-	if len(run) > 0 {
-		fmt.Fprintf(&b, "#EXT-X-MEDIA-SEQUENCE:%d\n", run[0])
+	if len(durs) > 0 {
+		fmt.Fprintf(&b, "#EXT-X-MEDIA-SEQUENCE:%d\n", first)
 	}
 	if initURI != "" {
 		b.WriteString("#EXT-X-INDEPENDENT-SEGMENTS\n")
 		fmt.Fprintf(&b, "#EXT-X-MAP:URI=%q\n", initURI)
 	}
-	for i, n := range run {
-		fmt.Fprintf(&b, "#EXTINF:%.3f,\n%s%d%s\n", float64(durs[i])/1000, segPrefix, n, ext)
+	for i, d := range durs {
+		fmt.Fprintf(&b, "#EXTINF:%.3f,\n%s%d%s\n", float64(d)/1000, segPrefix, first+i, ext)
 	}
 	return b.String()
 }
@@ -1080,6 +1183,11 @@ func (p *sabrPlan) executeSABRRequestLocked(ctx context.Context, playerTimeMs in
 
 		if parsed.liveHeadSeq > 0 {
 			p.liveHeadSeq = parsed.liveHeadSeq
+			if p.src.DVR > 0 {
+				p.progMu.Lock()
+				p.window = sabrWindow{parsed.liveHeadSeq, parsed.liveHeadMs, parsed.liveMinMs, parsed.liveMaxMs, p.src.DVR.Milliseconds()}
+				p.progMu.Unlock()
+			}
 		}
 		newAd := false
 		for _, ad := range parsed.adBreaks {
@@ -1135,6 +1243,7 @@ func (p *sabrPlan) executeSABRRequestLocked(ctx context.Context, playerTimeMs in
 			if parsed.backoffMs > 0 && !heldForAd {
 				p.nextBackoffUntil = time.Now().Add(min(time.Duration(parsed.backoffMs)*time.Millisecond, 5*time.Second))
 			}
+			p.recordLastSummaryLocked(parsed, trace)
 			return parsed, rerr
 		}
 
@@ -1254,9 +1363,21 @@ func (p *sabrPlan) executeSABRRequestLocked(ctx context.Context, playerTimeMs in
 				continue
 			}
 		}
+		p.recordLastSummaryLocked(parsed, trace)
 		return parsed, nil
 	}
 	return nil, fmt.Errorf("media: SABR exceeded redirect/retry limit (%s)", strings.Join(trace, " -> "))
+}
+
+func (p *sabrPlan) recordLastSummaryLocked(parsed *sabrParsedResponse, trace []string) {
+	vInit := p.video != nil && len(p.video.initData) > 0
+	aInit := p.audio == nil || len(p.audio.initData) > 0
+	p.lastInfo = fmt.Sprintf("segs=%d sps=%d vInit=%v aInit=%v backoff=%dms ctxUpd=%d cookie=%v adNew=%v",
+		len(parsed.segments), parsed.protectionState, vInit, aInit, parsed.backoffMs, len(parsed.contextUpdates), len(parsed.playbackCookie) > 0, len(parsed.adBreaks) > 0)
+	p.lastTrace = strings.Join(trace, "->")
+	if p.lastTrace == "" {
+		p.lastTrace = "(none)"
+	}
 }
 
 // renewPoLocked mints a fresh poToken behind the playback. Status 2 is YouTube
@@ -1312,7 +1433,7 @@ func (p *sabrPlan) applyReloadLocked(r SABRReloadResult) {
 // as segments land, so simultaneous video+audio requests share one upstream
 // SABR response.
 func (p *sabrPlan) getSegment(ctx context.Context, ts *sabrTrackState, segNum int) ([]byte, error) {
-	if segNum < 1 || segNum > ts.numSegs {
+	if segNum < 1 || p.src.DVR == 0 && segNum > ts.numSegs {
 		return nil, fmt.Errorf("media: SABR segment %d out of range [1..%d]", segNum, ts.numSegs)
 	}
 	var result <-chan error
@@ -1336,7 +1457,11 @@ func (p *sabrPlan) getSegment(ctx context.Context, ts *sabrTrackState, segNum in
 			result = done
 			// A player may cancel either track; both share the upstream batch.
 			go func() {
-				err := p.fetchSegmentLocked(p.life, ts, segNum)
+				fetch := p.fetchSegmentLocked
+				if p.src.DVR > 0 {
+					fetch = p.fetchDVRLocked
+				}
+				err := fetch(p.life, ts, segNum)
 				p.unlockFetch()
 				done <- err
 			}()
@@ -1357,6 +1482,27 @@ func (p *sabrPlan) getSegment(ctx context.Context, ts *sabrTrackState, segNum in
 			return nil, p.life.Err()
 		}
 	}
+}
+
+// fetchDVRLocked brings in a broadcast's segment segNum, of both tracks: a
+// request with nothing buffered is answered with the segment it falls in.
+func (p *sabrPlan) fetchDVRLocked(ctx context.Context, ts *sabrTrackState, segNum int) error {
+	p.progMu.Lock()
+	w := p.window
+	p.progMu.Unlock()
+	if segNum < p.liveHeadSeq-sabrLiveWindow {
+		p.rewoundAt = time.Now()
+		p.nextBackoffUntil = time.Time{} // the wait is for the head's next segment
+	}
+	for range 3 {
+		if _, err := p.executeSABRRequestLocked(ctx, w.startMs(segNum)+w.segMs/2, nil); err != nil {
+			return err
+		}
+		if _, ok := ts.getSeg(segNum); ok {
+			break
+		}
+	}
+	return nil
 }
 
 func (p *sabrPlan) fetchSegmentLocked(ctx context.Context, ts *sabrTrackState, segNum int) error {
@@ -1442,15 +1588,15 @@ func (ts *sabrTrackState) segIndexAtMs(ms int64) int {
 func (p *sabrPlan) serve(ctx context.Context, w http.ResponseWriter, r *http.Request, leaf string) {
 	switch {
 	case p.src.Live && p.useTS && leaf == "stream.m3u8":
-		serveM3U8(w, r, buildSABRLivePlaylist(p.video, "", "seg_"))
+		serveM3U8(w, r, p.livePlaylist(p.video, "", "seg_"))
 	case p.src.Live && p.useTS && strings.HasPrefix(leaf, "seg_") && strings.HasSuffix(leaf, ".ts"):
 		p.serveLiveTSSegment(ctx, w, r, strings.TrimSuffix(strings.TrimPrefix(leaf, "seg_"), ".ts"))
 	case leaf == "stream.m3u8":
 		serveM3U8(w, r, p.masterM3U8)
 	case p.src.Live && leaf == "video.m3u8":
-		serveM3U8(w, r, buildSABRLivePlaylist(p.video, "video_init.mp4", "video_seg_"))
+		serveM3U8(w, r, p.livePlaylist(p.video, "video_init.mp4", "video_seg_"))
 	case p.src.Live && leaf == "audio.m3u8" && p.audio != nil:
-		serveM3U8(w, r, buildSABRLivePlaylist(p.audio, "audio_init.mp4", "audio_seg_"))
+		serveM3U8(w, r, p.livePlaylist(p.audio, "audio_init.mp4", "audio_seg_"))
 	case p.audio != nil && r.Header.Get(subtitleAudioHeader) != "" && leaf == "audio.m3u8":
 		serveM3U8(w, r, buildSABRFMP4MediaPlaylist(p.audio, "audio_init.mp4", "audio_seg_"))
 	case p.audio != nil && r.Header.Get(subtitleAudioHeader) != "" && leaf == "audio_init.mp4":
@@ -1514,7 +1660,7 @@ func (p *sabrPlan) serveM4SSegment(ctx context.Context, w http.ResponseWriter, r
 		return
 	}
 	get := p.getSegment
-	if p.src.Live {
+	if p.src.Live && p.src.DVR == 0 {
 		get = p.liveSegment
 	}
 	data, err := get(ctx, ts, segNum)
@@ -1613,8 +1759,12 @@ func (p *sabrPlan) serveLiveTSSegment(ctx context.Context, w http.ResponseWriter
 		http.NotFound(w, r)
 		return
 	}
+	get := p.liveSegment
+	if p.src.DVR > 0 {
+		get = p.getSegment
+	}
 	samples := func(ts *sabrTrackState) ([]fMP4Sample, error) {
-		data, err := p.liveSegment(ctx, ts, segNum)
+		data, err := get(ctx, ts, segNum)
 		if err != nil {
 			return nil, err
 		}

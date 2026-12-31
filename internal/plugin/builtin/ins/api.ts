@@ -148,7 +148,7 @@ export interface BootstrapPageResult {
   html: string;
   lsd: string;
   fbDtsg: string;
-  viewerUser: { id: string; username: string; fullName: string } | null;
+  viewerUser: { id: string; username: string } | null;
   explicitLoggedOut: boolean;
 }
 
@@ -653,12 +653,11 @@ async function igBootstrapPageUncached(path: string): Promise<BootstrapPageResul
   if (fbDtsg) kvSet(K_FB_DTSG, fbDtsg);
 
   const viewer = findNamedJSONObject(html, "xdt_viewer");
-  let viewerUser: { id: string; username: string; fullName: string } | null = null;
+  let viewerUser: { id: string; username: string } | null = null;
   if (viewer?.user && typeof viewer.user === "object") {
     viewerUser = {
       id: trimStr(String(viewer.user.id || viewer.user.pk || "")),
       username: trimStr(viewer.user.username),
-      fullName: trimStr(viewer.user.full_name),
     };
   }
   const explicitLoggedOut = Boolean(
@@ -676,10 +675,9 @@ async function igBootstrapPageUncached(path: string): Promise<BootstrapPageResul
     metaPatch.tokenAt = now;
   }
   if (viewerUser && (viewerUser.id || viewerUser.username)) {
-    const uid = viewerUser.id || getCookie("ds_user_id");
-    const nick = viewerUser.username || viewerUser.fullName;
+    const uid = getCookie("ds_user_id") || viewerUser.id;
     if (uid) metaPatch.uid = uid;
-    if (nick) metaPatch.nick = nick;
+    if (viewerUser.username) metaPatch.nick = viewerUser.username;
     metaPatch.authAt = now;
   }
 
@@ -841,6 +839,44 @@ export async function igRelayQuery(
   }
 
   return parsed;
+}
+
+export async function igRelayUserByPk(pk: string): Promise<any> {
+  const res = await igRelayQuery(
+    "29442174885450179",
+    "PolarisProfilePageContentQuery",
+    {
+      enable_integrity_filters: true,
+      id: pk,
+      render_surface: "PROFILE",
+      __relay_internal__pv__PolarisCannesGuardianExperienceEnabledrelayprovider: false,
+      __relay_internal__pv__PolarisCASB976ProfileEnabledrelayprovider: false,
+      __relay_internal__pv__PolarisProfileInformTreatmentBannerEnabledrelayprovider: false,
+      __relay_internal__pv__PolarisWebSchoolsEnabledrelayprovider: false,
+      __relay_internal__pv__PolarisProfileRingsGradientEnabledrelayprovider: false,
+      __relay_internal__pv__PolarisLegalReportEnabledrelayprovider: false,
+      __relay_internal__pv__PolarisRepostsConsumptionEnabledrelayprovider: false,
+      __relay_internal__pv__PolarisShortDramaEnabledrelayprovider: false,
+    },
+  );
+  return res?.data?.user || null;
+}
+
+export async function igRestUserByPk(pk: string): Promise<any> {
+  const res = await igRequestJSON(`/api/v1/users/${pk}/info/`);
+  return res?.user || null;
+}
+
+async function usernameByPk(pk: string): Promise<string> {
+  if (!isDigits(pk)) return "";
+  for (const lookup of [igRelayUserByPk, igRestUserByPk]) {
+    try {
+      const username = trimStr((await lookup(pk))?.username);
+      if (username) return username;
+    } catch {
+    }
+  }
+  return "";
 }
 
 export async function igFetchExploreHTML(): Promise<{
@@ -1674,6 +1710,8 @@ export async function fetchMediaDetail(
   throw new Error("ins: 帖子不存在或暂时无法访问");
 }
 
+// The leading "u1" is the version of what is cached under it: before it, the
+// account's display name could be cached as its username (#1764).
 function sessionFingerprint(): string {
   const sid = getCookie("sessionid");
   if (!sid) return "";
@@ -1684,7 +1722,7 @@ function sessionFingerprint(): string {
     h1 = Math.imul(h1 ^ ch, 0x01000193) >>> 0;
     h2 = Math.imul(h2 ^ (ch + i), 0x85ebca6b) >>> 0;
   }
-  return `${sid.length}:${h1.toString(16)}:${h2.toString(16)}`;
+  return `u1:${sid.length}:${h1.toString(16)}:${h2.toString(16)}`;
 }
 
 export function readPersistedMeta(): PersistedMeta | null {
@@ -1757,9 +1795,9 @@ export async function apiAuthStatus(): Promise<AuthSnapshot> {
   }
 
   const meta = readPersistedMeta();
-  if (meta && meta.uid && Date.now() - toNum(meta.authAt) < PERSISTED_META_TTL_MS) {
+  if (meta && meta.uid && meta.nick && Date.now() - toNum(meta.authAt) < PERSISTED_META_TTL_MS) {
     kvSet(K_AUTH_USER_ID, meta.uid);
-    if (meta.nick) kvSet(K_AUTH_NICKNAME, meta.nick);
+    kvSet(K_AUTH_NICKNAME, meta.nick);
     kvSet(K_AUTH_SESSION_FP, fp);
     kvSet(K_AUTH_CHECKED_AT, String(Date.now()));
     if (Date.now() - toNum(meta.tokenAt) < PERSISTED_META_TTL_MS) {
@@ -1769,15 +1807,19 @@ export async function apiAuthStatus(): Promise<AuthSnapshot> {
     return {
       signed_in: true,
       user_id: meta.uid,
-      nickname: meta.nick || undefined,
+      nickname: meta.nick,
     };
   }
 
   const dsUserId = getCookie("ds_user_id");
-  const cacheAndReturn = (uid: string, nick: string): AuthSnapshot => {
+  // nickname is the username or nothing, never the display name: that can be
+  // someone else's username (#1764). An answer without one is asked by the ID.
+  const cacheAndReturn = async (viewerId: string, username: string): Promise<AuthSnapshot> => {
+    const uid = dsUserId || viewerId;
+    const nick = username || (await usernameByPk(uid));
     const now = Date.now();
     if (uid) kvSet(K_AUTH_USER_ID, uid);
-    if (nick) kvSet(K_AUTH_NICKNAME, nick);
+    kvSet(K_AUTH_NICKNAME, nick || null);
     kvSet(K_AUTH_SESSION_FP, fp);
     kvSet(K_AUTH_CHECKED_AT, String(now));
     writePersistedMeta({
@@ -1795,8 +1837,7 @@ export async function apiAuthStatus(): Promise<AuthSnapshot> {
   try {
     const res = await igRequestJSON("/api/v1/accounts/edit/web_form_data/");
     if (res?.form_data && typeof res.form_data === "object") {
-      const nick = trimStr(res.form_data.username || res.form_data.first_name);
-      return cacheAndReturn(dsUserId, nick);
+      return await cacheAndReturn("", trimStr(res.form_data.username));
     }
   } catch (e) {
     if (e instanceof InsApiError && e.loginRequired) {
@@ -1810,9 +1851,7 @@ export async function apiAuthStatus(): Promise<AuthSnapshot> {
       query: { edit: "true" },
     });
     if (res?.user && typeof res.user === "object") {
-      const uid = trimStr(String(res.user.pk || res.user.id || dsUserId || ""));
-      const nick = trimStr(res.user.username || res.user.full_name);
-      return cacheAndReturn(uid, nick);
+      return await cacheAndReturn(trimStr(String(res.user.pk || res.user.id || "")), trimStr(res.user.username));
     }
   } catch (e) {
     if (e instanceof InsApiError && e.loginRequired) {
@@ -1823,9 +1862,7 @@ export async function apiAuthStatus(): Promise<AuthSnapshot> {
 
   const boot = await igBootstrapPage("/").catch(() => null);
   if (boot?.viewerUser && (boot.viewerUser.id || boot.viewerUser.username)) {
-    const uid = boot.viewerUser.id || dsUserId;
-    const nick = boot.viewerUser.username || boot.viewerUser.fullName;
-    return cacheAndReturn(uid, nick);
+    return cacheAndReturn(boot.viewerUser.id, boot.viewerUser.username);
   }
   if (boot?.explicitLoggedOut) {
     kvSet(K_AUTH_CHECKED_AT, null);
@@ -1837,7 +1874,7 @@ export async function apiAuthStatus(): Promise<AuthSnapshot> {
       query: { count: 1 },
     });
     if (res?.status === "ok" || Array.isArray(res?.items)) {
-      return cacheAndReturn(dsUserId, kvGet(K_AUTH_NICKNAME));
+      return await cacheAndReturn("", "");
     }
   } catch (e) {
     if (e instanceof InsApiError && e.loginRequired) {

@@ -858,6 +858,21 @@ func hgWatchedSummaryText(done []hgTrackEntry) string {
 	return fmt.Sprintf("已看完：%d 部，共 %d 集", dramas, episodes)
 }
 
+// hgWatchTimeText is how long dramas played here today and in all (#1903).
+func hgWatchTimeText(hist *hg.HistoryStore) string {
+	hms := func(d time.Duration) string {
+		s := int(d / time.Second)
+		return fmt.Sprintf("%02d:%02d:%02d", s/3600, s/60%60, s%60)
+	}
+	today, total := hist.WatchTime()
+	return fmt.Sprintf("今日观看 %s · 累计 %s", hms(today), hms(total))
+}
+
+func hgWatchTimeLabel(c *ui.Context, text string) {
+	ui.Text(c, tl(text)).FontSize(12.5).FontFeatures(digitFeatures(c)).TextColor(pal.muted).SingleLine().Shrink(0).
+		Tooltip(tl("按红果剧集在本机的实际播放时间统计，暂停不计"))
+}
+
 // hgSplitPills draws the available filters with their counts.
 func hgSplitPills[T any](a *app, c *ui.Context, key string, names []string, split [][]T, picked int) int {
 	for i, items := range split {
@@ -980,6 +995,8 @@ func (a *app) hgTrackView(c *ui.Context, h *hgApp) {
 		tab = 1
 	}
 	au := &h.auth
+	producers := h.producers.List()
+	a.hgCheckProducers(c.Now(), false)
 	ui.Row(c.Key("hg-track-tabs")).Height(42).Padding(0, 24+barGutter, 0, 24).Gap(24).AlignItems(ui.Center).Children(func() {
 		ui.Row(c.Key("hg-fav-tab")).Gap(5).AlignItems(ui.Center).Children(func() {
 			if a.hgUnderlineTab(c, "track-fav", label("我的追剧", favTotal), tab == 0) {
@@ -999,6 +1016,10 @@ func (a *app) hgTrackView(c *ui.Context, h *hgApp) {
 		if a.hgUnderlineTab(c, "track-res", resLabel, tab == 2) {
 			tab, h.trackTab, h.trackPicked = 2, 2, true
 			h.resWaterfallList = ui.ListState{}
+		}
+		if a.hgUnderlineTab(c, "track-producers", hgProducersLabel(producers), tab == hgTabProducers) {
+			tab, h.trackTab, h.trackPicked = hgTabProducers, hgTabProducers, true
+			h.producersList = ui.ListState{}
 		}
 		hgSignedIn := au.api != nil && au.signedIn
 		ui.Spacer(c)
@@ -1024,6 +1045,10 @@ func (a *app) hgTrackView(c *ui.Context, h *hgApp) {
 		a.hgReservationsView(c, h, cache.resv, cache.resvGroups)
 		return
 	}
+	if tab == hgTabProducers {
+		a.hgProducersView(c, h, producers)
+		return
+	}
 
 	a.hgLoadReleases(c, h, cache.favs[0], cache.favs[hgTrackUpdated], recent)
 
@@ -1047,6 +1072,7 @@ func (a *app) hgTrackView(c *ui.Context, h *hgApp) {
 			filter = 0
 		}
 	}
+	watchTime, watchTimeBelow := "", false
 	ui.Row(c.Key("hg-track-filter")).Height(36).Padding(2, 24+barGutter, 2, 24).Gap(8).AlignItems(ui.Center).Children(func() {
 		if len(split[0]) > 0 || tab == 0 && len(cache.favs[hgTrackUpdated]) > 0 {
 			if f := hgSplitPills(a, c, "hg-track-filter", pills, split, filter); f != filter {
@@ -1056,10 +1082,30 @@ func (a *app) hgTrackView(c *ui.Context, h *hgApp) {
 			}
 		}
 		if !watch.paused && (favTotal > 0 || len(recent) > 0) {
-			ui.Row(c.Key("hg-watch-summary")).Gap(4).AlignItems(ui.Center).Grow(1).Shrink(1).MinWidth(0).
-				Tooltip(tl("按最近观看统计，包含未追剧的作品，每季单独计数")).Children(func() {
-				ui.Text(c, tl("观看记录")).FontSize(12).TextColor(pal.muted).SingleLine()
-				ui.Text(c, tl(cache.watchedSummary)).FontSize(12.5).TextColor(pal.muted).SingleLine().Shrink(1).MinWidth(0)
+			if h.hist != nil {
+				watchTime = hgWatchTimeText(h.hist)
+			}
+			row := ui.Row(c.Key("hg-watch-summary")).Gap(4).AlignItems(ui.Center).Grow(1).Shrink(1).MinWidth(0)
+			// The row is as wide as the pills and buttons leave it. Too narrow
+			// for both texts, the watch time has a line of its own.
+			if b := row.Bounds(); b.H > 0 { // laid out; W may be 0
+				need := float32(4 + 12 + 4) // the gaps
+				for _, s := range []ui.Span{{Text: tl("观看记录"), Size: 12}, {Text: tl(cache.watchedSummary), Size: 12.5}, {Text: tl(watchTime), Size: 12.5}} {
+					tw, _ := c.MeasureText(0, s)
+					need += tw
+				}
+				watchTimeBelow = need > b.W
+			}
+			row.Children(func() {
+				ui.Row(c.Key("hg-watch-count")).Gap(4).AlignItems(ui.Center).Shrink(1).MinWidth(0).
+					Tooltip(tl("按最近观看统计，包含未追剧的作品，每季单独计数")).Children(func() {
+					ui.Text(c, tl("观看记录")).FontSize(12).TextColor(pal.muted).SingleLine()
+					ui.Text(c, tl(cache.watchedSummary)).FontSize(12.5).TextColor(pal.muted).SingleLine().Shrink(1).MinWidth(0)
+				})
+				if watchTime != "" && !watchTimeBelow {
+					ui.Box(c).Width(8)
+					hgWatchTimeLabel(c, watchTime)
+				}
 			})
 		} else {
 			ui.Spacer(c)
@@ -1071,6 +1117,11 @@ func (a *app) hgTrackView(c *ui.Context, h *hgApp) {
 		}
 		a.hgTrackLayoutToggle(c, h)
 	})
+	if watchTime != "" && watchTimeBelow {
+		ui.Row(c.Key("hg-watch-time")).Height(22).Padding(0, 24+barGutter, 4, 24).AlignItems(ui.Center).Children(func() {
+			hgWatchTimeLabel(c, watchTime)
+		})
+	}
 	if showSource {
 		ui.Row(c.Key("hg-track-source-filter")).Height(34).Padding(0, 24+barGutter, 4, 24).Gap(8).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, tl("来源")).FontSize(12).TextColor(pal.muted).SingleLine()
@@ -1145,6 +1196,7 @@ func (a *app) hgTrackView(c *ui.Context, h *hgApp) {
 			if onlyHere {
 				hgTag(c, "仅本机", pal.muted)
 			}
+			a.hgOnlineLabel(c, h, s.ID, 12)
 		}
 		actions := func() {
 			if st := hgTrackGroupStatus(g); ui.Button(c.Key("track-watch:"+s.ID), tl(st.label())).Clicked() {
@@ -1180,6 +1232,7 @@ func (a *app) hgTrackView(c *ui.Context, h *hgApp) {
 		beside := func() {
 			hgReleaseTag(c, h.groupRelease(g))
 			hgUpdateBadge(c, e)
+			h.producerLabel(c, s.ID, 12)
 		}
 		a.hgListCard(c, h, "track", s, s.Title, beside, func() { a.hgOpenDetail(s) }, meta, e.UpdatedAt, actions, func() hgCardMenu { return a.hgTrackCardMenu(tab, g) })
 	}).Grow(1).Padding(4, 0, 12, 0)
@@ -1361,6 +1414,7 @@ func (a *app) hgDetailView(c *ui.Context, h *hgApp, p *hgPage) {
 			})
 
 			ui.Column(c).Gap(10).Grow(1).Shrink(1).MinWidth(0).Children(func() {
+				a.hgDetailProducerLine(c, p)
 				ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
 					ui.Text(c, tl(hgFirstNonEmpty(s.Title, "载入中…"))).FontSize(22).FontWeight(boldWeight(700)).TextColor(pal.strong).MaxLines(2).Shrink(1).MinWidth(0)
 				})
@@ -1394,24 +1448,7 @@ func (a *app) hgDetailView(c *ui.Context, h *hgApp, p *hgPage) {
 				// Clickable author pill -> expandable 同作者其他剧集 (#1268)
 				a.hgDetailAuthorPill(c, h, p)
 
-				// Clickable actor pills -> hgPagePerson
-				if len(s.Actors) > 0 {
-					ui.Row(c.Key("hg-detail-actors")).Wrap().Gap(6).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, tl("主演")).FontSize(12).FontWeight(boldWeight(600)).TextColor(pal.faint)
-						for _, actor := range s.Actors {
-							ab := ui.ButtonBase(c.Key("actor:" + actor)).Height(26).PaddingX(10).Radius(13).Gap(4).
-								AlignItems(ui.Center).FocusRing(false).Label(tl("演员 " + actor))
-							ab.Background(onOff(ab.Hovered(), pal.pillHoverBg, pal.pillBg)).Border(1, pal.pillBorder)
-							ab.Children(func() {
-								ui.Icon(c, iconUser).Size(12, 12).TextColor(pal.muted)
-								ui.Text(c, tl(actor)).FontSize(12).TextColor(pal.text).SingleLine()
-							})
-							if ab.Clicked() {
-								a.hgOpenPerson("", actor, "")
-							}
-						}
-					})
-				}
+				a.hgDetailCast(c, p)
 
 				if s.Abstract != "" {
 					ui.Text(c, tl(s.Abstract)).FontSize(13).TextColor(pal.muted).MaxLines(4)
@@ -1623,9 +1660,6 @@ func (a *app) hgDetailView(c *ui.Context, h *hgApp, p *hgPage) {
 		// Related works: source novel -> adaptations & parallel same-genre comics (#423)
 		a.hgDetailRelatedSection(c, h, p)
 
-		// Series reviews section
-		a.hgDetailReviewsSection(c, h, p)
-
 		// Related recommendations (excluding cards already shown above)
 		if recs := hgDetailRemainingRecommends(p); len(recs) > 0 {
 			ui.Column(c.Key("hg-recs")).Gap(12).Children(func() {
@@ -1637,6 +1671,9 @@ func (a *app) hgDetailView(c *ui.Context, h *hgApp, p *hgPage) {
 				})
 			})
 		}
+
+		// Series reviews come last: they load without end as one scrolls (#1888)
+		a.hgDetailReviewsSection(c, h, p)
 	})
 }
 
@@ -1654,6 +1691,12 @@ func (a *app) hgPersonView(c *ui.Context, h *hgApp, p *hgPage) {
 					ui.Text(c, tl(hgFirstNonEmpty(p.person.Name, "演员主页"))).FontSize(20).FontWeight(boldWeight(700)).TextColor(pal.strong).SingleLine()
 					if p.person.WorksCount > 0 {
 						ui.Text(c, tl(fmt.Sprintf("%d 部作品", p.person.WorksCount))).FontSize(12.5).TextColor(pal.muted).SingleLine()
+					}
+					if p.isProducer {
+						if meta := hgProducerMeta(p.person); meta != "" {
+							rawText(c, meta).FontSize(12.5).TextColor(pal.muted).SingleLine()
+						}
+						a.hgProducerFollowButton(c, p.producer(), p.person.AvatarURL)
 					}
 				})
 				if p.person.Intro != "" {
@@ -1825,6 +1868,9 @@ func (a *app) hgSeriesCard(c *ui.Context, h *hgApp, s hg.Series) ui.Element {
 				})
 			}
 			a.hgCoverPreview(c, h, cover, s)
+			if e, ok := hgMergedProgress(h, s.ID); ok && !a.incognitoFor(hub.Hongguo) {
+				a.watchBar(c, hgWatchedFrac(e, s.EpisodeCount), pal.accent)
+			}
 		})
 		title := ui.Text(c, tl(s.Title)).FontSize(onOff(dense, float32(12.5), 13.5)).FontWeight(boldWeight(600)).TextColor(pal.text).MaxLines(onOff(dense, 1, 2))
 		if b.Hovered() {

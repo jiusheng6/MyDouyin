@@ -2,6 +2,9 @@ package app
 
 // enTextFanqie: Fanqie novel UI, reader, auth, cloud sync, and TTS strings.
 var enTextFanqie = map[string]string{
+	"正文转为繁体":   "Traditional Chinese text",
+	"正文转为繁体开关": "Traditional Chinese text switch",
+	"番茄小说、微信读书等的章节标题与正文以繁体字显示": "Show chapter titles and text in Traditional characters in Fanqie, WeRead and the like",
 	// 番茄小说 (#293)
 	"番茄":             "Fanqie",
 	"番茄小说":           "Fanqie Novel",

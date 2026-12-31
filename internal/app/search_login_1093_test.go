@@ -61,3 +61,19 @@ func TestSearchOffersLoginAndRunsAgain(t *testing.T) {
 		t.Fatalf("resumed further down: %d found, msg %q", len(p.list), p.msg)
 	}
 }
+
+// App 推荐 refused for want of a login offers it over the empty stage too (#1777).
+func TestFeedOffersLogin1777(t *testing.T) {
+	t.Parallel()
+	p := &page{title: "App 推荐", next: func() ([]dy.Video, error) { return nil, dy.ErrNeedLogin }}
+	a := withRoots(&app{pages: []*page{p}, posted: make(chan func(), 32), signedIn: true})
+	opened := 0
+	a.web.a, a.web.openFn = a, func(string) error { opened++; return errors.New("no window in a test") }
+	a.more(p)
+	waitPosted(t, a, func() bool { return p.msg != "" })
+	tt := newTester(a)
+	tt.Frame()
+	if err := tt.Click("登录抖音"); err != nil || opened != 1 {
+		t.Fatalf("the login opened %d times, %v", opened, err)
+	}
+}

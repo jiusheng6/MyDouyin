@@ -628,6 +628,7 @@ type pluginApp struct {
 	wf            pluginWaterfall
 	feed          pluginFeed
 	tl            pluginTimeline
+	video         pluginVideoState
 	ui            pluginUIScale
 	noteSegsCache noteSegCache
 
@@ -821,6 +822,9 @@ func (p *pluginApp) availableRoots() []pluginRootKind {
 	}
 	if pluginIsTimeline(p) {
 		return []pluginRootKind{pluginRootTimeline}
+	}
+	if pluginIsVideo(p) {
+		return []pluginRootKind{pluginRootHome}
 	}
 	var out []pluginRootKind
 	for _, entry := range []struct {
@@ -1062,7 +1066,7 @@ func (p *pluginApp) initImages(a *app) {
 		hc.Transport = p.inst.MediaClient().Transport
 		direct = true // no automatic change of route on a failed request
 	}
-	if pluginIsRedditTimeline(p) && !testing.Testing() {
+	if p.timelineSpec().HostTranslate && !testing.Testing() {
 		p.tl.host.svc = yt.New(yt.Config{HTTPClient: hc})
 	}
 	referer := strings.TrimSpace(p.manifest.Network.ImageReferer)
@@ -1341,6 +1345,9 @@ func (p *pluginApp) inputFocused(c *ui.Context) bool {
 		if top.player != nil && top.player.comments != nil && c.Focused(top.player.comments.inputBox) {
 			return true
 		}
+		if top.comicReader != nil && c.Focused(top.comicReader.pageBox) {
+			return true
+		}
 	}
 	return false
 }
@@ -1481,6 +1488,10 @@ func (a *app) pluginRefreshRootFor(p *pluginApp) bool {
 			return true
 		}
 	case pluginRootHome:
+		if pluginIsVideo(p) {
+			a.pluginVideoLoad(p, pluginVideoCurrentChannel(p), false)
+			return true
+		}
 		did := false
 		if p.hasCap(plugin.CapHome) {
 			a.pluginLoadHomeFor(p, false)
@@ -1568,6 +1579,10 @@ func (a *app) pluginEnsureLoadedFor(p *pluginApp) {
 	case pluginRootFeed:
 		a.pluginFeedEnsure(p)
 	case pluginRootHome:
+		if pluginIsVideo(p) {
+			a.pluginVideoEnsure(p)
+			return
+		}
 		if p.hasCap(plugin.CapHome) && !p.homeLoaded && !p.homeLoading && p.homeErr == "" {
 			a.pluginLoadHomeFor(p, false)
 		}

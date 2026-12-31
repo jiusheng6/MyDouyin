@@ -451,3 +451,49 @@ func TestServerBindsDefaultPortWhenFree(t *testing.T) {
 		t.Fatalf("restarted Port() = %d, want DefaultPort %d", s2.Port(), DefaultPort)
 	}
 }
+
+// An unpaired client sleeps until it is paired, then connects at once, and
+// sleeps again when its pairing goes.
+func TestRunWaitsForAPairing(t *testing.T) {
+	s := NewServer(ServerConfig{Port: freeTCPPort(t), StateDir: t.TempDir(), Name: "书房电脑"}, Handlers{})
+	if err := s.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	c := NewClient(filepath.Join(t.TempDir(), "pair.json"), "tv-1", "客厅电视")
+	ctx, cancel := context.WithCancel(t.Context())
+	online, done := make(chan bool, 4), make(chan struct{})
+	go func() {
+		c.Run(ctx, nil, func(on bool) { online <- on })
+		close(done)
+	}()
+	expect := func(want bool) {
+		t.Helper()
+		select {
+		case got := <-online:
+			if got != want {
+				t.Fatalf("online = %v, want %v", got, want)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatalf("no online=%v", want)
+		}
+	}
+	for range 2 {
+		time.Sleep(50 * time.Millisecond) // let Run find itself unpaired
+		code, _ := s.NewCode()
+		if _, err := c.Pair(ctx, "127.0.0.1", s.Port(), code); err != nil {
+			t.Fatal(err)
+		}
+		expect(true)
+		if err := c.Unpair(); err != nil {
+			t.Fatal(err)
+		}
+		expect(false)
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("Run outlived its context")
+	}
+}

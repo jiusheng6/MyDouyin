@@ -89,7 +89,7 @@ internal sealed interface CommentRow {
         override val key get() = "c:${comment.id}"
     }
 
-    data class Reply(val parentId: String, val reply: CommentReply, val index: Int) : CommentRow {
+    data class Reply(val parentId: String, val reply: CommentReply, val index: Int, val depth: Int = 0) : CommentRow {
         override val key get() = "r:$parentId:${reply.id.ifEmpty { index.toString() }}"
     }
 
@@ -103,13 +103,46 @@ internal sealed interface CommentRow {
     }
 }
 
+/** A reply and its nesting depth under a root comment's replies. */
+internal data class OrderedReply(val reply: CommentReply, val depth: Int)
+
+/**
+ * Douyin's reply endpoint returns a root's replies as one flat list, but each
+ * reply names the reply it answered in [CommentReply.replyToReplyId]. Arrange
+ * children after their parent so the chain reads in order; replies whose parent
+ * is not in the loaded pages, or on a malformed cycle, stay at the top level.
+ */
+internal fun orderReplyRows(replies: List<CommentReply>): List<OrderedReply> {
+    if (replies.isEmpty()) return emptyList()
+    val index = HashMap<String, Int>(replies.size)
+    for ((i, r) in replies.withIndex()) {
+        if (r.id.isNotEmpty() && r.id !in index) index[r.id] = i
+    }
+    val children = Array(replies.size) { mutableListOf<Int>() }
+    val roots = mutableListOf<Int>()
+    for ((i, r) in replies.withIndex()) {
+        val p = if (r.replyToReplyId.isNotEmpty() && r.replyToReplyId != r.id) index[r.replyToReplyId] else null
+        if (p == null) roots += i else children[p] += i
+    }
+    val out = ArrayList<OrderedReply>(replies.size)
+    val visited = BooleanArray(replies.size)
+    fun walk(i: Int, depth: Int) {
+        visited[i] = true
+        out += OrderedReply(replies[i], depth)
+        for (c in children[i]) if (!visited[c]) walk(c, depth + 1)
+    }
+    for (r in roots) if (!visited[r]) walk(r, 0)
+    for (i in replies.indices) if (!visited[i]) walk(i, 0)
+    return out
+}
+
 /** Flattens [comments] into list rows, replies indented under their root and hidden when collapsed. */
 internal fun commentRows(comments: List<Comment>, thread: CommentThread): List<CommentRow> = buildList {
     for (c in comments) {
         add(CommentRow.Root(c))
         val collapsed = c.id in thread.collapsed
-        val visible = if (collapsed) emptyList() else c.replies
-        visible.forEachIndexed { i, r -> add(CommentRow.Reply(c.id, r, i)) }
+        val visible = if (collapsed) emptyList() else orderReplyRows(c.replies)
+        visible.forEachIndexed { i, r -> add(CommentRow.Reply(c.id, r.reply, i, r.depth)) }
         val loading = c.id in thread.loadingReplies
         val total = maxOf(c.replyCount, c.replies.size.toLong())
         val serverMore = thread.replyHasMore[c.id] ?: (c.replyCount > c.replies.size)
@@ -551,6 +584,7 @@ internal fun Comment.asReply() = CommentReply(
     id = id,
     avatar = avatar,
     replyTo = replyTo,
+    replyToReplyId = replyToReplyId,
     timeText = timeText,
     location = location,
     likeCount = likeCount,

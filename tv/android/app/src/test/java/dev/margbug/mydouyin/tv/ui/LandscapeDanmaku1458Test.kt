@@ -4,11 +4,18 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasAnyDescendant
+import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.unit.DpRect
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.height
@@ -160,8 +167,15 @@ class LandscapeDanmaku1458Test {
         assertLayer(top = 60f, height = (844f - 60f) * 0.35f)
         val tabs = compose.onNodeWithText("推荐").getUnclippedBoundsInRoot()
         assertTrue("clear of the tabs (#1700)", tabs.bottom < layer().top)
-        compose.runMain { vm.updateSettings { it.copy(danmakuBehindHeader = true) } }
+        // 弹幕位置 is in the player's own sheet, not in 设置 alone (#1744).
+        compose.onNodeWithContentDescription("分享和更多").performClick()
         settle()
+        // performScrollTo waits for good on a clock driven by hand.
+        compose.onNode(hasScrollAction() and hasAnyDescendant(hasText("顶部"))).performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, 1_000f) }
+        repeat(4) { settle() } // a tap while it still moves only stops it
+        compose.onNodeWithText("顶部").performClick()
+        settle()
+        assertTrue(vm.settings.danmakuBehindHeader)
         assertLayer(top = 0f, height = 844f * 0.35f)
     }
 
@@ -176,8 +190,13 @@ class LandscapeDanmaku1458Test {
 
     @Test
     @Config(qualifiers = "sw390dp-w390dp-h844dp-port-xhdpi")
-    fun uprightFullScreenIsAsItWas() {
-        open(area = 1f, fullScreen = true)
+    fun uprightFullScreenFliesUnderItsHeaderUnlessSetToTheTop() {
+        val vm = open(area = 1f, fullScreen = true)
+        assertLayer(top = 52f, height = 844f - 52f)
+        val back = compose.onNodeWithText("‹ 返回").getUnclippedBoundsInRoot()
+        assertTrue("clear of 返回 (#1864)", back.bottom <= layer().top)
+        compose.runMain { vm.updateSettings { it.copy(danmakuBehindHeader = true) } }
+        settle()
         assertLayer(top = 0f, height = 844f)
     }
 }

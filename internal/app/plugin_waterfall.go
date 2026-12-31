@@ -289,7 +289,7 @@ func (a *app) pluginWaterfallRefresh(p *pluginApp, ch plugin.ChannelSpec) {
 	if pluginIsTimeline(p) && ch.ID == "me" && p.tl.selfProf != nil {
 		a.pluginLoadUserProfile(p, p.tl.selfProf)
 	}
-	if (ch.EffectiveView(p.manifest) == plugin.ChannelViewProfile || (isInsPlugin(p) && ch.ID == "me")) && p.wf.insMeProf != nil {
+	if (ch.EffectiveView(p.manifest) == plugin.ChannelViewProfile || (p.socialStyle() && ch.ID == "me")) && p.wf.insMeProf != nil {
 		a.pluginLoadUserProfile(p, p.wf.insMeProf)
 	}
 	a.pluginWaterfallLoadWith(p, ch, false, true)
@@ -489,7 +489,7 @@ func pluginWaterfallChannelIcon(p *pluginApp, id string) *ui.SVG {
 			break
 		}
 	}
-	if isInsPlugin(p) {
+	if p.socialStyle() {
 		switch id {
 		case "home":
 			return iconInsHome
@@ -505,7 +505,7 @@ func pluginWaterfallChannelIcon(p *pluginApp, id string) *ui.SVG {
 }
 
 func (a *app) pluginWaterfallView(c *ui.Context, p *pluginApp) {
-	if p.waterfallHasDeclarativeChannelViews() || isInsPlugin(p) {
+	if p.waterfallHasDeclarativeChannelViews() || p.socialStyle() {
 		a.pluginDeclarativeWaterfallView(c, p)
 		return
 	}
@@ -602,7 +602,7 @@ func (a *app) pluginWaterfallView(c *ui.Context, p *pluginApp) {
 func (a *app) pluginWaterfallFoot(c *ui.Context, p *pluginApp, key string, l *pluginCardList, onMore func()) {
 	if pluginGuestRefused(p, l) {
 		ui.Row(c.Key(key+":login")).Justify(ui.Center).Gap(12).AlignItems(ui.Center).Padding(12, 0).Children(func() {
-			ui.Text(c, tl(onOff(isInsPlugin(p) || p.waterfallHasDeclarativeChannelViews(), "登录后继续浏览更多内容", "登录后继续浏览更多笔记"))).FontSize(13).TextColor(pal.muted)
+			ui.Text(c, tl(onOff(p.socialStyle() || p.waterfallHasDeclarativeChannelViews(), "登录后继续浏览更多内容", "登录后继续浏览更多笔记"))).FontSize(13).TextColor(pal.muted)
 			if ui.Button(c.Key(key+":login-btn"), tl("登录")).Clicked() {
 				a.pluginOpenAuth(p)
 			}
@@ -740,6 +740,9 @@ func (a *app) pluginNoteCard(c *ui.Context, p *pluginApp, key string, card plugi
 				})
 			}
 			a.pluginCardHoverPreview(c, p, cover, card)
+			if p.playsVideo() {
+				a.watchBar(c, a.watchedOn(p.hubSource(), card.ID, 0), pal.accent)
+			}
 		})
 		a.pluginNoteText(c, p, key+":title", title, noteText{size: 14, weight: 500}).LineHeight(1.4).MaxLines(2).Padding(0, 4).
 			TextColor(onOff(hovered, pal.accent, pal.strong))

@@ -26,7 +26,7 @@ final class CropPortraitOnly1461Tests: XCTestCase {
         if let size {
             let file = try await DouyinHarness.clip(width: size.width, height: size.height)
             clip = file
-            MockURLProtocol.route("/api/v1/play", 200, Data(#"{"sessionId":"s","source":"douyin","id":"v","streamUrl":"\#(file.absoluteString)","streamType":"progressive","isVertical":\#(vertical),"danmaku":{},"actions":{}}"#.utf8))
+            MockURLProtocol.route("/api/v1/play", 200, Data(#"{"sessionId":"s","source":"douyin","id":"v","streamUrl":"\#(file.absoluteString)","streamType":"progressive","isVertical":\#(vertical),"danmaku":{"supported":true,"mode":"vod"},"actions":{}}"#.utf8))
         } else {
             MockURLProtocol.route("/api/v1/play", 200, Data("{}".utf8))
             MockURLProtocol.delay("/api/v1/play", 60)
@@ -67,6 +67,15 @@ final class CropPortraitOnly1461Tests: XCTestCase {
         XCTAssertGreaterThan(try top(), tabs.maxY)
         store.settings.danmakuBehindHeader = true
         XCTAssertLessThan(try top(), tabs.maxY)
+
+        // The player's own sheet leads to the setting (#1744).
+        feed.triggerShareForCurrentPageForTesting()
+        await waitFor("the share sheet", in: window) { feed.presentedViewController is DouyinShareSheetController }
+        let sheet = try XCTUnwrap(feed.presentedViewController as? DouyinShareSheetController)
+        XCTAssertTrue(sheet.triggerUtilityAction(id: "danmaku"))
+        await waitFor("弹幕设置", in: window) {
+            (feed.presentedViewController as? UINavigationController)?.topViewController is DanmakuSubtitleSettingsViewController
+        }
     }
 
     func testAPortraitVideoIsCropped() async throws {

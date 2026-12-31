@@ -4,36 +4,36 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"crypto/tls"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"math"
 	"net/http"
-	"net/http/cookiejar"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	qrcode "github.com/skip2/go-qrcode"
+	"golang.org/x/net/publicsuffix"
 
 	"douyin/internal/bili"
 	"douyin/internal/companion"
 	"douyin/internal/dy"
 	"douyin/internal/fq"
 	"douyin/internal/hg"
-	"douyin/internal/live"
+	"douyin/internal/live/douyu"
 	"douyin/internal/live/huya"
 	"douyin/internal/plugin"
 	"douyin/internal/rr"
+	"douyin/internal/securestore"
 	"douyin/internal/tiktok"
 	"douyin/internal/xm"
 	"douyin/internal/yt"
@@ -43,10 +43,6 @@ const (
 	qrSessionTTL  = 10 * time.Minute
 	maxQRSessions = 32
 	qrPNGSize     = 256
-
-	defaultDouyuPassportURL = "https://passport.douyu.com"
-	douyuLoginReferer       = "https://passport.douyu.com/index/login?client_id=1"
-	douyuDesktopUA          = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36"
 )
 
 var (
@@ -101,53 +97,74 @@ type pluginCookieRule struct {
 	cookieHint      string
 }
 
-var builtinPluginCookieRules = map[string]pluginCookieRule{
-	"twitter": {
-		matchDomains:   []string{"x.com", "twitter.com"},
-		persistDomains: []string{"x.com", "twitter.com"},
-		requiredKeys:   []string{"auth_token", "ct0"},
-		missingHint:    "未检测到推特登录凭据（需包含 auth_token 和 ct0，请在已登录的 x.com 页面复制完整 Cookie）",
-		cookieHint:     "请在已登录的 x.com 页面复制完整 Cookie（需包含 auth_token 与 ct0），支持请求头 Cookie、Copy as cURL、Cookie-Editor JSON、Netscape cookies.txt 或 twitter-session.json。",
-	},
-	"ins": {
-		matchDomains:   []string{"instagram.com"},
-		persistDomains: []string{"instagram.com"},
-		requiredKeys:   []string{"sessionid"},
-		missingHint:    "未检测到 Instagram 登录凭据（缺少 sessionid，请在已登录的 instagram.com 页面复制完整 Cookie）",
-		cookieHint:     "请在已登录的 instagram.com 页面复制完整 Cookie（需包含 sessionid），支持请求头 Cookie、Copy as cURL、Cookie-Editor JSON 或 Netscape cookies.txt。",
-	},
-	"xhs": {
-		matchDomains:   []string{"xiaohongshu.com"},
-		persistDomains: []string{"xiaohongshu.com"},
-		requiredKeys:   []string{"web_session"},
-		missingHint:    "未检测到小红书登录凭据（缺少 web_session，请在已登录的小红书网页复制 Cookie 或 cURL）",
-		cookieHint:     "请在已登录的小红书网页复制完整 Cookie 或 Copy as cURL（需包含 web_session）。",
-	},
-	"zhihu": {
-		matchDomains:   []string{"zhihu.com"},
-		persistDomains: []string{"zhihu.com"},
-		requiredKeys:   []string{"z_c0"},
-		missingHint:    "未检测到知乎登录凭据（缺少 z_c0，请在已登录的 zhihu.com 页面复制完整 Cookie）",
-		cookieHint:     "请在已登录的 zhihu.com 页面复制完整 Cookie（需包含 z_c0）。",
-	},
-	"weread": {
-		matchDomains:   []string{"weread.qq.com", "qq.com"},
-		persistDomains: []string{"weread.qq.com"},
-		requiredKeys:   []string{"wr_skey", "wr_vid"},
-		missingHint:    "未检测到微信读书登录凭据（需包含 wr_skey 和 wr_vid，请在已登录的 weread.qq.com 页面复制完整 Cookie）",
-		cookieHint:     "请在已登录的 weread.qq.com 页面复制完整 Cookie（需包含 wr_skey 与 wr_vid）。",
-	},
-	"dongpian": {
-		matchDomains:   []string{"dongpian.ai"},
-		persistDomains: []string{"www.dongpian.ai"},
-	},
-	"reddit": {
-		matchDomains:    []string{"reddit.com"},
-		persistDomains:  []string{"reddit.com"},
-		anyRequiredKeys: []string{"reddit_session", "token_v2"},
-		missingHint:     "未检测到 Reddit 登录凭据（需包含 reddit_session 或 token_v2，请在已登录的 reddit.com 页面复制完整 Cookie）",
-		cookieHint:      "请在已登录的 reddit.com 页面复制完整 Cookie（需包含 reddit_session 或 token_v2），支持请求头 Cookie、Copy as cURL、Cookie-Editor JSON、Netscape cookies.txt 或 reddit-session.json。",
-	},
+// pluginCookieRuleOf is the rule for the login m's auth declares: which cookies
+// of a paste are its site's, and which of them have to be there. Zero when it
+// names no login cookies.
+func pluginCookieRuleOf(m plugin.Manifest) pluginCookieRule {
+	auth := m.EffectiveAuth()
+	site := pluginLoginSite(m)
+	if auth == nil || site == "" || len(auth.SessionCookies) == 0 && len(auth.RequiredCookies) == 0 {
+		return pluginCookieRule{}
+	}
+	_, official := plugin.ShippedManifest(m.ID)
+	if _, ok := m.EffectiveWebLoginSpec(); !ok && !official {
+		return pluginCookieRule{} // nothing tells whose cookies these are
+	}
+	root := site
+	if d, err := publicsuffix.EffectiveTLDPlusOne(site); err == nil {
+		root = d
+	}
+	rule := pluginCookieRule{
+		matchDomains:    []string{root},
+		persistDomains:  []string{site},
+		requiredKeys:    auth.RequiredCookies,
+		anyRequiredKeys: auth.SessionCookies,
+	}
+	// Another domain whose links an official plugin opens too is the same site
+	// under another name (twitter.com). One it does not keeps logins of its own
+	// (rednote.com), which a session file written here could not tell apart.
+	for _, d := range auth.CookieDomains {
+		if d = strings.TrimPrefix(strings.ToLower(strings.TrimSpace(d)), "."); !official || slices.Contains(m.Open.URLHosts, d) {
+			rule.matchDomains = append(rule.matchDomains, d)
+			rule.persistDomains = append(rule.persistDomains, d)
+		}
+	}
+	var need []string
+	if len(auth.RequiredCookies) > 0 {
+		need = append(need, strings.Join(auth.RequiredCookies, " 与 "))
+	}
+	if len(auth.SessionCookies) > 0 && !slices.ContainsFunc(auth.SessionCookies, func(n string) bool { return slices.Contains(auth.RequiredCookies, n) }) {
+		need = append(need, strings.Join(auth.SessionCookies, " 或 "))
+	}
+	needs := strings.Join(need, "，以及 ")
+	label := pluginAccountDisplayLabel(m.ID, m.Label, m.Name)
+	rule.missingHint = fmt.Sprintf("未检测到%s登录凭据（需包含 %s，请在已登录的 %s 页面复制完整 Cookie）", label, needs, site)
+	rule.cookieHint = fmt.Sprintf("请在已登录的 %s 页面复制完整 Cookie（需包含 %s），支持请求头 Cookie、Copy as cURL、Cookie-Editor JSON 或 Netscape cookies.txt。", site, needs)
+	return rule
+}
+
+// pluginLoginSite is the narrowest domain m's API and its login page are both
+// on, without www: the plugin's requests get the cookies saved there.
+func pluginLoginSite(m plugin.Manifest) string {
+	host := func(raw string) string {
+		u, err := url.Parse(strings.TrimSpace(raw))
+		if err != nil {
+			return ""
+		}
+		return strings.TrimPrefix(strings.ToLower(u.Hostname()), "www.")
+	}
+	base, login := host(m.Network.BaseURL), host(m.EffectiveLoginURL())
+	switch {
+	case base == "" || login == "" || base == login || strings.HasSuffix(login, "."+base):
+		return base
+	case strings.HasSuffix(base, "."+login):
+		return login
+	}
+	site, err := publicsuffix.EffectiveTLDPlusOne(base)
+	if err != nil {
+		return base
+	}
+	return site
 }
 
 func pluginAccountDisplayLabel(id, label, name string) string {
@@ -199,7 +216,7 @@ type activeQR struct {
 	biliKey    string
 	xmID       string
 	huyaLogin  *huya.QRLogin
-	douyuLogin *douyuQRSession
+	douyuLogin *douyu.QRLogin
 	ytDevCode  string
 	hgAttempt  string
 	rrMark     string
@@ -268,7 +285,7 @@ func (m *accountManager) allPlatformSpecs() []platformSpec {
 				label:          pluginAccountDisplayLabel(pm.ID, pm.Label, pm.Name),
 				supportsQR:     false,
 				supportsCookie: true,
-				cookieHint:     builtinPluginCookieRules[id].cookieHint,
+				cookieHint:     pluginCookieRuleOf(pm).cookieHint,
 				relSessionPath: "Douyin/" + pm.SessionFileName(),
 				isPlugin:       true,
 			})
@@ -280,12 +297,13 @@ func (m *accountManager) allPlatformSpecs() []platformSpec {
 			continue
 		}
 		seen[id] = true
+		pm, _ := plugin.ShippedManifest(id)
 		out = append(out, platformSpec{
 			id:             strings.TrimSpace(item.ID),
 			label:          pluginAccountDisplayLabel(item.ID, item.Label, item.Name),
 			supportsQR:     false,
 			supportsCookie: true,
-			cookieHint:     builtinPluginCookieRules[id].cookieHint,
+			cookieHint:     pluginCookieRuleOf(pm).cookieHint,
 			relSessionPath: "Douyin/" + strings.TrimSpace(item.ID) + "-session.json",
 			isPlugin:       true,
 		})
@@ -407,7 +425,7 @@ func (m *accountManager) inspectAccount(spec platformSpec) AccountView {
 		CookieHint:     spec.cookieHint,
 	}
 	path := m.sessionAbsPath(spec)
-	raw, err := os.ReadFile(path)
+	raw, err := securestore.ReadFile(path)
 	if err != nil || len(bytes.TrimSpace(raw)) == 0 {
 		return view
 	}
@@ -550,7 +568,7 @@ func (m *accountManager) inspectAccount(spec platformSpec) AccountView {
 }
 
 func (m *accountManager) populatePluginAccountView(view *AccountView, pluginID string, raw []byte, modTime string) {
-	info := companion.InspectPluginSession(pluginID, raw)
+	info := companion.InspectPluginSessionOf(m.plugins, pluginID, raw)
 	if info.LoggedIn {
 		view.LoggedIn = true
 		view.Username = firstNonEmpty(info.Username, "已导入 Cookie")
@@ -581,11 +599,11 @@ func (m *accountManager) IsSessionExportable(relPath string) bool {
 		}
 	}
 	if id, ok := companion.PluginSessionIDFromPath(relPath); ok {
-		raw, err := os.ReadFile(filepath.Join(m.dataDir, filepath.FromSlash(relPath)))
-		return err == nil && companion.InspectPluginSession(id, raw).LoggedIn
+		raw, err := securestore.ReadFile(filepath.Join(m.dataDir, filepath.FromSlash(relPath)))
+		return err == nil && companion.InspectPluginSessionOf(m.plugins, id, raw).LoggedIn
 	}
 	if _, ok := companion.PluginSecretsIDFromPath(relPath); ok {
-		raw, err := os.ReadFile(filepath.Join(m.dataDir, filepath.FromSlash(relPath)))
+		raw, err := securestore.ReadFile(filepath.Join(m.dataDir, filepath.FromSlash(relPath)))
 		return err == nil && companion.HasPluginSecrets(raw)
 	}
 	return true
@@ -707,12 +725,11 @@ func (m *accountManager) StartQR(ctx context.Context, platform string) (QRStartV
 		return QRStartView{QRID: qrID, QRURL: "", QRImageDataURL: pngBytesToDataURL(pngBytes), ExpiresIn: exp}, nil
 
 	case "douyu":
-		login := newDouyuQRSession(m.endpoints.douyuPassport, m.httpClient.Transport)
-		code, qrURL, exp, err := login.Start(ctx)
+		login := douyu.NewQRLogin(m.endpoints.douyuPassport, m.httpClient.Transport)
+		qrURL, exp, err := login.Start(ctx)
 		if err != nil {
 			return QRStartView{}, err
 		}
-		_ = code
 		dataURL, err := encodeQRDataURL(qrURL)
 		if err != nil {
 			return QRStartView{}, err
@@ -1162,7 +1179,15 @@ type persistedPluginSession struct {
 
 func (m *accountManager) importPluginCookie(spec platformSpec, trimmed string) error {
 	id := strings.ToLower(strings.TrimSpace(spec.id))
-	rule, hasRule := builtinPluginCookieRules[id]
+	// An official plugin's login is written to its session file here, installed
+	// or not. Any other plugin saves its own.
+	pm, official := plugin.ShippedManifest(id)
+	if m.plugins != nil {
+		if installed, ok := m.plugins.Manifest(spec.id); ok {
+			pm = installed
+		}
+	}
+	rule := pluginCookieRuleOf(pm)
 
 	cs, err := parseDomainCookiesFor(trimmed, rule.matchDomains, "")
 	if err != nil {
@@ -1214,11 +1239,8 @@ func (m *accountManager) importPluginCookie(spec platformSpec, trimmed string) e
 		_ = json.Unmarshal([]byte(trimmed), &pastedMeta)
 	}
 
-	if hasRule {
+	if official && len(rule.persistDomains) > 0 {
 		domains := rule.persistDomains
-		if len(domains) == 0 {
-			domains = []string{""}
-		}
 		persisted := make([]persistedPluginCookie, 0, len(cs)*len(domains))
 		for _, dom := range domains {
 			for _, ck := range cs {
@@ -1243,6 +1265,8 @@ func (m *accountManager) importPluginCookie(spec platformSpec, trimmed string) e
 			Nickname:        strings.TrimSpace(pastedMeta.Nickname),
 			Cookies:         persisted,
 		}
+		// Its session file had only this field before the cookies list, and
+		// sessionStore still writes it for older versions to read.
 		if id == "dongpian" {
 			doc.Cookie = firstNonEmpty(cookieVal(cs, "ai_movie_session"), cookieHeader)
 		}
@@ -1989,173 +2013,4 @@ func cryptoRandHex(byteLen int) string {
 	b := make([]byte, byteLen)
 	_, _ = rand.Read(b)
 	return hex.EncodeToString(b)
-}
-
-// douyuQRSession implements pure-Go QR login against Douyu Passport
-// (/scan/generateCode -> /japi/scan/auth -> JSONP callback Set-Cookie).
-type douyuQRSession struct {
-	base   string
-	client *http.Client
-	code   string
-
-	mu      sync.Mutex
-	cookies map[string]*http.Cookie
-}
-
-func newDouyuQRSession(base string, baseTransport http.RoundTripper) *douyuQRSession {
-	base = strings.TrimRight(strings.TrimSpace(base), "/")
-	if base == "" {
-		base = defaultDouyuPassportURL
-	}
-	jar, _ := cookiejar.New(nil)
-	var rt http.RoundTripper
-	if baseTransport != nil {
-		if tr, ok := baseTransport.(*http.Transport); ok {
-			cloned := tr.Clone()
-			if cloned.TLSClientConfig == nil {
-				cloned.TLSClientConfig = &tls.Config{}
-			} else {
-				cloned.TLSClientConfig = cloned.TLSClientConfig.Clone()
-			}
-			if len(cloned.TLSClientConfig.CipherSuites) == 0 {
-				cloned.TLSClientConfig.CipherSuites = live.LegacyCipherSuites()
-			}
-			rt = cloned
-		} else {
-			rt = baseTransport
-		}
-	} else {
-		cloned := http.DefaultTransport.(*http.Transport).Clone()
-		cloned.TLSClientConfig = &tls.Config{CipherSuites: live.LegacyCipherSuites()}
-		rt = cloned
-	}
-	return &douyuQRSession{
-		base:    base,
-		client:  &http.Client{Transport: rt, Jar: jar, Timeout: 15 * time.Second},
-		cookies: map[string]*http.Cookie{},
-	}
-}
-
-func (d *douyuQRSession) keep(cs []*http.Cookie) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	for _, ck := range cs {
-		if ck.MaxAge < 0 || strings.TrimSpace(ck.Value) == "" {
-			delete(d.cookies, ck.Name)
-			continue
-		}
-		d.cookies[ck.Name] = ck
-	}
-}
-
-func (d *douyuQRSession) do(req *http.Request) ([]byte, error) {
-	req.Header.Set("User-Agent", douyuDesktopUA)
-	req.Header.Set("Referer", douyuLoginReferer)
-	req.Header.Set("X-Requested-With", "XMLHttpRequest")
-	resp, err := d.client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	d.keep(resp.Cookies())
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("斗鱼登录接口 HTTP %d", resp.StatusCode)
-	}
-	return io.ReadAll(io.LimitReader(resp.Body, 2<<20))
-}
-
-func (d *douyuQRSession) Start(ctx context.Context) (code, qrURL string, expiresIn int, err error) {
-	form := url.Values{"client_id": {"1"}, "isMultiAccount": {"0"}}.Encode()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, d.base+"/scan/generateCode", strings.NewReader(form))
-	if err != nil {
-		return "", "", 0, err
-	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
-	raw, err := d.do(req)
-	if err != nil {
-		return "", "", 0, err
-	}
-	var env struct {
-		Error int    `json:"error"`
-		Msg   string `json:"msg"`
-		Data  struct {
-			Code   string `json:"code"`
-			URL    string `json:"url"`
-			Expire int    `json:"expire"`
-		} `json:"data"`
-	}
-	if err := json.Unmarshal(raw, &env); err != nil {
-		return "", "", 0, fmt.Errorf("解析斗鱼二维码响应失败：%w", err)
-	}
-	if env.Error != 0 || strings.TrimSpace(env.Data.Code) == "" || strings.TrimSpace(env.Data.URL) == "" {
-		return "", "", 0, fmt.Errorf("获取斗鱼二维码失败（%d）：%s", env.Error, env.Msg)
-	}
-	d.code = strings.TrimSpace(env.Data.Code)
-	exp := env.Data.Expire
-	if exp <= 0 {
-		exp = 300
-	}
-	return d.code, strings.TrimSpace(env.Data.URL), exp, nil
-}
-
-func (d *douyuQRSession) Poll(ctx context.Context) (state string, cookies []*http.Cookie, msg string, err error) {
-	if d.code == "" {
-		return "expired", nil, "斗鱼二维码未初始化", nil
-	}
-	q := url.Values{
-		"time": {strconv.FormatInt(time.Now().UnixMilli(), 10)},
-		"code": {d.code},
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, d.base+"/japi/scan/auth?"+q.Encode(), nil)
-	if err != nil {
-		return "", nil, "", err
-	}
-	raw, err := d.do(req)
-	if err != nil {
-		return "", nil, "", err
-	}
-	var env struct {
-		Error int    `json:"error"`
-		Msg   string `json:"msg"`
-		Data  struct {
-			URL string `json:"url"`
-		} `json:"data"`
-	}
-	if err := json.Unmarshal(raw, &env); err != nil {
-		return "", nil, "", fmt.Errorf("解析斗鱼扫码状态失败：%w", err)
-	}
-	switch env.Error {
-	case -2:
-		return "waiting", nil, firstNonEmpty(env.Msg, "请打开斗鱼 App 扫码"), nil
-	case 1:
-		return "scanned", nil, firstNonEmpty(env.Msg, "已扫码，请在手机确认登录"), nil
-	case -1:
-		return "expired", nil, firstNonEmpty(env.Msg, "二维码已过期"), nil
-	case 0:
-		cbURL := strings.TrimSpace(env.Data.URL)
-		if strings.HasPrefix(cbURL, "//") {
-			cbURL = "https:" + cbURL
-		} else if strings.HasPrefix(cbURL, "/") {
-			cbURL = d.base + cbURL
-		}
-		if cbURL != "" {
-			sep := "?"
-			if strings.Contains(cbURL, "?") {
-				sep = "&"
-			}
-			cbReq, rerr := http.NewRequestWithContext(ctx, http.MethodGet, cbURL+sep+"callback=appClient_json_callback", nil)
-			if rerr == nil {
-				_, _ = d.do(cbReq)
-			}
-		}
-		d.mu.Lock()
-		out := make([]*http.Cookie, 0, len(d.cookies))
-		for _, ck := range d.cookies {
-			out = append(out, ck)
-		}
-		d.mu.Unlock()
-		return "confirmed", out, "登录成功", nil
-	default:
-		return "waiting", nil, env.Msg, nil
-	}
 }

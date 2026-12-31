@@ -9,13 +9,18 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
-	"time"
 )
 
-func TestLiveSubscriptionsPreserveLiveShelfAndFeedScope(t *testing.T) {
+func newWebSessionTestClient(t *testing.T) (*Client, sessionTransport) {
 	c, tr := newSessionTestClient(t)
-	tr.login(t, c, "A")
+	c.cfg.PureWeb, c.webCookieSaved = true, pureWebCookie
+	return c, tr
+}
+
+func TestLiveSubscriptionsPreserveLiveShelfAndFeedScope(t *testing.T) {
+	c, tr := newWebSessionTestClient(t)
 	browse := func(cursor, response string) FeedPage {
 		t.Helper()
 		type result struct {
@@ -29,7 +34,7 @@ func TestLiveSubscriptionsPreserveLiveShelfAndFeedScope(t *testing.T) {
 		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
 			t.Fatal(err)
 		}
-		if req.Header.Get("Authorization") != "Bearer access-A" || getPath(body, "context", "client", "clientName") != "TVHTML5" || cursor == "" && body["browseId"] != BrowseSubs || cursor != "" && (body["continuation"] != cursor || body["browseId"] != nil) {
+		if req.Header.Get("Cookie") != pureWebCookie || !strings.Contains(req.Header.Get("Authorization"), "SAPISIDHASH") || getPath(body, "context", "client", "clientName") != "WEB" || cursor == "" && body["browseId"] != BrowseSubs || cursor != "" && (body["continuation"] != cursor || body["browseId"] != nil) {
 			t.Fatalf("authenticated subscriptions request = %+v", body)
 		}
 		req.respond(http.StatusOK, response)
@@ -39,13 +44,13 @@ func TestLiveSubscriptionsPreserveLiveShelfAndFeedScope(t *testing.T) {
 		}
 		return got.page
 	}
-	page := browse("", `{"contents":{"tvBrowseRenderer":{"content":{"tvSecondaryNavRenderer":{"sections":[{"tvSecondaryNavSectionRenderer":{"tabs":[
-		{"tabRenderer":{"title":"All","content":{"tvSurfaceContentRenderer":{"content":{"sectionListRenderer":{"contents":[
-			{"shelfRenderer":{"headerRenderer":{"shelfHeaderRenderer":{"title":"Live now"}},"content":{"horizontalListRenderer":{"items":`+liveTestCards+`}}}},
+	page := browse("", `{"contents":{"twoColumnBrowseResultsRenderer":{"tabs":[
+		{"tabRenderer":{"title":"Other","content":{"richGridRenderer":{"contents":[{"videoRenderer":{"videoId":"outside0002","title":"Other tab","badges":[{"metadataBadgeRenderer":{"label":"LIVE"}}]}}]}}}},
+		{"tabRenderer":{"selected":true,"content":{"richGridRenderer":{"contents":[
+			{"richSectionRenderer":{"content":{"richShelfRenderer":{"contents":`+liveTestCards+`}}}},
 			{"continuationItemRenderer":{"continuationEndpoint":{"continuationCommand":{"token":"older"}}}}
-		],"recommendations":{"videoRenderer":{"videoId":"outside0001","title":"Not subscribed","badges":[{"metadataBadgeRenderer":{"label":"LIVE"}}]}}}}}}}},
-		{"tabRenderer":{"title":"KyleX","endpoint":{"browseEndpoint":{"browseId":"FEsubscriptions","params":"igMaChhVQ05zMGFWNWk3VFJ3UXpPeVVzZVNfd3c%3D"}},"thumbnail":{"thumbnails":[{"url":"//avatar.test/sub"}]},"content":{"sectionListRenderer":{"contents":[{"videoRenderer":{"videoId":"outside0002","title":"Other tab","badges":[{"metadataBadgeRenderer":{"label":"LIVE"}}]}}]}}}}
-	]}}]}}}},"frameworkUpdates":{"videoRenderer":{"videoId":"outside0003","title":"Mutation","badges":[{"metadataBadgeRenderer":{"label":"LIVE"}}]}}}`)
+		],"recommendations":{"videoRenderer":{"videoId":"outside0001","title":"Not subscribed","badges":[{"metadataBadgeRenderer":{"label":"LIVE"}}]}}}}}}
+	]}},"frameworkUpdates":{"videoRenderer":{"videoId":"outside0003","title":"Mutation","badges":[{"metadataBadgeRenderer":{"label":"LIVE"}}]}}}`)
 	var ids []string
 	for _, v := range page.Items {
 		ids = append(ids, v.ID)
@@ -53,7 +58,7 @@ func TestLiveSubscriptionsPreserveLiveShelfAndFeedScope(t *testing.T) {
 			t.Fatalf("nonlive subscription = %+v", v)
 		}
 	}
-	if !slices.Equal(ids, []string{"live0000001", "live0000002"}) || page.Continuation != "older" || !page.HasMore || len(page.Channels) != 1 || page.Channels[0].ID != "UCNs0aV5i7TRwQzOyUseS_ww" {
+	if !slices.Equal(ids, []string{"live0000001", "live0000002"}) || page.Continuation != "older" || !page.HasMore {
 		t.Fatalf("live subscriptions = %+v", page)
 	}
 	page = browse("older", `{"onResponseReceivedActions":[{"appendContinuationItemsAction":{"continuationItems":[{"richItemRenderer":{"content":{"videoRenderer":{"videoId":"live0000003","title":"Final live","badges":[{"metadataBadgeRenderer":{"label":"LIVE"}}]}}}}]}}],"frameworkUpdates":{"nextContinuationData":{"continuation":"wrong"}}}`)
@@ -83,7 +88,7 @@ func TestLiveSubscriptionsKnownEmptyAndMalformed(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, tc.response) }))
 			defer srv.Close()
 			c := New(Config{ProfileDir: t.TempDir(), BaseURL: srv.URL, HTTPClient: srv.Client()})
-			c.session.OAuth = &oauthToken{AccessToken: "test", ExpiresAt: time.Now().Add(time.Hour)}
+			c.webCookieSaved = pureWebCookie
 			page, err := c.LiveSubscriptions(t.Context(), "")
 			if errors.Is(err, ErrLiveSubscriptionsData) != tc.wantErr || !tc.wantErr && err != nil || len(page.Items) != 0 || page.HasMore {
 				t.Fatalf("page=%+v err=%v wantErr=%t", page, err, tc.wantErr)
@@ -97,7 +102,7 @@ func TestLiveSubscriptionsKeepsAggregateContinuation(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, response) }))
 	defer srv.Close()
 	c := New(Config{ProfileDir: t.TempDir(), BaseURL: srv.URL, HTTPClient: srv.Client()})
-	c.session.OAuth = &oauthToken{AccessToken: "test", ExpiresAt: time.Now().Add(time.Hour)}
+	c.webCookieSaved = pureWebCookie
 	page, err := c.LiveSubscriptions(t.Context(), "previous")
 	if err != nil || !page.HasMore || page.Continuation != "aggregate-next" {
 		t.Fatalf("aggregate cursor=%+v %v", page, err)
@@ -106,6 +111,7 @@ func TestLiveSubscriptionsKeepsAggregateContinuation(t *testing.T) {
 
 func TestLiveSubscriptionsLoginCancellationAndLogout(t *testing.T) {
 	c, tr := newSessionTestClient(t)
+	c.cfg.PureWeb = true
 	if _, err := c.LiveSubscriptions(t.Context(), ""); !errors.Is(err, ErrNeedLogin) {
 		t.Fatalf("signed out = %v", err)
 	}
@@ -114,7 +120,7 @@ func TestLiveSubscriptionsLoginCancellationAndLogout(t *testing.T) {
 	if _, err := c.LiveSubscriptions(ctx, ""); !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled = %v", err)
 	}
-	tr.login(t, c, "A")
+	c.webCookieSaved = pureWebCookie
 	done := make(chan error, 1)
 	go func() { _, err := c.LiveSubscriptions(t.Context(), ""); done <- err }()
 	req := tr.next(t, "/youtubei/v1/browse")
@@ -124,6 +130,13 @@ func TestLiveSubscriptionsLoginCancellationAndLogout(t *testing.T) {
 	req.respond(http.StatusOK, `{"contents":{"richGridRenderer":{"contents":[]}}}`)
 	if err := <-done; !errors.Is(err, ErrNeedLogin) {
 		t.Fatalf("stale account result = %v", err)
+	}
+	// What YouTube answers an expired cookie, as captured 2026-12-29.
+	c.webCookieSaved = pureWebCookie
+	go func() { _, err := c.LiveSubscriptions(t.Context(), ""); done <- err }()
+	tr.next(t, "/youtubei/v1/browse").respond(http.StatusOK, `{"responseContext":{"mainAppWebResponseContext":{"loggedOut":true}},"contents":{"twoColumnBrowseResultsRenderer":{"tabs":[{"tabRenderer":{"selected":true,"content":{"sectionListRenderer":{"contents":[{"itemSectionRenderer":{"contents":[{"backgroundPromoRenderer":{"title":{"runs":[{"text":"不错过任何新视频"}]}}}]}}]}}}}]}}}`)
+	if err := <-done; !errors.Is(err, ErrNeedLogin) {
+		t.Fatalf("expired cookie = %v", err)
 	}
 }
 
@@ -160,8 +173,8 @@ func TestLiveSubscriptionsPaginatesLiveShelvesSeparatelyFromAggregate(t *testing
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			t.Error(err)
 		}
-		if r.URL.Path != "/youtubei/v1/browse" || r.Header.Get("Authorization") != "Bearer test" || getPath(body, "context", "client", "clientName") != "TVHTML5" {
-			t.Errorf("shelf request does not use existing OAuth: %s %+v", r.URL.Path, body)
+		if r.URL.Path != "/youtubei/v1/browse" || r.Header.Get("Cookie") != pureWebCookie || getPath(body, "context", "client", "clientName") != "WEB" {
+			t.Errorf("shelf request does not use the web sign-in: %s %+v", r.URL.Path, body)
 		}
 		token := asString(body["continuation"])
 		calls = append(calls, token)
@@ -178,7 +191,7 @@ func TestLiveSubscriptionsPaginatesLiveShelvesSeparatelyFromAggregate(t *testing
 	}))
 	defer srv.Close()
 	c := New(Config{ProfileDir: t.TempDir(), BaseURL: srv.URL, HTTPClient: srv.Client()})
-	c.session.OAuth = &oauthToken{AccessToken: "test", ExpiresAt: time.Now().Add(time.Hour)}
+	c.webCookieSaved = pureWebCookie
 	page, err := c.LiveSubscriptions(t.Context(), "")
 	var ids []string
 	for _, v := range page.Items {
@@ -228,7 +241,7 @@ func TestLiveSubscriptionsShelfPaginationFailures(t *testing.T) {
 			}))
 			defer srv.Close()
 			c := New(Config{ProfileDir: t.TempDir(), BaseURL: srv.URL, HTTPClient: srv.Client()})
-			c.session.OAuth = &oauthToken{AccessToken: "test", ExpiresAt: time.Now().Add(time.Hour)}
+			c.webCookieSaved = pureWebCookie
 			page, err := c.LiveSubscriptions(t.Context(), "")
 			if tc.name == "page limit" {
 				if !errors.Is(err, ErrLiveSubscriptionsLimit) || len(page.Items) != 1 || calls+1 != LiveSubscriptionPages {
@@ -250,8 +263,7 @@ func TestLiveSubscriptionsShelfPaginationFailures(t *testing.T) {
 }
 
 func TestLiveSubscriptionBatchAccountAndBudget(t *testing.T) {
-	c, tr := newSessionTestClient(t)
-	tr.login(t, c, "A")
+	c, tr := newWebSessionTestClient(t)
 	b := NewLiveSubscriptionBatch(c)
 	b.remaining = 3
 	done := make(chan error, 1)
@@ -266,7 +278,7 @@ func TestLiveSubscriptionBatchAccountAndBudget(t *testing.T) {
 	if err := <-done; !errors.Is(err, ErrLiveSubscriptionsLimit) {
 		t.Fatalf("nested page exceeded shared budget: %v", err)
 	}
-	tr.login(t, c, "B")
+	c.webCookieSaved = "SAPISID=other"
 	if _, err := b.Next(t.Context(), "later"); !errors.Is(err, ErrNeedLogin) || b.Current() {
 		t.Fatalf("stale batch survived saved-account switch: %v", err)
 	}
@@ -275,8 +287,7 @@ func TestLiveSubscriptionBatchAccountAndBudget(t *testing.T) {
 func TestLiveSubscriptionsShelfCancellationAndLogout(t *testing.T) {
 	for _, logout := range []bool{false, true} {
 		t.Run(fmt.Sprint(logout), func(t *testing.T) {
-			c, tr := newSessionTestClient(t)
-			tr.login(t, c, "A")
+			c, tr := newWebSessionTestClient(t)
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			done := make(chan error, 1)

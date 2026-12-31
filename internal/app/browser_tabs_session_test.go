@@ -545,7 +545,7 @@ func TestBrowserTabsTitlesAcrossModes(t *testing.T) {
 		id: 109, kind: browserTabMode, mode: modeLive,
 		ml: &liveApp{
 			focusedSlot: 0,
-			cells: [4]*liveCell{
+			cells: [liveMaxCells]*liveCell{
 				{platform: livepkg.PlatformBili, roomID: "123", title: "英雄联盟总决赛"},
 			},
 		},

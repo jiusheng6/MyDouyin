@@ -2,7 +2,9 @@
 # Build the Android TV APKs (tv/android): split arm64-v8a and armeabi-v7a APKs
 # plus a universal one, which also runs on x86_64. Unless --skip-core is given,
 # first build the Go core (libmydouyin_core.so) with
-# scripts/build-android-tv-core.sh, which copies it into tv/android/app/src/main/jniLibs/.
+# scripts/build-android-tv-core.sh and the sound decoders (libmydouyin_audio.so)
+# with scripts/build-android-tv-audio.sh, which copy them into
+# tv/android/app/src/main/jniLibs/.
 #
 # Usage:
 #   ./scripts/build-android-tv.sh [--api22] [--skip-core] [--test] [--release-dir DIR] [--version VER] [debug|release]
@@ -55,7 +57,7 @@ while [[ $# -gt 0 ]]; do
 		[[ -n $VERSION ]] || { echo "--version requires a value" >&2; exit 2; }
 		shift
 		;;
-	-h|--help) sed -n '2,24p' "$0"; exit 0 ;;
+	-h|--help) sed -n '2,26p' "$0"; exit 0 ;;
 	*) echo "unknown option: $1" >&2; exit 2 ;;
 	esac
 done
@@ -99,6 +101,15 @@ if [[ $SKIP_CORE -eq 0 ]]; then
 		ANDROID_API=22 "$ROOT/scripts/build-android-tv-core.sh" --no-copy --out "$core_libs"
 	else
 		"$ROOT/scripts/build-android-tv-core.sh"
+	fi
+	echo "==> sound decoders (scripts/build-android-tv-audio.sh)"
+	if [[ $API22 -eq 1 ]]; then
+		ANDROID_API=22 "$ROOT/scripts/build-android-tv-audio.sh" --no-copy
+		for abi in arm64-v8a armeabi-v7a x86_64; do
+			cp "$ROOT/build.noindex/android-tv-audio/$abi/libmydouyin_audio.so" "$core_libs/$abi/"
+		done
+	else
+		"$ROOT/scripts/build-android-tv-audio.sh"
 	fi
 fi
 

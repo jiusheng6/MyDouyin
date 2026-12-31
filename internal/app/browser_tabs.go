@@ -71,6 +71,7 @@ type browserSavedTab struct {
 	Omnibox     string  `json:"omnibox,omitempty"`
 	Query       string  `json:"query,omitempty"`
 	TargetID    string  `json:"targetId,omitempty"`
+	Account     string  `json:"account,omitempty"` // dy.Account.SecUID, but for the default one (#1384)
 }
 
 type browserTabForwardEntry struct {
@@ -151,6 +152,7 @@ type shortTabSession struct {
 	picks       *page
 	feed        *page
 	appFeed     *page
+	nearby      *page
 	home        *page
 	orbitPicks  *page
 	follow      *page
@@ -189,6 +191,7 @@ type browserTab struct {
 	omniboxBox   ui.Handle
 	focusOmni    bool
 	stage        modeMemory
+	login        *dyLogin // the Douyin account it is on, nil the default (#1384)
 
 	short  *shortTabSession
 	bili   *biliApp
@@ -215,6 +218,8 @@ type browserWorkspace struct {
 	wheelReverse    bool
 	wheelAcc        float32 // a touchpad's moves toward a tab switch
 	restoreSession  bool
+	byMode          bool // 按模式独立标签页 (#1731)
+	videoTabs       bool // 点视频在新标签页打开 (#1731)
 	autoPip         bool
 	ownVolume       bool    // 标签页独立音量 (#1574)
 	mainVolume      float64 // with ownVolume, what a new tab starts at

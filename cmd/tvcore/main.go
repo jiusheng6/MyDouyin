@@ -30,6 +30,7 @@ static jstring tv_newstring(JNIEnv* env, const char* s) {
 import "C"
 
 import (
+	"crypto/x509"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -41,13 +42,41 @@ import (
 
 	"douyin/internal/core"
 
-	_ "golang.org/x/crypto/x509roots/fallback" // Registers the CA bundle used by Go HTTPS clients.
+	"golang.org/x/crypto/x509roots/fallback/bundle"
 )
 
 var (
 	mu      sync.Mutex
 	running *core.Core
 )
+
+// The bundled CAs, plus those the user installed in Android's settings, which
+// network_security_config.xml has the app trust (#1772).
+func init() {
+	roots := x509.NewCertPool()
+	for c := range bundle.Roots() {
+		cert, err := x509.ParseCertificate(c.Certificate)
+		if err != nil {
+			panic(err)
+		}
+		if c.Constraint == nil {
+			roots.AddCert(cert)
+		} else {
+			roots.AddCertWithConstraint(cert, c.Constraint)
+		}
+	}
+	// Each Android user has 100000 uids.
+	files, _ := filepath.Glob(fmt.Sprintf("/data/misc/user/%d/cacerts-added/*", os.Getuid()/100000))
+	for _, f := range files {
+		raw, _ := os.ReadFile(f)
+		if cert, err := x509.ParseCertificate(raw); err == nil {
+			roots.AddCert(cert)
+		} else {
+			roots.AppendCertsFromPEM(raw)
+		}
+	}
+	x509.SetFallbackRoots(roots)
+}
 
 func goString(env *C.JNIEnv, s C.jstring) string {
 	c := C.tv_jstring(env, s)

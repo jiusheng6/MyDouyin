@@ -51,7 +51,7 @@ func (r *response) canChat() bool {
 		return false
 	}
 	u := r.LoginInfo.UserInfo
-	return u.IsLogin && (u.IsAdult || u.AuthYN == "Y" || r.LoginInfo.SiteMode.Mode == "g")
+	return *u.IsLogin && (u.IsAdult || u.AuthYN == "Y" || r.LoginInfo.SiteMode.Mode == "g")
 }
 
 // Never export these short-lived fields to the UI or a relay client.

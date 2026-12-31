@@ -49,7 +49,7 @@ internal fun AppViewModel.commentsController(
 
 /** Draws [text], or its Chinese with a way back to it while 自动翻译 is on and the core has one. */
 @Composable
-internal fun AutoTranslated(vm: AppViewModel, mode: Mode, text: String, linkStyle: TextStyle = PhoneTypography.meta, content: @Composable (String) -> Unit) {
+internal fun AutoTranslated(vm: AppViewModel, mode: Mode, text: String, linkStyle: TextStyle = PhoneTypography.meta, linkModifier: Modifier = Modifier, content: @Composable (String) -> Unit) {
     val wanted = vm.settings.autoTranslate && mode in TranslatedModes && text.isNotBlank()
     LaunchedEffect(wanted, mode, text) { if (wanted) vm.translateCaption(mode, text) }
     val translated = if (wanted) vm.captionTranslations[text] else null
@@ -59,7 +59,7 @@ internal fun AutoTranslated(vm: AppViewModel, mode: Mode, text: String, linkStyl
         content(if (original) text else translated)
         PhoneText(
             if (original) "查看译文" else "已自动翻译 · 查看原文",
-            Modifier.clickable(role = Role.Button) { original = !original }.padding(vertical = 2.dp),
+            linkModifier.clickable(role = Role.Button) { original = !original }.padding(vertical = 2.dp),
             style = linkStyle.copy(fontWeight = FontWeight.Medium),
             maxLines = 1,
         )

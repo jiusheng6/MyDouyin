@@ -26,20 +26,6 @@ func (m *liveMode) pandaProvider() *pandalive.Provider {
 	return p.(*pandalive.Provider)
 }
 
-// Remove a rejected session without unlinking an account that was authorized
-// while the failed request was in flight. Network failures keep the login.
-func (m *liveMode) pandaRequestError(err error) error {
-	s := &m.pandaLogin
-	if s.file != "" && pandalive.IsLoginExpired(err) {
-		s.mu.Lock()
-		if s.loaded && m.hub.PandaLiveAccount() == "" {
-			_ = os.Remove(s.file)
-		}
-		s.mu.Unlock()
-	}
-	return pandaWebError(err)
-}
-
 func pandaWebError(err error) error {
 	var quote *pandalive.Admission
 	switch {
@@ -96,7 +82,7 @@ func (m *liveMode) feedPandaLive(ctx context.Context, ch string, q FeedQuery) (F
 		}
 	}
 	if err != nil {
-		return FeedPage{}, m.pandaRequestError(err)
+		return FeedPage{}, pandaWebError(err)
 	}
 	out := FeedPage{Items: make([]MediaCard, 0, len(rooms))}
 	for _, room := range rooms {
@@ -196,6 +182,8 @@ func (m *liveMode) pandaAuth(r *http.Request) (pandaAuthState, error) {
 		m.hub.SignOutPandaLive()
 		s.loaded = true
 	default:
+		// Looking at the account retries a saved login the site turned down.
+		s.loaded = s.loaded && m.hub.PandaLiveAccount() != ""
 		if err := m.restorePandaLiveLocked(ctx); err != nil {
 			return state, err
 		}
@@ -207,10 +195,6 @@ func (m *liveMode) pandaAuth(r *http.Request) (pandaAuthState, error) {
 	if state.SignedIn && r.Method == http.MethodGet && r.URL.Query().Get("balance") == "1" {
 		n, err := m.hub.PandaLiveBalance(ctx, state.Account)
 		if err != nil {
-			// pandaLogin.mu is already held. Do not invalidate a login on network errors.
-			if pandalive.IsLoginExpired(err) && m.hub.PandaLiveAccount() == "" {
-				_ = os.Remove(s.file)
-			}
 			return pandaAuthState{}, pandaWebError(err)
 		}
 		state.Balance = &n
@@ -246,7 +230,8 @@ func (m *liveMode) restorePandaLive(ctx context.Context) error {
 }
 
 // Revalidate a saved session with the platform before trusting it. A transient
-// failure leaves the encrypted file in place and may be retried on the next call.
+// failure may be retried on the next call. The encrypted file stays in either
+// case, since only DELETE, the user's sign-out, removes it.
 func (m *liveMode) restorePandaLiveLocked(ctx context.Context) error {
 	s := &m.pandaLogin
 	if s.loaded {
@@ -270,11 +255,8 @@ func (m *liveMode) restorePandaLiveLocked(ctx context.Context) error {
 		return ErrUpstream(errors.New("无法解密 PandaLive 登录，请确认服务器密钥或重新授权"))
 	}
 	_, err = m.hub.SignInPandaLive(ctx, cookies)
-	if err != nil {
-		if !pandalive.IsLoginExpired(err) {
-			return pandaWebError(err)
-		}
-		_ = os.Remove(s.file)
+	if err != nil && !pandalive.IsLoginExpired(err) {
+		return pandaWebError(err)
 	}
 	s.loaded = true
 	return nil

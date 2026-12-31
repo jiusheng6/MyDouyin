@@ -116,6 +116,7 @@ type Shelf struct {
 }
 
 type HomeFeed struct {
+	TabID   int
 	Tabs    []HomeTab
 	Shelves []Shelf
 	Items   []Album

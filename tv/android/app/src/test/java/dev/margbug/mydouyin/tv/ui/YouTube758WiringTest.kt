@@ -448,7 +448,7 @@ class YouTube758WiringTest {
         compose.onNode(hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange)).performScrollToNode(hasText(row))
         compose.onNodeWithText(row).performClick()
         await { vm.youtubeSponsorBlock }
-        compose.onNode(hasText("开 · 跳过赞助、片头与片尾", substring = true), useUnmergedTree = true).assertExists()
+        compose.onNode(hasText("开 · 自动跳过赞助广告、片头、片尾", substring = true), useUnmergedTree = true).assertExists()
     }
 
     @Test fun phonePlayerSkipsSponsorsOffersUndoAndColorsTheBar() {

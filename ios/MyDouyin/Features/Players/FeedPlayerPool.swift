@@ -6,6 +6,8 @@ struct FeedPageKey: Hashable, Sendable {
     let source: ModeID
     let id: String
     let episodeId: String
+
+    func isSameTitle(as other: FeedPageKey) -> Bool { source == other.source && id == other.id }
 }
 
 /// Snapshot of everything `FeedPlayerPool` needs to play, pre-warm, and prefetch images for a page.
@@ -46,9 +48,19 @@ final class FeedPlayerPool {
     private var activeSlot: Slot?
     private var continuesInBackground = false
     private var prefetchedURLs: Set<URL> = []
+    /// The page to warm after, once the one on screen has started.
+    private var pendingWarm: (activeIndex: Int, pages: [FeedPoolEntry])?
 
-    /// Current playback rate applied across all short-feed slots (separate from temporary 2x hold boost).
-    private(set) var playbackRate: Float
+    /// The rate picked for the title on screen, all its episodes included, until another title is (#1735).
+    private var picked: (title: FeedPageKey, rate: Float)?
+
+    /// What the page on screen plays at (separate from the temporary 2x hold boost).
+    var playbackRate: Float { rate(for: activeSlot?.key) }
+
+    func rate(for page: FeedPageKey?) -> Float {
+        if let picked, let page, page.isSameTitle(as: picked.title) { return picked.rate }
+        return PlaybackMath.clampedRate(store.settings.defaultSpeed)
+    }
 
     var activeEngine: PlaybackEngine? { activeSlot?.engine }
     var activePageIndex: Int? { activeSlot?.pageIndex }
@@ -62,7 +74,6 @@ final class FeedPlayerPool {
 
     init(store: AppStore) {
         self.store = store
-        self.playbackRate = PlaybackMath.clampedRate(store.settings.defaultSpeed)
         self.slots = (0..<3).map { _ in Slot(store: store) }
         bindSlotCallbacks()
     }
@@ -74,6 +85,9 @@ final class FeedPlayerPool {
                 self.applyVideoGravity(to: slot, state: state)
                 if slot === self.activeSlot {
                     self.onActiveStateChange?(index, state)
+                    if let pending = self.pendingWarm, pending.activeIndex == index, Self.hasStarted(state) {
+                        self.warmNextIfNeeded(activeIndex: index, pages: pending.pages)
+                    }
                 } else {
                     self.onWarmStateChange?(index, state)
                 }
@@ -120,6 +134,8 @@ final class FeedPlayerPool {
                 slot.engine.pauseForPool()
             }
         }
+
+        if let picked, !entry.key.isSameTitle(as: picked.title) { self.picked = nil }
 
         // 1. Activate target index (warm hit or cold open on recycled slot).
         let targetSlot: Slot
@@ -179,13 +195,28 @@ final class FeedPlayerPool {
             }
         }
 
-        // 3. Warm `index + 1` on the 3rd slot so its stream resolves & decodes frame 0 ahead of swiping.
+        // 3. Warm `index + 1` on the 3rd slot, once this one has started, so it decodes frame 0 ahead of swiping.
         warmNextIfNeeded(activeIndex: index, pages: pages)
     }
 
-    /// Warms `activeIndex + 1` (if not live and not already warm) and prefetches artwork for `+1 ... +3`.
+    /// Whether the page on screen no longer needs the network and decoder to itself. Pictures with music and a sound
+    /// alone never show a frame, and a failed one never will.
+    static func hasStarted(_ state: PlaybackState) -> Bool {
+        switch state.phase {
+        case .playing, .paused, .failed: return true
+        default: return state.isReadyForDisplay
+        }
+    }
+
+    /// Warms `activeIndex + 1` (if not live and not already warm) and prefetches artwork for `+1 ... +3`. Before the
+    /// active page has started, only the artwork: the page is warmed as it starts.
     func warmNextIfNeeded(activeIndex: Int, pages: [FeedPoolEntry]) {
         prefetchUpcomingArtwork(after: activeIndex, pages: pages)
+        guard let activeSlot, Self.hasStarted(activeSlot.engine.state) else {
+            pendingWarm = (activeIndex, pages)
+            return
+        }
+        pendingWarm = nil
 
         let nextIndex = activeIndex + 1
         guard pages.indices.contains(nextIndex) else { return }
@@ -212,7 +243,7 @@ final class FeedPlayerPool {
         warmSlot.source = nextEntry.request.card.source
         warmSlot.engine.continuesInBackground = false
         warmSlot.engine.setTemporaryBoostRate(nil)
-        warmSlot.engine.setRate(playbackRate)
+        warmSlot.engine.setRate(rate(for: nextEntry.key))
         applyVideoGravity(to: warmSlot)
         warmSlot.engine.prepareWarm(nextEntry.request, startAt: nextEntry.startAt)
         onWarmSlotAssigned?(nextIndex, warmSlot.engine)
@@ -247,6 +278,7 @@ final class FeedPlayerPool {
     }
 
     func closeAll() {
+        pendingWarm = nil
         for slot in slots {
             releaseSlot(slot)
         }
@@ -256,18 +288,18 @@ final class FeedPlayerPool {
     }
 
     func applySettings() {
-        playbackRate = PlaybackMath.clampedRate(store.settings.defaultSpeed)
         for slot in slots {
             slot.engine.applyVolume()
-            slot.engine.setRate(playbackRate)
+            slot.engine.setRate(rate(for: slot.key))
             applyVideoGravity(to: slot)
         }
     }
 
     func setPlaybackRate(_ newRate: Float) {
-        playbackRate = PlaybackMath.clampedRate(newRate)
+        guard let title = activeSlot?.key else { return }
+        picked = (title, PlaybackMath.clampedRate(newRate))
         for slot in slots {
-            slot.engine.setRate(playbackRate)
+            slot.engine.setRate(rate(for: slot.key))
         }
     }
 
@@ -279,6 +311,7 @@ final class FeedPlayerPool {
     }
 
     func shiftAfterDrop(at droppedIndex: Int) {
+        pendingWarm = nil
         for slot in slots {
             guard let idx = slot.pageIndex else { continue }
             if idx == droppedIndex {

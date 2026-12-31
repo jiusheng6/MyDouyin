@@ -121,6 +121,18 @@ final class CreatorPlayingWork1390Tests: XCTestCase {
         await waitFor("an author without works", in: window) { none.view.shows("暂无公开作品") }
     }
 
+    /// TikTok's works held back for a verification are passed on this phone, not on a paired computer (#1748).
+    func testHeldBackTikTokWorksOfferVerificationHere() async throws {
+        let harness = try DouyinHarness()
+        MockURLProtocol.route("/api/v1/modes/tiktok/feed", 503, Data(#"{"error":{"code":"need_verify","message":"TikTok 要求先完成验证","action":"retry","verify":{"pageUrl":"https://www.tiktok.com/explore","probeUrl":"https://www.tiktok.com/api/post/item_list/?secUid=s"}}}"#.utf8))
+        let creator = CreatorProfileViewController(authorId: "s", initialName: "Bob", source: .tiktok, store: harness.store, router: harness.router)
+        window = harness.show(UINavigationController(rootViewController: creator))
+        await waitFor("the way to verify", in: window) { creator.view.button(titled: "去验证") != nil }
+        try XCTUnwrap(creator.view.button(titled: "去验证")).sendActions(for: .touchUpInside)
+        let page = (creator.presentedViewController as? UINavigationController)?.viewControllers.first
+        XCTAssertTrue(page is DouyinVerifyViewController, "\(String(describing: page))")
+    }
+
     /// 抖音 refuses a visitor the works after the first page: the reason shows, and the page is asked for
     /// again when the reader scrolls, not over and over (#1459).
     func testARefusedOlderPageWaitsForTheReader() async throws {

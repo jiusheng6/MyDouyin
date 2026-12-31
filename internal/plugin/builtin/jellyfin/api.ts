@@ -1,5 +1,8 @@
 // Core Jellyfin API client, URL normalization, persistent state, Quick Connect, and transactional auth.
 
+import { normalizeBaseUrl } from "mydouyin:kit/http";
+import { parseJSON } from "mydouyin:kit/text";
+
 declare const host: {
   config(): { baseUrl?: string; proxyUrl?: string; direct?: boolean };
   kvGet(key: string): string | undefined;
@@ -18,10 +21,8 @@ declare const host: {
   nowMillis(): number;
 };
 
-export const PLUGIN_VERSION = "0.1.2";
+export const PLUGIN_VERSION = "0.1.4";
 export const TICKS_PER_SECOND = 10_000_000;
-export const DEFAULT_DANMU_API = "https://api.dandanplay.net";
-export const DEFAULT_TMDB_API = "https://api.themoviedb.org";
 
 export const KV_DEVICE_ID = "device_id";
 export const KV_ACTIVE_CONN = "active_conn";
@@ -237,15 +238,6 @@ export function defaultPrefs(): JellyfinPrefs {
   };
 }
 
-export function parseJSON<T>(raw: string | undefined | null): T | null {
-  if (!raw) return null;
-  try {
-    return JSON.parse(raw) as T;
-  } catch {
-    return null;
-  }
-}
-
 export function getOrCreateDeviceId(): string {
   const existing = (host.kvGet(KV_DEVICE_ID) || "").trim();
   if (existing) return existing;
@@ -256,42 +248,6 @@ export function getOrCreateDeviceId(): string {
       : hex || "mydouyin-jellyfin-device";
   host.kvSet(KV_DEVICE_ID, formatted);
   return formatted;
-}
-
-export function normalizeBaseUrl(raw: string): { baseUrl: string; origin: string } {
-  let s = (raw || "").trim();
-  if (!s) {
-    throw new Error("请输入服务器地址");
-  }
-  if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(s)) {
-    s = "http://" + s;
-  }
-  let u: URL;
-  try {
-    u = new URL(s);
-  } catch {
-    throw new Error(`服务器地址格式无效：${raw}`);
-  }
-  const scheme = u.protocol.toLowerCase();
-  if (scheme !== "http:" && scheme !== "https:") {
-    throw new Error(`仅支持 HTTP/HTTPS 地址（收到 ${u.protocol}）`);
-  }
-  if (!u.hostname) {
-    throw new Error(`服务器地址缺少主机名：${raw}`);
-  }
-  if (u.username || u.password) {
-    throw new Error("服务器地址不能包含内嵌用户名或密码，请在下方表单填写");
-  }
-  const port =
-    u.port && !((scheme === "http:" && u.port === "80") || (scheme === "https:" && u.port === "443"))
-      ? `:${u.port}`
-      : "";
-  const hostPart =
-    u.hostname.includes(":") && !u.hostname.startsWith("[") ? `[${u.hostname}]` : u.hostname.toLowerCase();
-  const origin = `${scheme}//${hostPart}${port}`;
-  const cleanPath = (u.pathname || "").replace(/\/+$/, "");
-  const baseUrl = cleanPath ? `${origin}${cleanPath}` : origin;
-  return { baseUrl, origin };
 }
 
 export function extractOrigin(raw: string): string {
@@ -544,6 +500,9 @@ export async function jellyfinFetchJson<T>(
     method,
     headers: buildJellyfinHeaders(opts?.token, extraHeaders),
     body: bodyStr,
+  }).catch((e: Error) => {
+    // "fetch failed" alone does not tell a wrong address from a refused certificate.
+    throw new Error(`${e.message}：${(e.cause as Error | undefined)?.message || "网络不可达"}`);
   });
   const rawText = await resp.text();
   let data: T | null = null;

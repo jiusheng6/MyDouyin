@@ -1011,7 +1011,7 @@ func (c *Client) playURL(ctx context.Context, bvid string, cid int64, qn int, sd
 	}
 	for _, vip := range c.vipStreamCandidates() {
 		pb, err := c.playURLWithSession(ctx, bvid, cid, qn, sdrOnly, vip.Session, true, true)
-		if err == nil && (pb.DASH != nil || strings.TrimSpace(pb.URL) != "") && !vipStreamLooksUnauthed(pb, qn) {
+		if err == nil && (pb.DASH != nil || strings.TrimSpace(pb.URL) != "") && !streamLooksUnauthed(pb, qn) {
 			pb.VIPProviderName = vip.DisplayName()
 			pb.VIPProviderMID = parseMIDInt64(vip.MID)
 			return pb, nil
@@ -1022,7 +1022,16 @@ func (c *Client) playURL(ctx context.Context, bvid string, cid int64, qn int, sd
 	loggedIn := sessionValid(sess)
 	isVIP := c.isActiveVIPLocked()
 	c.mu.RUnlock()
-	return c.playURLWithSession(ctx, bvid, cid, qn, sdrOnly, sess, loggedIn, isVIP)
+	pb, err := c.playURLWithSession(ctx, bvid, cid, qn, sdrOnly, sess, loggedIn, isVIP)
+	if err == nil && loggedIn && streamLooksUnauthed(pb, qn) {
+		// Bilibili no longer takes the login, and says so only by giving 480P whatever qn asks: less than
+		// a guest gets (#1766).
+		if guest, gerr := c.playURLWithSession(ctx, bvid, cid, qn, sdrOnly, Session{}, false, false); gerr == nil && guest.Quality > pb.Quality {
+			log.Printf("bili: playurl answered the login with quality %d, a guest with %d: the login may have expired", pb.Quality, guest.Quality)
+			return guest, nil
+		}
+	}
+	return pb, err
 }
 
 func (c *Client) playURLWithSession(ctx context.Context, bvid string, cid int64, qn int, sdrOnly bool, sess Session, loggedIn, isVIP bool) (Playback, error) {

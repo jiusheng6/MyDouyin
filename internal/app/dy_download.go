@@ -54,6 +54,7 @@ type dyDownloadJob struct {
 	status string
 	batch  bool // 下载全部's, saved one after another
 	queued bool // a batch's, waiting its turn
+	again  bool // 全部重试's: it was in the list before, and stays there when cancelled
 
 	quality string // a 红果 episode's definition, "" for 智能
 	toasts  bool   // a 红果 episode saved alone, whose toasts tell how it goes
@@ -652,12 +653,29 @@ func (a *app) batchStep() {
 	}()
 }
 
-// stopBatch ends the batch with note: its posts waiting leave the list,
-// the one saving goes on.
+// retryDownloads queues every download that failed or was cut short, to save
+// one after another (#1778).
+func (a *app) retryDownloads() {
+	for _, j := range a.dls().jobs {
+		if j.stopped() {
+			j.batch, j.queued, j.again = true, true, true
+		}
+	}
+	a.pumpBatch()
+}
+
+// stopped reports whether j ended without its file.
+func (j *dyDownloadJob) stopped() bool { return j.cancel == nil && !j.queued && !j.Completed }
+
+// stopBatch ends the batch with note: its posts waiting leave the list, but
+// for those 全部重试 queued, and the one saving goes on.
 func (a *app) stopBatch(note string) {
 	d := a.dls()
 	d.batch, d.note, d.fails = nil, note, 0
-	d.jobs = slices.DeleteFunc(d.jobs, func(j *dyDownloadJob) bool { return j.queued })
+	d.jobs = slices.DeleteFunc(d.jobs, func(j *dyDownloadJob) bool { return j.queued && !j.again })
+	for _, j := range d.jobs {
+		j.queued = false
+	}
 	if note != "" {
 		a.toast = note
 	}
@@ -695,6 +713,10 @@ func (a *app) downloadsDialog(c *ui.Context) {
 		ui.Row(c.Key("dy-downloads-head")).AlignItems(ui.Center).Gap(8).Children(func() {
 			ui.Text(c, tl("下载列表")).FontSize(17).FontWeight(boldWeight(700)).TextColor(pal.strong).Grow(1)
 			active := func(j *dyDownloadJob) bool { return j.cancel != nil || j.queued }
+			if slices.ContainsFunc(d.jobs, (*dyDownloadJob).stopped) &&
+				ui.Button(c.Key("dy-downloads-retry"), tl("全部重试")).Tooltip(tl("重新下载所有失败和已中断的任务")).Clicked() {
+				a.retryDownloads()
+			}
 			if (d.batch != nil || slices.ContainsFunc(d.jobs, active)) && ui.Button(c.Key("dy-downloads-stop"), tl("全部取消")).Clicked() {
 				a.stopBatch("")
 				for _, j := range d.jobs {

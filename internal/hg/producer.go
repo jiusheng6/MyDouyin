@@ -3,13 +3,113 @@ package hg
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
+
+	"github.com/beilunyang/openhongguo/sdk"
 )
 
-// 红果's detail leaves out who made a drama; its search cards say (copyright).
-// Searching a 出品方 by name leads with its account and works when it has an
-// account, which about one in five has (seen 2026-12-27); the works of the
-// others are the cards that say its name (#1651).
+// A drama's detail names its 出品方's account among its creators when asked as
+// the app's detail page asks (#1707), for 32 of 36 dramas on 2026-12-28. For
+// the others a search card says the company holding the copyright (#1651),
+// whose works are the cards that say its name, unless a search by that name
+// leads with an account of the same name.
+
+const (
+	seriesDetailPath = "/novel/player/video_detail/v1/"
+	seriesBatchPath  = "/novel/player/multi_video_detail/player/v1"
+	profilePath      = "/reading/user/profile/get/v1/"
+	// creatorProducer is the creator_type of a 出品方, beside directors,
+	// writers and actors.
+	creatorProducer = 2
+)
+
+// askForCreators returns req, or for the detail of one drama or several a copy
+// asking for the detail page: the SDK asks for page version 0, whose answer has no creators.
+func askForCreators(req *sdk.Request) (*sdk.Request, error) {
+	base, _, _ := strings.Cut(req.URL, "?")
+	path := seriesDetailPath
+	if strings.HasSuffix(base, seriesBatchPath) {
+		path = seriesBatchPath
+	} else if !strings.HasSuffix(base, path) {
+		return req, nil
+	}
+	var body map[string]json.RawMessage
+	if err := json.Unmarshal(req.Body, &body); err != nil {
+		return nil, fmt.Errorf("hg: series detail body: %w", err)
+	}
+	var params map[string]json.RawMessage
+	if err := json.Unmarshal(body["biz_param"], &params); err != nil {
+		return nil, fmt.Errorf("hg: series detail biz_param: %w", err)
+	}
+	params["detail_page_version"] = json.RawMessage("1")
+	var err error
+	if body["biz_param"], err = json.Marshal(params); err != nil {
+		return nil, err
+	}
+	wire, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	return resign(req, path, wire)
+}
+
+// detailCreators is the part of a detail that names who made the drama.
+type detailCreators struct {
+	Video struct {
+		Creators []struct {
+			ID   json.RawMessage `json:"user_id"`
+			Base struct {
+				Name   string `json:"user_name"`
+				Avatar string `json:"user_avatar"`
+			} `json:"base_info"`
+			Tag struct {
+				Creator int `json:"creator_type"`
+			} `json:"user_tag"`
+		} `json:"main_creator_users"`
+	} `json:"video_data"`
+}
+
+// name puts the 出品方 of d, its account and avatar, on s.
+func (d detailCreators) name(s *Series) {
+	for _, u := range d.Video.Creators {
+		if u.Tag.Creator == creatorProducer {
+			s.Producer, s.ProducerID, s.ProducerAvatar = strings.TrimSpace(u.Base.Name), parseRawID(u.ID), strings.TrimSpace(u.Base.Avatar)
+			return
+		}
+	}
+}
+
+func parseDetailCreators(raw []byte) detailCreators {
+	var env struct {
+		Data detailCreators `json:"data"`
+	}
+	_ = json.Unmarshal(raw, &env)
+	return env.Data
+}
+
+// parseBatchCreators is parseDetailCreators of a batch's answer, by series.
+func parseBatchCreators(raw []byte) map[string]detailCreators {
+	var env struct {
+		Data map[string]detailCreators `json:"data"`
+	}
+	_ = json.Unmarshal(raw, &env)
+	return env.Data
+}
+
+func profileHongguoID(raw []byte) string {
+	var env struct {
+		Data struct {
+			User struct {
+				Base struct {
+					ID json.RawMessage `json:"biz_user_id"`
+				} `json:"base_info"`
+			} `json:"ugc_user"`
+		} `json:"data"`
+	}
+	_ = json.Unmarshal(raw, &env)
+	return parseRawID(env.Data.User.Base.ID)
+}
 
 // showTypeAccount is the search cell of an account and its works.
 const showTypeAccount = 519
@@ -81,23 +181,21 @@ const (
 	producerByName    = "name:"
 )
 
-func (c *Client) ProducerWorks(ctx context.Context, name, cursor string) (Person, Page[Series], error) {
+func (c *Client) ProducerWorks(ctx context.Context, userID, name, cursor string) (Person, Page[Series], error) {
 	if rest, ok := strings.CutPrefix(cursor, producerByAccount); ok {
 		userID, next, _ := strings.Cut(rest, ":")
 		page, err := c.producerAccountWorks(ctx, userID, next)
 		return Person{}, page, err
+	}
+	if userID != "" {
+		return c.producerAccountPage(ctx, userID)
 	}
 	page, raw, err := c.searchRaw(ctx, name, strings.TrimPrefix(cursor, producerByName), SearchAll)
 	if err != nil {
 		return Person{}, page, err
 	}
 	if userID := producerAccount(raw, name); cursor == "" && userID != "" {
-		who, err := c.Person(ctx, userID)
-		if err != nil {
-			return who, Page[Series]{}, err
-		}
-		works, err := c.producerAccountWorks(ctx, userID, "")
-		return who, works, err
+		return c.producerAccountPage(ctx, userID)
 	}
 	var own []Series
 	for _, s := range page.Items {
@@ -109,6 +207,15 @@ func (c *Client) ProducerWorks(ctx context.Context, name, cursor string) (Person
 	page.Items, page.HasMore = own, page.HasMore && page.Cursor != "" && len(own) > 0
 	page.Cursor = producerByName + page.Cursor
 	return Person{Name: name}, page, nil
+}
+
+func (c *Client) producerAccountPage(ctx context.Context, userID string) (Person, Page[Series], error) {
+	who, err := c.Person(ctx, userID)
+	if err != nil {
+		return who, Page[Series]{}, err
+	}
+	works, err := c.producerAccountWorks(ctx, userID, "")
+	return who, works, err
 }
 
 func (c *Client) producerAccountWorks(ctx context.Context, userID, cursor string) (Page[Series], error) {

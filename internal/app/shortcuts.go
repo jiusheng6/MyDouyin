@@ -198,6 +198,7 @@ const (
 	actZoomOut
 	actZoomReset
 	actOpenSettings
+	actRelaunch
 	actCount
 	actNone keyActionID = -1
 )
@@ -430,12 +431,14 @@ var keyActions = [actCount]keyAction{
 	actModeGroup5:     {"modeGroup5", scopeNormal, "切换分组 5（聚合直播）", []keyCombo{{ui.Cmd, ui.Key5}}, nil},
 	actModeGroup6:     {"modeGroup6", scopeNormal, "切换分组 6（阅读听书）", []keyCombo{{ui.Cmd, ui.Key6}}, nil},
 	actWindowPin:      {"windowPin", scopeNormal, "窗口置顶", []keyCombo{{ui.Cmd | ui.Shift, ui.KeyT}}, nil},
-	actSeeThroughDown: {"seeThroughDown", scopeNormal, "置顶窗口和小窗更不透明（会先置顶）", []keyCombo{{ui.Cmd | ui.Shift, ui.KeyBracketLeft}}, nil},
-	actSeeThroughUp:   {"seeThroughUp", scopeNormal, "置顶窗口和小窗更透明（会先置顶）", []keyCombo{{ui.Cmd | ui.Shift, ui.KeyBracketRight}}, nil},
+	actSeeThroughDown: {"seeThroughDown", scopeNormal, "窗口更不透明（在小窗里只调小窗）", []keyCombo{{ui.Cmd | ui.Shift, ui.KeyBracketLeft}}, nil},
+	actSeeThroughUp:   {"seeThroughUp", scopeNormal, "窗口更透明（在小窗里只调小窗）", []keyCombo{{ui.Cmd | ui.Shift, ui.KeyBracketRight}}, nil},
 	actZoomIn:         {"zoomIn", scopeWindow, "放大界面", []keyCombo{{ui.Cmd, ui.KeyEqual}, {ui.Cmd | ui.Shift, ui.KeyEqual}}, nil},
 	actZoomOut:        {"zoomOut", scopeWindow, "缩小界面", []keyCombo{{ui.Cmd, ui.KeyMinus}}, nil},
 	actZoomReset:      {"zoomReset", scopeWindow, "还原界面缩放", []keyCombo{{ui.Cmd, ui.Key0}}, nil},
 	actOpenSettings:   {"openSettings", scopeWindow, "打开设置", []keyCombo{{ui.Cmd, ui.KeyComma}}, nil}, // #1576
+	// #1869: none by default, so that no slip restarts the app.
+	actRelaunch: {"relaunch", scopeWindow, "重启并接着播放", nil, nil},
 }
 
 var modeGroupActionIDs = [...]keyActionID{
@@ -510,7 +513,7 @@ var keyGroups = []struct {
 	{"窗口", nil, []keyActionID{
 		actModeGroup1, actModeGroup2, actModeGroup3, actModeGroup4, actModeGroup5, actModeGroup6,
 		actWindowPin, actSeeThroughDown, actSeeThroughUp, actZoomIn, actZoomOut, actZoomReset,
-		actOpenSettings, actCycleMode, actFocusSearch, actSplit, actNavBack, actNavForward, actPanelTabNext, actPanelTabPrev, actAppMute, actBoss, actStealth, actPipThrough, actGlobalPlay, actGlobalMute,
+		actOpenSettings, actRelaunch, actCycleMode, actFocusSearch, actSplit, actNavBack, actNavForward, actPanelTabNext, actPanelTabPrev, actAppMute, actBoss, actStealth, actPipThrough, actGlobalPlay, actGlobalMute,
 	}},
 	// ⌘[ ⌘] are B 站's 返回 on macOS too: 页面后退 / 前进 take other keys for the
 	// same history. An action given ⌘[ or ⌘] has it instead (#1649).
@@ -537,10 +540,20 @@ var keyGroups = []struct {
 		{"滚轮", "单页、双页翻页"},
 	}, nil},
 	{"聚合直播", []fixedKey{
-		{"1 / 2 / 3 / 4", "独听对应画面（其他画面静音，再按恢复）"},
+		{"1 ~ 9", "独听对应画面（其他画面静音，再按恢复）"},
 		{"M", "当前选中画面静音 / 恢复声音"},
 		{"R", "重新连接当前选中画面直播流"},
+		{"Shift + R", "当前选中画面顺时针旋转 90°"},
+		{"Alt + Shift + R", "当前选中画面回正"},
 		{"Tab", "依次切换当前选中的多屏画面"},
+	}, nil},
+	{"聚合直播独立窗口", []fixedKey{
+		{"1 / 2 / 3 / 4", "窗口调为视频原始大小的 0.5 / 1 / 1.5 / 2 倍"},
+		{"Alt+1 ~ Alt+4", "窗口调为显示器的 30% / 45% / 60% / 75%"},
+		{"5 / 6", "最大化 / 还原"},
+		{"F / Alt+Enter", "全屏播放"},
+		{"Shift+R", "顺时针旋转画面 90°"},
+		{"Alt+Shift+R", "画面回正"},
 	}, nil},
 }
 
@@ -1294,7 +1307,7 @@ func (a *app) seekBy() (seek func(time.Duration), canResume, finished bool) {
 	case modeYouTube:
 		if a.ytPlaying() && a.yt.player != nil {
 			yp := a.yt.player
-			return a.ytSeekRelative, yp.paused && yp.pl.vp != nil && !yp.isLive(), yp.finished
+			return a.ytSeekRelative, yp.paused && yp.pl.vp != nil && (!yp.isLive() || yp.rewinds()), yp.finished
 		}
 	case modeRenren:
 		if a.rrPlaying() && a.rr.player != nil {
@@ -1344,10 +1357,11 @@ func (a *app) seekStart() {
 		a.biliSeek(a.bili.player, 0)
 	case modeYouTube:
 		yp := a.yt.player
-		if yp.pl.vp == nil || yp.isLive() || yp.duration() <= 0 {
+		start, end := yp.span()
+		if yp.pl.vp == nil || end <= 0 {
 			return
 		}
-		yp.jump(0)
+		yp.jump(start)
 		a.ytCheckpoint()
 	case modeRenren:
 		if a.rr.player.pl.vp == nil {
@@ -1486,19 +1500,15 @@ func (a *app) windowPinKeys(c *ui.Context, windowScope bool, fn func()) {
 	}
 }
 
-func (a *app) windowSeeThroughKeys(c *ui.Context, windowScope, redraw bool) {
+// windowSeeThroughKeys are 透明度's keys in the main window, or in 小窗 for
+// its own.
+func (a *app) windowSeeThroughKeys(c *ui.Context, pip bool) {
 	register := func(id keyActionID, delta float64) {
 		for _, k := range a.bound(id).combos {
-			run := func() {
-				a.pickSeeThrough(a.seeThrough + delta)
-				if redraw {
-					a.redraw()
-				}
-			}
-			if windowScope {
-				c.OnWindowShortcut(k.mods, k.key, run)
+			if pip {
+				c.OnShortcut(k.mods, k.key, func() { a.pickPipSeeThrough(a.pipSeeThrough + delta) })
 			} else {
-				c.OnShortcut(k.mods, k.key, run)
+				c.OnWindowShortcut(k.mods, k.key, func() { a.pickSeeThrough(a.seeThrough + delta) })
 			}
 		}
 	}
@@ -1522,23 +1532,28 @@ func (a *app) windowZoomKeys(c *ui.Context, redraw bool) {
 	register(actZoomReset, 0)
 }
 
-// openSettingsKeys opens 设置 as its button does (#1576). While it or another
-// dialog shows, the key does nothing. In a text field only a key held with
-// Ctrl, Alt or ⌘ works, so that one bound to a letter still types it.
+// openSettingsKeys opens 设置 (#1576) and restarts the app (#1869) as their
+// buttons do. While 设置 or another dialog shows, the keys do nothing. In a
+// text field only a key held with Ctrl, Alt or ⌘ works, so that one bound to
+// a letter still types it.
 func (a *app) openSettingsKeys(c *ui.Context, modalOpen, textFocused bool) {
 	if modalOpen {
 		return
 	}
-	for _, k := range a.bound(actOpenSettings).combos {
-		if textFocused && k.mods&(ui.Ctrl|ui.Alt|ui.Super) == 0 {
-			continue
-		}
-		c.OnWindowShortcut(k.mods, k.key, func() {
-			if !c.ShortcutRepeated() {
-				a.settingsOpen = true
+	register := func(id keyActionID, run func()) {
+		for _, k := range a.bound(id).combos {
+			if textFocused && k.mods&(ui.Ctrl|ui.Alt|ui.Super) == 0 {
+				continue
 			}
-		})
+			c.OnWindowShortcut(k.mods, k.key, func() {
+				if !c.ShortcutRepeated() {
+					run()
+				}
+			})
+		}
 	}
+	register(actOpenSettings, func() { a.settingsOpen = true })
+	register(actRelaunch, a.relaunch)
 }
 
 func (a *app) quickOpenMode(mode appMode) {

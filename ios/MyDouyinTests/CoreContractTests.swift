@@ -1,4 +1,5 @@
 import os
+import WebKit
 import XCTest
 @testable import MyDouyin
 
@@ -23,9 +24,28 @@ final class CoreContractTests: XCTestCase {
         XCTAssertEqual(plugin.layout, "waterfall")
         XCTAssertEqual(plugin.player, CorePluginPlayer(flow: "vertical", fit: "cover", title: "hidden"))
         XCTAssertEqual(modes[0].player, CorePluginPlayer(), "a built-in mode asks for nothing")
+        XCTAssertEqual(plugin.webLogins, [CoreWebLogin(
+            title: "网页登录", hint: "点右上角的「登录」", url: "https://notes.example/login",
+            domains: ["notes.example", "notes.test"], popupHosts: ["qq.com"],
+            sessionCookies: ["session"], requiredCookies: ["session", "csrf"], visitorSession: true, settleSec: 3,
+            tokenJs: "localStorage.token", userAgent: "Notes/1.0", nativeUserAgent: true, proxied: true
+        )])
+        XCTAssertEqual(plugin.qrLogins, [CoreQRLogin(id: "main", title: "主站扫码登录")])
 
         let channels = try decode(CoreChannelsResponse.self, "channelsResponse").channels
         XCTAssertEqual(channels.map(\.kind), ["shelves", "live"])
+    }
+
+    /// The login files are sealed with one key from start to start (#1743).
+    func testLoginKeyIsMadeOnce() throws {
+        let service = "dev.margbug.mydouyin.login-key-test"
+        let item = [kSecClass: kSecClassGenericPassword, kSecAttrService: service] as CFDictionary
+        SecItemDelete(item)
+        defer { SecItemDelete(item) }
+        let key = CoreRuntime.loginKey(service: service)
+        try XCTSkipIf(key.isEmpty, "a test host built unsigned has no Keychain")
+        XCTAssertEqual(Data(base64Encoded: key)?.count, 32)
+        XCTAssertEqual(CoreRuntime.loginKey(service: service), key)
     }
 
     func testWebDAVSyncDecodes() throws {
@@ -98,6 +118,8 @@ final class CoreContractTests: XCTestCase {
         XCTAssertEqual(page.items.first?.isAuthor, true)
         XCTAssertEqual(page.items.first?.liked, true)
         XCTAssertEqual(page.items.first?.translatable, true)
+        XCTAssertEqual(page.items.first?.replyToReplyId, "c0")
+        XCTAssertEqual(page.items.first?.replies.first?.replyToReplyId, "c1")
         let sources = try decode(CoreFanqieSources.self, "fanqieSources")
         XCTAssertEqual(sources.added, 1)
         XCTAssertEqual(sources.sources.first?.name, "演示书源")
@@ -132,6 +154,9 @@ final class CoreContractTests: XCTestCase {
         XCTAssertEqual(session.actions.shareCount, 78)
         XCTAssertEqual(session.chapters.first?.startSec, 15)
         XCTAssertNil(session.nextCard)
+        XCTAssertTrue(session.canSetSkip)
+        let rule = try decode(CoreSkipRule.self, "skipRule")
+        XCTAssertEqual(rule, CoreSkipRule(id: "site::42", introSec: 90, outroSec: 60))
     }
 
     func testSearchDecodesSectionsAndErrors() throws {
@@ -139,6 +164,8 @@ final class CoreContractTests: XCTestCase {
         XCTAssertEqual(response.sections.first?.kind, "video")
         XCTAssertEqual(response.sections.first?.nextCursor, "2")
         XCTAssertEqual(response.sections.first?.items.count, 1)
+        XCTAssertEqual(response.sections.last?.errorCode, "need_verify")
+        XCTAssertEqual(response.sections.last?.verify?.pageUrl, "https://www.tiktok.com/explore")
 
         let tvbox = try decode(CoreSearchSection.self, "tvboxSearch")
         XCTAssertEqual(tvbox.localType3, ["本机站"])
@@ -156,9 +183,10 @@ final class CoreContractTests: XCTestCase {
         XCTAssertEqual(settings.biliAudioQuality, "flac")
         XCTAssertTrue(settings.biliSponsor)
         XCTAssertEqual(settings.biliSponsorServer, "https://bsb.example.com")
+        XCTAssertEqual(settings.biliSponsorPolicy, ["intro": "manual", "filler": "off"])
         XCTAssertEqual(settings.hiddenModes, ["tiktok"])
         XCTAssertEqual(settings.danmakuBlock, ["剧透"])
-        XCTAssertTrue(settings.danmakuBehindHeader && settings.showAINotice)
+        XCTAssertTrue(settings.danmakuBehindHeader && settings.showAINotice && settings.autoNextShuffle)
         XCTAssertEqual(settings.knownModes.count, 12)
         XCTAssertTrue(settings.knownModes.contains(ModeID(rawValue: "weread")), "微信读书 is a known mode since it merged")
 
@@ -215,6 +243,7 @@ final class CoreContractTests: XCTestCase {
         let config = try decode(CoreStartConfig.self, "startCoreConfig")
         XCTAssertEqual(config.deviceName, "客厅电视")
         XCTAssertEqual(config.utcOffsetSec, 8 * 3600)
+        XCTAssertEqual(Data(base64Encoded: config.secretKey)?.count, 32)
 
         let event = try decode(CoreEvent.self, "eventRemoteSearch")
         XCTAssertEqual(event.type, CoreEvent.remoteSearch)
@@ -541,6 +570,8 @@ final class CoreContractTests: XCTestCase {
         XCTAssertEqual(emote?.text, "[doge]")
         XCTAssertEqual(emote?.url?.host, "127.0.0.1")
         XCTAssertEqual(comments.items.first?.replies.first?.segments.first?.kind, .mention)
+        XCTAssertEqual(comments.items.first?.replyToReplyId, "c0")
+        XCTAssertEqual(comments.items.first?.replies.first?.replyToReplyId, "c1")
         XCTAssertEqual(comments.totalCount, 26000)
         XCTAssertEqual(try queryItems(comments.items.first?.imageURLs.first)["url"], "https://example.com/comment.jpg")
         XCTAssertNil(comments.items.first?.avatarURL)
@@ -737,6 +768,23 @@ final class CoreContractTests: XCTestCase {
         )
         XCTAssertEqual(second.error, "")
         XCTAssertEqual(second.result?["value"], .string(#"{"n":42,"s":"https://www.youtube.com"}"#))
+
+        // Between calls the web view is out of the window; the page keeps its state (YouTube's BotGuard) and a
+        // later call still runs, timers and all.
+        func eval(_ js: String) async throws -> JSONValue? {
+            let request = CoreBridgeRequest(id: "s", method: "webview.eval", params: .object([
+                "url": .string("https://www.youtube.com/robots.txt"), "js": .string(js),
+                "timeoutMs": .int(15_000), "blank": .bool(true),
+            ]))
+            let reply = await bridge.handle(String(decoding: try CoreJSON.encoder().encode(request), as: UTF8.self))
+            return try CoreJSON.decoder().decode(CoreBridgeReply.self, from: Data(reply.utf8)).result?["value"]
+        }
+        _ = try await eval("window.__minter = () => 'kept'")
+        let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
+        XCTAssertFalse(windows.contains { $0.subviews.contains { $0 is WKWebView } })
+        try await Task.sleep(nanoseconds: 3_000_000_000)
+        let kept = try await eval("new Promise(r => setTimeout(() => r(window.__minter()), 50))")
+        XCTAssertEqual(kept, .string("kept"))
 
         let thrown = CoreBridgeRequest(id: "req-3", method: "webview.eval", params: .object([
             "url": .string("https://www.youtube.com/robots.txt"), "js": .string("Promise.reject(new Error('boom'))"),

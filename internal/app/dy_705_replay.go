@@ -1,8 +1,11 @@
 package app
 
 import (
-	"douyin/internal/dy"
+	"strings"
+
 	"github.com/egoist/mygo/ui"
+
+	"douyin/internal/dy"
 )
 
 func (a *app) creatorTabs(c *ui.Context, p *page) {
@@ -27,7 +30,7 @@ func (a *app) creatorTabs(c *ui.Context, p *page) {
 				if tab == cur {
 					return
 				}
-				if p.replays || p.dramas != nil {
+				if p.replays || p.dramas != nil || p.worksQuery != "" {
 					a.back()
 				}
 				switch tab {
@@ -50,9 +53,54 @@ func (a *app) creatorTabs(c *ui.Context, p *page) {
 			})
 		})
 		if cur == "作品" {
-			a.authorWorksHeader(c, p)
+			if p.worksQuery == "" {
+				a.authorWorksHeader(c, p)
+			}
+			if p.user.UID != "" {
+				a.worksFindField(c, p)
+			}
 		}
 	})
+}
+
+// worksFindField searches the author's works for what is typed, on Enter
+// (#1834). Cleared over what it found, it goes back to all of them.
+func (a *app) worksFindField(c *ui.Context, p *page) {
+	ui.Box(c).Grow(1)
+	ui.Row(c.Key("works-find")).Width(220).MinWidth(120).Shrink(1).Height(32).Margin(0, 0, 10, 0).Radius(8).Padding(0, 4, 0, 10).Gap(6).
+		AlignItems(ui.Center).Background(pal.searchTint).Border(1, pal.searchBorder).Children(func() {
+		ui.Icon(c, iconSearch).Size(13, 13).TextColor(pal.faint)
+		in := ui.TextInputBase(c.Key("in"), &p.worksFind).Grow(1).MinWidth(0).
+			Placeholder(tl("搜索 TA 的作品")).FontSize(13).Label(tl("搜索 TA 的作品"))
+		if q := strings.TrimSpace(p.worksFind); in.Submitted() && !in.Composing() && q != "" {
+			a.searchWorks(p, q)
+		}
+		if p.worksFind != "" && iconButton(c.Key("clear"), iconClose, 11, pal.muted, "清空").Clicked() {
+			p.worksFind = ""
+			if p.worksQuery != "" {
+				a.back()
+			}
+		}
+	})
+}
+
+// searchWorks lists the works of p's author found for q over their page, or
+// anew in p where it lists a search already.
+func (a *app) searchWorks(p *page, q string) {
+	r := p
+	if p.worksQuery == "" {
+		r = &page{title: p.title, authorID: p.authorID, user: p.user, grid: true, covers: portraitCovers}
+		p.worksFind = ""
+	}
+	client, uid := a.c, p.user.UID
+	r.worksFind, r.worksQuery, r.verifyPath = q, q, dy.SearchPostsVerifyPath(uid, q)
+	r.restart = func() dy.Pager[dy.Video] { return client.SearchPosts(uid, q) }
+	if r == p {
+		a.refresh(p)
+		return
+	}
+	r.next = r.restart()
+	a.open(r)
 }
 
 func replayDate(v dy.Video) string {

@@ -33,6 +33,7 @@ const (
 	dySkipDuration = "duration"
 	dySkipOrient   = "orient"
 	dySkipPhotos   = "photos"
+	dySkipAI       = "ai"
 	dySkipRelated  = "related" // 相关推荐's filter, on a page played from it (#1041)
 )
 
@@ -97,7 +98,8 @@ type dyFilter struct {
 	FeedOrient     dyOrient          `json:"feedOrient,omitempty"`  // 推荐, its stream and its grid (#1037)
 	PicksOrient    dyOrient          `json:"picksOrient,omitempty"` // 精选 and its tabs (#1037)
 	Related        dyRelatedFilter   `json:"related,omitzero"`      // 相关推荐's (#1041)
-	SkipPhotos     bool              `json:"skipPhotos,omitempty"`  // 过滤图文 (#1681), which only App 推荐 brings
+	SkipPhotos     bool              `json:"skipPhotos,omitempty"`  // 过滤图文 (#1681), which 推荐 brings none of
+	AI             dy.AIFilter       `json:"ai,omitempty"`          // 不看 AI (#1756), in 精选 as well
 }
 
 type dyBlockedAuthor = dy.BlockedAuthor
@@ -116,7 +118,7 @@ type dyFilterState struct {
 func (f dyFilter) equal(o dyFilter) bool {
 	return f.Commerce == o.Commerce && f.AdsInPicks == o.AdsInPicks && f.MinLikes == o.MinLikes &&
 		f.MinSeconds == o.MinSeconds && f.MaxSeconds == o.MaxSeconds && f.SkipCap == o.SkipCap &&
-		f.FeedOrient == o.FeedOrient && f.PicksOrient == o.PicksOrient && f.Related == o.Related && f.SkipPhotos == o.SkipPhotos &&
+		f.FeedOrient == o.FeedOrient && f.PicksOrient == o.PicksOrient && f.Related == o.Related && f.SkipPhotos == o.SkipPhotos && f.AI == o.AI &&
 		slices.Equal(f.Keywords, o.Keywords) && slices.Equal(f.BlockedAuthors, o.BlockedAuthors)
 }
 
@@ -130,9 +132,9 @@ func (f dyFilter) skipCap() int {
 }
 
 // cleared is f with 全部清空 pressed: no rule, the pause at its default,
-// the ad filter as it was.
+// the ad filter and 不看 AI, which have rows of their own, as they were.
 func (f dyFilter) cleared() dyFilter {
-	return dyFilter{Commerce: f.Commerce, AdsInPicks: f.AdsInPicks}
+	return dyFilter{Commerce: f.Commerce, AdsInPicks: f.AdsInPicks, AI: f.AI}
 }
 
 // normalized is f as read from settings.json, edited by hand or not: no
@@ -149,6 +151,7 @@ func (f dyFilter) normalized() dyFilter {
 	}
 	f.FeedOrient, f.PicksOrient = f.FeedOrient.known(), f.PicksOrient.known()
 	f.Related = f.Related.normalized()
+	f.AI = f.AI.Known()
 	return f
 }
 
@@ -179,6 +182,9 @@ func (f dyFilter) reject(v dy.Video) string {
 	if f.SkipPhotos && v.IsAlbum() {
 		return dySkipPhotos
 	}
+	if f.AI.Rejects(v) {
+		return dySkipAI
+	}
 	if f.MinLikes > 0 && v.Likes > 0 && v.Likes < f.MinLikes {
 		return dySkipLikes
 	}
@@ -190,9 +196,9 @@ func (f dyFilter) reject(v dy.Video) string {
 	return ""
 }
 
-// isFeed reports whether p is 推荐 or App 推荐, which follow the same rules.
+// isFeed reports whether p is 推荐, App 推荐 or 同城, which follow the same rules.
 func (a *app) isFeed(p *page) bool {
-	return p != nil && (p == a.feed || p == a.appFeed)
+	return p != nil && (p == a.feed || p == a.appFeed || p == a.nearby)
 }
 
 // inFeed reports whether p is one of them or plays over it.
@@ -221,8 +227,8 @@ func (a *app) orientIn(p *page) dyOrient {
 
 // shouldFilterDouyinVideo is the one rule of what p's list leaves out, and
 // why: live rooms where 跳过直播 applies, ads where 跳过广告带货 does, the
-// shape 推荐 or 精选 leaves out, 屏蔽关键词 in both, and in 推荐 the other
-// rules of 推荐流过滤与屏蔽.
+// shape 推荐 or 精选 leaves out, 屏蔽关键词 and 不看 AI in both, and in 推荐
+// the other rules of 推荐流过滤与屏蔽.
 // A grid over 推荐 or 精选 asks the same; an author's works, a search, 喜欢,
 // 收藏, history and shares keep theirs.
 func (a *app) shouldFilterDouyinVideo(p *page, v dy.Video) (skip bool, reason string) {
@@ -239,8 +245,12 @@ func (a *app) shouldFilterDouyinVideo(p *page, v dy.Video) (skip bool, reason st
 		}
 		return false, ""
 	case !a.inFeed(p):
-		if a.inPicks(p) && v.HasKeyword(a.dyf.rules.Keywords) {
+		switch {
+		case !a.inPicks(p):
+		case v.HasKeyword(a.dyf.rules.Keywords):
 			return true, dySkipKeyword
+		case a.dyf.rules.AI.Rejects(v):
+			return true, dySkipAI
 		}
 		return false, ""
 	}
@@ -337,8 +347,14 @@ func dyPresetSeg(s *settingsUI, key, label string, presets []dyPreset, cur int, 
 	s.seg(key, label, at, labels, func(v string) { set(presets[slices.Index(labels, v)].n) })
 }
 
+// dyAILevels are 不看 AI's strengths, as 设置 names them.
+var dyAILevels = []struct {
+	label string
+	level dy.AIFilter
+}{{"关", dy.AIFilterOff}, {"标准", dy.AIFilterStandard}, {"严格", dy.AIFilterStrict}}
+
 // dyFilterSettings sits under 跳过广告带货 in 设置 → 抖音: how far it goes
-// and where, then 推荐流过滤与屏蔽.
+// and where, then 不看 AI and 推荐流过滤与屏蔽.
 func (a *app) dyFilterSettings(s *settingsUI) {
 	c, f := s.c, a.dyf.rules
 	if a.skipAds {
@@ -356,6 +372,19 @@ func (a *app) dyFilterSettings(s *settingsUI) {
 			}
 		})
 	}
+	s.row("不看 AI", "在推荐、App 推荐、同城和精选生效。标准跳过抖音标明由 AI 生成或疑似 AI 的作品，严格再跳过文案或话题写明用 AI 制作的，可能误伤", func() {
+		labels, at := make([]string, len(dyAILevels)), ""
+		for i, l := range dyAILevels {
+			labels[i] = l.label
+			if l.level == f.AI {
+				at = l.label
+			}
+		}
+		s.seg("dyAI", "不看 AI 强度选择", at, labels, func(v string) {
+			f.AI = dyAILevels[slices.Index(labels, v)].level
+			a.setDyFilter(f)
+		})
+	})
 	pill := ""
 	if n := f.ruleCount(); n > 0 {
 		pill = fmt.Sprintf("已开启 %d 项", n)
@@ -364,7 +393,7 @@ func (a *app) dyFilterSettings(s *settingsUI) {
 		likes := func(n int) { f.MinLikes = n; a.setDyFilter(f) }
 		minLen := func(n int) { a.setDyLengths(n, f.MaxSeconds) }
 		maxLen := func(n int) { a.setDyLengths(f.MinSeconds, n) }
-		s.row("过滤图文", "推荐和 App 推荐只看视频，跳过图文作品", func() {
+		s.row("过滤图文", "推荐、App 推荐和同城只看视频，跳过图文作品", func() {
 			on := f.SkipPhotos
 			if ui.Switch(c.Key("dySkipPhotos"), &on).Label(tl("过滤图文开关")).Changed() {
 				f.SkipPhotos = on

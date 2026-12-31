@@ -179,6 +179,16 @@ extension UIColor {
     }
 }
 
+/// A card under `applyCardChrome`. Its shadow follows its bounds as a path, so the GPU need not render the card
+/// off screen to find the shadow's shape. Only for one filled with an opaque color: the path is shadowed all over, and
+/// shows through a clear card.
+final class CardSurfaceView: UIView {
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: layer.cornerRadius).cgPath
+    }
+}
+
 extension UIView {
     func applyContinuousCorners(_ radius: CGFloat) {
         layer.cornerRadius = radius

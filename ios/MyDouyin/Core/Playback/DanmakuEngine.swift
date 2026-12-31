@@ -127,6 +127,11 @@ struct DanmakuScheduler {
         reset(nil)
     }
 
+    /// Whether, after `tick(posSec)`, a bullet is on screen or enters within `aheadSec`.
+    func hasWork(at posSec: Double, aheadSec: Double) -> Bool {
+        !active.isEmpty || cursor < entries.count && entries[cursor].timeSec <= posSec + aheadSec
+    }
+
     /// Bullets on screen at `posSec`. Going backwards reschedules from there; jumping forwards
     /// skips whatever is more than `catchUpSec` old, so a seek never floods the screen.
     mutating func tick(_ posSec: Double) -> [DanmakuBullet] {
@@ -200,7 +205,7 @@ struct DanmakuScheduler {
     }
 }
 
-/// Smooths discrete or jittery media clock readings into a monotonic 120Hz presentation clock
+/// Smooths discrete or jittery media clock readings into a monotonic presentation clock
 /// between player updates, clamping lead during silent stalls and snapping on pauses or seeks.
 struct DanmakuClockSmoother: Sendable {
     static let maxStallLeadSec: Double = 0.12
@@ -266,14 +271,18 @@ struct DanmakuClockSmoother: Sendable {
 }
 
 /// Draws the scheduler's bullets with a reused `UILabel` pool. Positions follow the media clock
-/// on every display frame (up to 120Hz), so pausing freezes the danmaku and seeking reschedules them.
+/// up to 60 times a second, so pausing freezes the danmaku and seeking reschedules them. With nothing to move the
+/// display link stops until `wake()`.
 @MainActor
 final class DanmakuOverlayView: UIView {
+    /// How far ahead a bullet keeps the link running: more than the 0.5s of media between the player's ticks, which `wake()` it.
+    private static let wakeAheadSec = 0.6
+
     /// The media time in seconds; the overlay holds still while it holds still.
     var clock: (() -> Double)? {
         didSet {
             clockSmoother.reset()
-            updateDisplayLinkPausedState()
+            wake()
         }
     }
     /// Current playback rate (0 when paused/buffering, > 0 while playing). Nil uses `clock` directly.
@@ -292,9 +301,10 @@ final class DanmakuOverlayView: UIView {
     }
     override var isHidden: Bool {
         didSet {
-            updateDisplayLinkPausedState()
+            wake()
         }
     }
+    var isDisplayLinkPaused: Bool { displayLink?.isPaused ?? true }
 
     var scheduler = DanmakuScheduler()
     private var clockSmoother = DanmakuClockSmoother()
@@ -330,16 +340,17 @@ final class DanmakuOverlayView: UIView {
             clockSmoother.reset()
         } else if displayLink == nil {
             let link = CADisplayLink(target: DisplayLinkProxy(self), selector: #selector(DisplayLinkProxy.step(_:)))
-            link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
             link.add(to: .main, forMode: .common)
             displayLink = link
-            updateDisplayLinkPausedState()
+            wake()
         }
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
         scheduler.laneCount = max(1, Int(bounds.height / (laneHeight * fontScale)))
+        wake()
     }
 
     func resetClock() {
@@ -356,9 +367,10 @@ final class DanmakuOverlayView: UIView {
             clockSmoother.reset()
             return
         }
+        let rate = playbackRate?()
         let now: Double
-        if let playbackRate {
-            now = clockSmoother.sample(mediaTime: rawNow, rate: playbackRate(), hostTime: hostTime)
+        if let rate {
+            now = clockSmoother.sample(mediaTime: rawNow, rate: rate, hostTime: hostTime)
         } else {
             clockSmoother.reset()
             now = rawNow
@@ -377,14 +389,24 @@ final class DanmakuOverlayView: UIView {
             labels[id] = nil
         }
         CATransaction.commit()
+        if rate == 0 || !scheduler.hasWork(at: now, aheadSec: Self.wakeAheadSec) {
+            displayLink?.isPaused = true
+            clockSmoother.reset()
+        }
     }
 
-    private func updateDisplayLinkPausedState() {
+    /// Runs the display link again after anything that may put a bullet elsewhere; `step` stops it when nothing moves.
+    func wake() {
         let shouldPause = isHidden || clock == nil
         displayLink?.isPaused = shouldPause
         if shouldPause {
             clockSmoother.reset()
         }
+    }
+
+    func pushLive(_ item: CoreDanmakuItem) {
+        scheduler.pushLive(item, nowSec: CACurrentMediaTime())
+        wake()
     }
 
     private func makeLabel(for bullet: DanmakuBullet) -> UILabel {
@@ -517,9 +539,11 @@ final class DanmakuEngine {
         })
     }
 
-    /// Called from the player's periodic tick: prefetches the segment at and after `positionSec`.
+    /// Called on every change of the player's state, its periodic tick and seeks included: draws the danmaku there
+    /// and prefetches the segment at and after `positionSec`.
     func positionDidChange(_ positionSec: Double) {
         guard let session, !session.danmaku.isLive else { return }
+        overlay.wake()
         loadSegments(around: positionSec)
     }
 
@@ -561,6 +585,7 @@ final class DanmakuEngine {
                     let items = try await client.danmaku(endpoint: endpoint, segment: segment)
                     guard let self, self.session?.sessionId == sessionId else { return }
                     self.overlay.scheduler.add(DanmakuFilter.apply(items, blocklist: blocklist))
+                    self.overlay.wake()
                 } catch {
                     guard let self, self.session?.sessionId == sessionId else { return }
                     self.loadedSegments.remove(segment)
@@ -594,7 +619,7 @@ final class DanmakuEngine {
                     if let onReceiveLiveItem = self.onReceiveLiveItem {
                         onReceiveLiveItem(entry)
                     } else {
-                        self.overlay.scheduler.pushLive(entry, nowSec: CACurrentMediaTime())
+                        self.overlay.pushLive(entry)
                     }
                 }
             }

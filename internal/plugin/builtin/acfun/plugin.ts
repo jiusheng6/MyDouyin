@@ -13,6 +13,7 @@ import type {
   LineOption,
   ResolvedStream,
   Suggestion,
+  UserProfile,
   WorkDetail,
 } from "../../types/mydouyin-plugin";
 
@@ -20,6 +21,8 @@ declare const host: {
   config(): { baseUrl: string };
   getCookieHeader(rawUrl: string): string;
   randomHex(numBytes: number): string;
+  kvGet(key: string): string | undefined;
+  kvSet(key: string, value: string): void;
 };
 
 type JsonObject = Record<string, unknown>;
@@ -31,9 +34,11 @@ interface VideoData {
   description: string;
   coverUrl: string;
   durationMillis: number;
+  viewCount: number;
   danmakuCount: number;
   commentCount: number;
   channelName: string;
+  userID: string;
   userName: string;
   userAvatar: string;
   currentVideoInfo: JsonObject;
@@ -135,6 +140,7 @@ function arrayValue(value: unknown): unknown[] {
 }
 
 function firstImage(value: unknown): string {
+  if (typeof value === "string") return stringValue(value);
   const list = arrayValue(value);
   const first = list[0];
   return isObject(first) ? stringValue(first.url) : stringValue(first);
@@ -231,6 +237,7 @@ function liveCard(room: LiveRoom): CatalogCard {
     poster_url: cover,
     remarks: popularity ? `${popularity} 人气` : undefined,
     avatar_url: room.userAvatar,
+    actors: room.userName ? [room.userName] : undefined,
     author_id: room.authorId,
     playable: true,
   };
@@ -351,9 +358,16 @@ async function liveLines(authorId: string, preferredProviderID: string): Promise
   const lines = parseLiveRepresentations(response).map(liveLineFor);
   const preferred = (preferredProviderID || "").trim().toLowerCase();
   const chosen = lines.find((line) =>
-    [line.provider_id, line.id, line.quality, line.label].some((value) => value.toLowerCase() === preferred)
+    [line.provider_id, line.id, line.quality, line.label].some((value) => (value || "").toLowerCase() === preferred)
   ) || lines[0];
   return { chosen, lines };
+}
+
+function playDurationSeconds(text: string): number {
+  if (!text) return 0;
+  const parts = text.split(":").map((part) => Number(part.trim()));
+  if (parts.length < 2 || parts.length > 3 || parts.some((n) => !Number.isFinite(n) || n < 0)) return 0;
+  return parts.reduce((total, n) => total * 60 + n, 0);
 }
 
 function parseCard(raw: unknown, fallbackChannel = ""): CatalogCard | null {
@@ -367,19 +381,23 @@ function parseCard(raw: unknown, fallbackChannel = ""): CatalogCard | null {
   const channel = stringValue(item.channelName || objectValue(item.channel).name || fallbackChannel);
   const count = numberValue(item.viewCount || item.viewCountValue);
   const durationMillis = numberValue(item.durationMillis);
+  const durationSec = durationMillis > 0 ? durationMillis / 1000 : playDurationSeconds(stringValue(item.playDuration));
+  const userName = stringValue(item.userName) || stringValue(user.name);
+  const userID = stringValue(item.userId) || stringValue(user.id);
   return {
     id: `ac${id}`,
     work_id: `ac${id}`,
     title,
     content_kind: "video",
     kind_label: channel || "视频",
-    genres: channel ? [channel] : undefined,
     poster_url: cover,
-    description: stringValue(item.description || item.decr),
-    remarks: count > 0 ? `${count} 次播放` : stringValue(item.playDuration || item.duration),
+    description: stringValue(item.description || item.decr || item.contentDesc),
+    remarks: count > 0 ? `${count} 次播放` : stringValue(item.viewCountInfo) || stringValue(item.playDuration),
     heat_value: count,
-    duration_sec: durationMillis > 0 ? durationMillis / 1000 : undefined,
-    avatar_url: stringValue(user.headUrl || item.userImg),
+    duration_sec: durationSec > 0 ? durationSec : undefined,
+    avatar_url: stringValue(item.userImg) || stringValue(user.headUrl),
+    actors: userName ? [userName] : undefined,
+    author_id: userID || undefined,
     playable: true,
   };
 }
@@ -408,7 +426,7 @@ async function rankCards(channelId: string): Promise<CatalogCard[]> {
     rankPeriod: "WEEK",
     pCursor: "1",
   })}`);
-  return parseRankCards(raw, channelId ? `分区 ${channelId}` : "推荐");
+  return parseRankCards(raw, "");
 }
 
 async function searchCards(keyword: string, page: number, limit: number): Promise<CardPage> {
@@ -423,13 +441,71 @@ async function searchCards(keyword: string, page: number, limit: number): Promis
     if (card) cards.push(card);
     if (cards.length >= limit) break;
   }
-  const pageNum = numberValue(root.pageNum) || page;
-  const pageSize = numberValue(root.pageSize) || arrayValue(root.videoList).length;
+  // AcFun's pageNum is total pages (e.g. 20), not the current page; compute from requested page.
+  const pageSize = numberValue(root.pageSize) || arrayValue(root.videoList).length || limit;
   const totalNum = numberValue(root.totalNum);
-  return { cards, hasMore: totalNum > 0 ? pageNum * pageSize < totalNum : cards.length >= limit };
+  return { cards, hasMore: totalNum > 0 && pageSize > 0 ? page * pageSize < totalNum : cards.length >= limit };
 }
 
-function categoryForQuery(q: BrowseQuery): { title: string; channelId: string } {
+const RECOMMEND_CHANNEL_IDS = ["1", "59", "58", "70", "201", "60", "68", "123", "125"];
+
+interface ChannelFeedResult {
+  cards: CatalogCard[];
+  hasMore: boolean;
+}
+
+async function channelFeed(channelId: string, sortField: string, page: number): Promise<ChannelFeedResult> {
+  const response = await requestAt(apiBase() + "/rest/pc-direct/channel/resource/query/match", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      sortField: sortField === "createTime" ? "createTime" : "rankScore",
+      channelId,
+      page: String(Math.max(1, page)),
+    }).toString(),
+  }, `${DEFAULT_BASE_URL}/`);
+  const raw = objectValue(await response.json());
+  const list = arrayValue(raw.feed);
+  const cards: CatalogCard[] = [];
+  for (const item of list) {
+    const card = parseCard(item);
+    if (card) cards.push(card);
+  }
+  const total = numberValue(raw.total);
+  return { cards, hasMore: cards.length > 0 && (total <= 0 || page * 30 < total) };
+}
+
+// recommendationFeed mixes rotating official video partitions without dropping
+// any fetched card. Page N maps to disjoint upstream pages for each channel.
+async function recommendationFeed(page: number, sortField: string, _limit: number): Promise<ChannelFeedResult> {
+  const perBatch = 2;
+  const span = RECOMMEND_CHANNEL_IDS.length;
+  const offset = (Math.max(1, page) - 1) * perBatch;
+  const jobs: Promise<ChannelFeedResult>[] = [];
+  for (let j = 0; j < perBatch; j++) {
+    const globalIndex = offset + j;
+    const channelId = RECOMMEND_CHANNEL_IDS[globalIndex % span];
+    const upstreamPage = Math.floor(globalIndex / span) + 1;
+    jobs.push(channelFeed(channelId, sortField, upstreamPage));
+  }
+  const results = await Promise.all(jobs);
+  const cards: CatalogCard[] = [];
+  const seen = new Set<string>();
+  const maxLen = Math.max(0, ...results.map((r) => r.cards.length));
+  for (let i = 0; i < maxLen; i++) {
+    for (const r of results) {
+      const card = r.cards[i];
+      if (card && !seen.has(card.id)) {
+        seen.add(card.id);
+        cards.push(card);
+      }
+    }
+  }
+  const hasMore = results.some((r) => r.hasMore) && cards.length > 0;
+  return { cards, hasMore };
+}
+
+function categoryForQuery(q: BrowseQuery): { id: string; title: string; channelId: string } {
   const raw = (q.filters?.channel || q.kind || "home").trim().toLowerCase();
   if (CHANNELS[raw]) return CHANNELS[raw];
   for (const item of Object.values(CHANNELS)) {
@@ -484,9 +560,11 @@ function parseVideoInfo(raw: JsonObject): VideoData {
     description: stringValue(raw.description),
     coverUrl: stringValue(raw.coverUrl),
     durationMillis: numberValue(current.durationMillis || raw.durationMillis),
+    viewCount: numberValue(raw.viewCount),
     danmakuCount: numberValue(raw.danmakuCount || current.danmakuCount),
     commentCount: numberValue(raw.commentCountRealValue || raw.commentCount),
     channelName: stringValue(channel.name),
+    userID: stringValue(user.id),
     userName: stringValue(user.name),
     userAvatar: stringValue(user.headUrl),
     currentVideoInfo: current,
@@ -540,11 +618,14 @@ function cardFromVideo(info: VideoData): CatalogCard {
     title: info.title,
     content_kind: "video",
     kind_label: info.channelName || "AcFun 视频",
-    genres: info.channelName ? [info.channelName] : undefined,
     poster_url: info.coverUrl,
     description: info.description,
-    remarks: info.danmakuCount > 0 ? `${info.danmakuCount} 条弹幕` : undefined,
+    remarks: info.viewCount > 0 ? `${info.viewCount} 次播放` : `${info.danmakuCount} 条弹幕`,
+    heat_value: info.viewCount,
+    duration_sec: info.durationMillis > 0 ? info.durationMillis / 1000 : undefined,
     avatar_url: info.userAvatar,
+    actors: info.userName ? [info.userName] : undefined,
+    author_id: info.userID || undefined,
     playable: true,
   };
 }
@@ -558,28 +639,144 @@ export async function homeFeed(_cursor: string): Promise<HomeFeed> {
   const sections: FeedSection[] = [];
   channels.forEach((channel, index) => {
     const cards = results[index];
-    if (cards.length > 0) sections.push({ id: channel.id || "home", title: channel.title, type: "grid", cards });
+    if (cards.length > 0) sections.push({ id: channel.id || "home", title: channel.title, type: "grid", card_aspect: "16:9", cards });
   });
   const liveCards = results[channels.length];
-  if (liveCards.length > 0) sections.push({ id: "live", title: "正在直播", type: "grid", cards: liveCards });
+  if (liveCards.length > 0) sections.push({ id: "live", title: "正在直播", type: "grid", card_aspect: "16:9", cards: liveCards });
   return { sections, has_more: false };
+}
+
+function htmlEntityDecode(s: string): string {
+  return s
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&nbsp;/g, " ")
+    .replace(/&amp;/g, "&");
+}
+
+function countValue(value: unknown): number {
+  const n = numberValue(value);
+  if (n > 0) return n;
+  const s = stringValue(value).replace(/,/g, "");
+  const m = /^(\d+(?:\.\d+)?)([万亿])$/.exec(s);
+  if (m) return Math.round(Number(m[1]) * (m[2] === "亿" ? 1e8 : 1e4));
+  const p = Number(s);
+  return Number.isFinite(p) && p > 0 ? p : 0;
+}
+
+const userSummaryCache: Record<string, { name: string; avatar: string }> = {};
+
+// userWorksPage loads a creator's video grid through AcFun's own bigPipe
+// fragment endpoint (quickViewId=ac-space-video-list). The response is one JSON
+// object followed by a /*<!-- fetch-stream -->*/ trailer.
+async function userWorksPage(userID: string, page: number, order: string): Promise<BrowsePage> {
+  const url = `${apiBase()}/u/${userID}?${queryString({
+    quickViewId: "ac-space-video-list",
+    reqID: String(page),
+    ajaxpipe: "1",
+    type: "video",
+    order,
+    page: String(page),
+    pageSize: "20",
+  })}`;
+  const response = await requestAt(url, { headers: { "X-Requested-With": "XMLHttpRequest" } }, `${DEFAULT_BASE_URL}/u/${userID}`);
+  const body = await response.text();
+  const trailerAt = body.indexOf("/*");
+  const parsed: unknown = JSON.parse(trailerAt >= 0 ? body.slice(0, trailerAt) : body);
+  const html = stringValue(objectValue(parsed).html);
+  const summary = userSummaryCache[userID];
+  const cards: CatalogCard[] = [];
+  const re = /<a\b[^>]*href="\/v\/ac(\d+)"[^>]*class="[^"]*ac-space-video[^"]*"[^>]*>[\s\S]*?<\/a>/g;
+  for (const m of html.matchAll(re)) {
+    const id = m[1];
+    const block = m[0];
+    const titleMatch = /\btitle="([^"]*)"/.exec(block);
+    const title = htmlEntityDecode(titleMatch ? titleMatch[1] : "").trim();
+    if (!title) continue;
+    const imgMatch = /<img\b[^>]*\bsrc="([^"]+)"/.exec(block);
+    const cover = (imgMatch ? imgMatch[1] : "").split("?")[0];
+    const viewMatch = /观看(\d+)/.exec(block);
+    const views = viewMatch ? Number(viewMatch[1]) : 0;
+    const dateMatch = /class="date">([^<]+)</.exec(block);
+    cards.push({
+      id: `ac${id}`,
+      work_id: `ac${id}`,
+      title,
+      content_kind: "video",
+      kind_label: "视频",
+      poster_url: cover,
+      remarks: views > 0 ? `${views} 次播放` : undefined,
+      heat_value: views,
+      time_text: dateMatch ? dateMatch[1].trim() : undefined,
+      avatar_url: summary?.avatar || undefined,
+      actors: summary?.name ? [summary.name] : undefined,
+      author_id: userID,
+      playable: true,
+    });
+  }
+  return { cards, page, has_more: cards.length >= 20, card_aspect: "16:9" };
+}
+
+export async function userProfile(userID: string): Promise<UserProfile> {
+  const uid = (userID || "").trim();
+  if (!/^\d+$/.test(uid)) throw new Error("AcFun 用户 ID 无效");
+  const [profRaw, countRaw] = await Promise.all([
+    request(`/rest/pc-direct/user/userInfo?${queryString({ userId: uid })}`),
+    request(`/rest/pc-direct/relation/getCounts?${queryString({ toUserId: uid })}`).catch(() => null),
+  ]);
+  const root = objectValue(profRaw);
+  if (numberValue(root.result) !== 0) throw new Error("AcFun 用户资料获取失败");
+  const profile = objectValue(root.profile);
+  const counts = objectValue(countRaw);
+  const name = stringValue(profile.name) || `AcFun 用户 ${uid}`;
+  const avatar = stringValue(profile.headUrl);
+  userSummaryCache[uid] = { name, avatar };
+  return {
+    id: stringValue(profile.userId) || uid,
+    name,
+    avatar,
+    banner: stringValue(profile.spaceImage) || undefined,
+    desc: stringValue(profile.signature),
+    location: stringValue(profile.ipLocation),
+    verified: stringValue(profile.verifiedText).trim() || undefined,
+    follows: countValue(profile.following),
+    fans: countValue(counts.fanCount) || countValue(profile.followed),
+    liked: countValue(profile.likeCount),
+    posts: countValue(profile.contentCount),
+    following: profile.isFollowing === true,
+  };
 }
 
 export async function browseCatalog(q: BrowseQuery): Promise<BrowsePage> {
   const page = Math.max(1, q.page || 1);
   const limit = Math.min(30, Math.max(1, q.limit || 24));
+  const listFilter = stringValue(q.filters?.list);
+  if (listFilter.startsWith("user:")) {
+    const uid = (listFilter.split(":")[1] || "").trim();
+    if (!/^\d+$/.test(uid)) throw new Error("AcFun 用户 ID 无效");
+    const rawSort = stringValue(q.sort);
+    const order = rawSort === "rankScore" || rawSort === "hot" || rawSort === "hotest" ? "hotest" : "newest";
+    return userWorksPage(uid, page, order);
+  }
   if (q.query?.trim()) {
     const result = await searchCards(q.query.trim(), page, limit);
-    return { cards: result.cards, page, has_more: result.hasMore };
+    return { cards: result.cards, page, has_more: result.hasMore, card_aspect: "16:9" };
   }
   const category = categoryForQuery(q);
   if (category.id === "live") {
     const result = await livePage(page, limit);
-    return { cards: result.cards, page, has_more: result.hasMore };
+    return { cards: result.cards, page, has_more: result.hasMore, card_aspect: "16:9" };
   }
-  if (page > 1) return { cards: [], page, has_more: false };
-  const cards = (await rankCards(category.channelId)).slice(0, limit);
-  return { cards, page, has_more: false };
+  const rawSort = stringValue(q.sort || q.filters?.sort);
+  const sortField = rawSort === "createTime" || rawSort === "latest" || rawSort === "new" ? "createTime" : "rankScore";
+  if (category.id === "home" || !category.channelId) {
+    const result = await recommendationFeed(page, sortField, limit);
+    return { cards: result.cards, page, has_more: result.hasMore, card_aspect: "16:9" };
+  }
+  const result = await channelFeed(category.channelId, sortField, page);
+  return { cards: result.cards, page, has_more: result.hasMore, card_aspect: "16:9" };
 }
 
 export async function suggest(prefix: string): Promise<Suggestion[]> {
@@ -629,7 +826,7 @@ export async function detail(variantID: string): Promise<WorkDetail> {
       .join("\n"),
     current_episode_count: 1,
     total_episode_count: 1,
-    episode_progress_text: "单集视频",
+    episode_progress_text: info.viewCount > 0 ? `${info.viewCount} 次播放` : "单集视频",
   };
 }
 
@@ -807,6 +1004,83 @@ export async function comments(
     cursor: pagination.cursor,
     has_more: pagination.hasMore,
   };
+}
+
+const EMOTE_CACHE_KEY = "acfun_emojis_v1";
+const EMOTE_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+const CLASSIC_EMOTE_FAMILIES = ["ac", "ac2", "td", "brd", "blizzard", "ais"];
+const CLASSIC_EMOTE_BASE = "https://cdn.aixifan.com/dotnet/20130418/umeditor/dialogs/emotion/images";
+
+// AcFun comment texts carry two UBB token shapes (verified 2026-12-29):
+// modern numeric ids "[emot=acfun,2789/]" from getUserEmotion, and classic
+// family/code tokens "[emot=ac,01/]" / "[emot=blizzard,07/]" on the legacy CDN.
+function classicEmojis(): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const fam of CLASSIC_EMOTE_FAMILIES) {
+    for (let n = 1; n <= 99; n++) {
+      const code = String(n).padStart(2, "0");
+      out[`[emot=${fam},${code}/]`] = `${CLASSIC_EMOTE_BASE}/${fam}/${code}.gif`;
+    }
+  }
+  return out;
+}
+
+function parseEmojiCache(raw: string | undefined): { at: number; map: Record<string, string> } | null {
+  if (!raw) return null;
+  try {
+    const obj = objectValue(JSON.parse(raw));
+    const rawMap = objectValue(obj.map);
+    const map: Record<string, string> = {};
+    for (const key of Object.keys(rawMap)) {
+      const url = stringValue(rawMap[key]);
+      if (url) map[key] = url;
+    }
+    const at = numberValue(obj.at);
+    return at > 0 && Object.keys(map).length > 0 ? { at, map } : null;
+  } catch {
+    return null;
+  }
+}
+
+async function fetchModernEmojis(): Promise<Record<string, string>> {
+  const response = await requestAt(apiBase() + "/rest/pc-direct/emotion/getUserEmotion", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: "category=1",
+  }, `${DEFAULT_BASE_URL}/`);
+  const raw = objectValue(await response.json());
+  if (numberValue(raw.result) !== 0) throw new Error("AcFun 表情清单获取失败");
+  const out: Record<string, string> = {};
+  for (const pkg of arrayValue(raw.emotionPackageList)) {
+    for (const item of arrayValue(objectValue(pkg).emotions)) {
+      const em = objectValue(item);
+      const id = numberValue(em.id);
+      if (id <= 0) continue;
+      const small = objectValue(em.smallImageInfo);
+      const rawURL = firstImage(objectValue(small.thumbnailImage).cdnUrls) || stringValue(small.thumbnailImageCdnUrl);
+      const url = rawURL.trim().replace(/^http:\/\//i, "https://");
+      if (url) out[`[emot=acfun,${id}/]`] = url;
+    }
+  }
+  return out;
+}
+
+export async function emojis(): Promise<Record<string, string>> {
+  const cached = parseEmojiCache(host.kvGet(EMOTE_CACHE_KEY));
+  let modern: Record<string, string> = {};
+  if (cached && Date.now() - cached.at < EMOTE_CACHE_TTL_MS) {
+    modern = cached.map;
+  } else {
+    try {
+      modern = await fetchModernEmojis();
+      if (Object.keys(modern).length > 0) {
+        host.kvSet(EMOTE_CACHE_KEY, JSON.stringify({ at: Date.now(), map: modern }));
+      }
+    } catch {
+      if (cached) modern = cached.map;
+    }
+  }
+  return { ...classicEmojis(), ...modern };
 }
 
 export async function danmaku(episodeIDRaw: string): Promise<DanmakuItem[]> {

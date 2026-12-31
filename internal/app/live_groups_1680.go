@@ -22,7 +22,11 @@ type liveGroup struct {
 	channels []livepkg.Channel
 	onAir    int
 	folded   bool
+	up, down string // the groups listed next to it that it can trade places with, "" for none
 }
+
+// liveGroupDrag carries a group by its heading onto the one whose place it takes.
+type liveGroupDrag struct{ name string }
 
 func (g liveGroup) title() string {
 	if g.name == "" {
@@ -56,9 +60,13 @@ func (l *liveApp) groupedChannels() []liveGroup {
 			g.onAir++
 		}
 	}
-	return slices.DeleteFunc(groups, func(g liveGroup) bool {
+	groups = slices.DeleteFunc(groups, func(g liveGroup) bool {
 		return len(g.channels) == 0 && (narrowed || g.name == "")
 	})
+	for i := 1; i < len(groups) && groups[i].name != ""; i++ { // 未分组 stays last
+		groups[i-1].down, groups[i].up = groups[i].name, groups[i-1].name
+	}
+	return groups
 }
 
 func (l *liveApp) foldGroup(name string, fold bool) {
@@ -182,11 +190,25 @@ func (a *app) liveGroupHeading(c *ui.Context, l *liveApp, g liveGroup) {
 	}
 	wrap := ui.Row(c.Key("grp:"+g.name)).Height(36).Margin(3, 0).PaddingRight(4).Gap(2).Radius(9).AlignItems(ui.Center).Border(1, pal.pillBorder)
 	hovered := wrap.Hovered()
+	if g.name != "" {
+		if d, over := ui.DragOver[liveGroupDrag](wrap); over && d.name != g.name {
+			wrap.Border(1, pal.accent)
+		}
+		if d, ok := ui.Drop[liveGroupDrag](wrap); ok {
+			_ = l.follows.MoveGroup(d.name, g.name)
+		}
+	}
 	wrap.Background(onOff(hovered, pal.pillHoverBg, pal.pillBg)).Children(func() {
 		open := ui.ButtonBase(c.Key("grp-open:"+g.name)).Row().Grow(1).MinWidth(0).Height(34).Padding(0, 4, 0, 10).Gap(8).
 			AlignItems(ui.Center).Justify(ui.Start).FocusRing(false).Label(rawStr(g.title())).Expanded(!g.folded)
 		if g.name != "" {
-			open.ContextMenu(func(m *ui.Menu) {
+			open.Drag(liveGroupDrag{g.name}).Tooltip(tl("拖动调整分组顺序，右键有更多操作")).ContextMenu(func(m *ui.Menu) {
+				if m.Item(tl("上移")).Disabled(g.up == "").Chosen() {
+					_ = l.follows.MoveGroup(g.name, g.up)
+				}
+				if m.Item(tl("下移")).Disabled(g.down == "").Chosen() {
+					_ = l.follows.MoveGroup(g.name, g.down)
+				}
 				if m.Item(tl("重命名分组")).Chosen() {
 					rename()
 				}

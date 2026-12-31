@@ -52,6 +52,7 @@ const (
 	maxCompanionZipBytes    = 1 << 30
 	maxCompanionUnpacked    = 2 << 30
 	companionLogLines       = 20
+	jnaTempAge              = time.Minute // an engine loads the library it unpacked well within it
 )
 
 var (
@@ -380,7 +381,7 @@ func readEnginePackageVersion(dir string) string {
 }
 
 // CompareEngineVersion compares dot-separated numeric release versions such as
-// "1.3.1" and "1.3.3" (optional leading "v"). Returns -1, 0, or 1.
+// "1.3.3" and "1.6.1" (optional leading "v"). Returns -1, 0, or 1.
 func CompareEngineVersion(a, b string) int {
 	pa, pb := parseVersionParts(a), parseVersionParts(b)
 	n := max(len(pa), len(pb))
@@ -718,6 +719,7 @@ func (c *Client) launch(ctx context.Context, dir, jar, javaPath string, readyTim
 	}
 	brokenUnidbg := repairsUnidbg && hasBrokenUnidbg(dir)
 	c.companion().startUnidbgRepair(dir)
+	removeStaleJNA()
 	args := []string{
 		// The JVM flags of upstream xiugou-tv's own client: converted dex
 		// bytecode is verified on load, as a bad class let through can crash
@@ -725,7 +727,11 @@ func (c *Client) launch(ctx context.Context, dir, jar, javaPath string, readyTim
 		// runs out of heap below 768m; and ExitGuard needs the security manager
 		// allowed to stop a spider's System.exit from killing the engine.
 		// file.encoding stays the JDK default (UTF-8 since JDK 18): spiders'
-		// new String(bytes) relies on it.
+		// new String(bytes) relies on it. The log is not: into a pipe it takes
+		// the system's code page, GBK on a Chinese Windows, and appendLog
+		// found no nativeUnsupported in it (#1720).
+		"-Dstdout.encoding=UTF-8",
+		"-Dstderr.encoding=UTF-8",
 		"-Djava.awt.headless=true",
 		"-Djava.net.useSystemProxies=false",
 		"-Xverify:all",
@@ -795,8 +801,10 @@ func (c *Client) launch(ctx context.Context, dir, jar, javaPath string, readyTim
 			}
 		}
 	}()
+	stopGoProxy := startGoProxy()
 	go func() {
 		_ = cmd.Wait()
+		stopGoProxy() // before a next engine can want the address
 		close(p.done)
 	}()
 
@@ -822,6 +830,23 @@ func (c *Client) launch(ctx context.Context, dir, jar, javaPath string, readyTim
 	}
 	p.health = h
 	return p, nil
+}
+
+// removeStaleJNA deletes the native libraries earlier engines left in JNA's
+// own temp directory: each unpacks a new one of some 5 MB, and a killed JVM
+// never deletes its own (#1857). A loaded library no longer needs its file on
+// Linux and macOS; Windows JVMs unpack elsewhere and JNA cleans up there.
+func removeStaleJNA() {
+	cache, err := os.UserCacheDir()
+	if err != nil {
+		return
+	}
+	files, _ := filepath.Glob(filepath.Join(cache, "JNA", "temp", "jna*.tmp"))
+	for _, f := range files {
+		if fi, err := os.Stat(f); err == nil && time.Since(fi.ModTime()) > jnaTempAge {
+			_ = os.Remove(f)
+		}
+	}
 }
 
 // companionReadyWait is how long a starting engine has to print its port:
@@ -1022,9 +1047,13 @@ type spiderReply struct {
 	Stage  flexString      `json:"stage"`
 }
 
-// spiderCall runs one spider method in the companion and returns the
-// method's JSON payload (TVBox's homeContent/categoryContent/... shape).
+// spiderCall runs one spider method, in the companion unless the site needs
+// no engine, and returns the method's JSON payload (TVBox's
+// homeContent/categoryContent/... shape).
 func (c *Client) spiderCall(ctx context.Context, site Site, method string, fields map[string]string) ([]byte, error) {
+	if site.IsJSSpider() {
+		return c.jsSpiders().call(ctx, site, method, fields)
+	}
 	if !c.companionReady() {
 		return nil, ErrUnsupportedType3
 	}
@@ -1393,7 +1422,7 @@ func (c *Client) CompanionDownloadURL(ctx context.Context) (string, error) {
 }
 
 // CompanionLatestVersion returns the latest official engine release version
-// from the engine manifest (e.g. "1.3.3").
+// from the engine manifest (e.g. "1.6.1").
 func (c *Client) CompanionLatestVersion(ctx context.Context) (string, error) {
 	p, err := c.officialEngine(ctx)
 	return p.Version, err

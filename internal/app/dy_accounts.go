@@ -77,7 +77,7 @@ func douyinLoginsExport(root string) []byte {
 }
 
 func (a *app) saveAccounts() {
-	if err := a.c.SaveAccounts(a.accounts); err != nil {
+	if err := a.hostApp().defaultClient().SaveAccounts(*a.accts()); err != nil {
 		a.toast = "账号列表没保存：" + err.Error()
 	}
 }
@@ -86,7 +86,7 @@ func (a *app) saveAccounts() {
 // login: the page goes, and the next opens in session's data.
 func (a *app) enterSession(session string) {
 	a.resetAccount()
-	a.accounts.Current = session
+	a.accts().Current = session
 	a.web.session.Store(douyinSession(session))
 	a.saveAccounts()
 }
@@ -96,7 +96,7 @@ func (a *app) enterSession(session string) {
 // which load anew for the next. The next account opens as a launch does, on
 // the settings' 默认首页 (#836).
 func (a *app) resetAccount() {
-	a.acctGen++
+	a.acctGen = a.nextAcctGen()
 	a.stopDMWatch()
 	a.signedIn = false
 	if !a.isTikTok() && len(a.pages) > 0 {
@@ -110,7 +110,7 @@ func (a *app) resetAccount() {
 			}
 		}
 		a.pages, a.mineFrom, a.sheet, a.notes, a.dms = []*page{r}, nil, nil, nil, nil
-		for _, p := range []*page{a.feed, a.appFeed, a.follow, a.friends, a.live, a.drama} {
+		for _, p := range []*page{a.feed, a.appFeed, a.nearby, a.follow, a.friends, a.live, a.drama} {
 			if p != nil {
 				a.empty(p)
 			}
@@ -132,7 +132,7 @@ func (a *app) resetAccount() {
 		a.watchTimer.Stop()
 		a.watchTimer = nil
 	}
-	a.web.destroy()
+	a.dyWeb().destroy()
 	if !a.isTikTok() && len(a.pages) > 0 {
 		a.fill()
 	}
@@ -141,18 +141,23 @@ func (a *app) resetAccount() {
 // rememberAccount keeps me as the account of the session in use, the
 // login from before accounts the first time it loads.
 func (a *app) rememberAccount(me dy.User) {
-	if a.host != nil {
+	if a.host != nil && a.dyUse == nil {
 		return // the first window did
 	}
-	for _, s := range a.accounts.Remember(me) {
-		go clearDouyinSession(s) // the same account, logged in again elsewhere
-	}
+	accs := a.accts()
+	was := accs.Current
+	accs.Current = a.acctSession()
+	dropped := accs.Remember(me)
+	accs.Current = was
 	a.saveAccounts()
+	for _, s := range dropped {
+		forgetAccount(a, s) // the same account, logged in again elsewhere
+	}
 }
 
 // accountBusy tells, and says, that the login is changing already.
 func (a *app) accountBusy() bool {
-	if a.acctBusy || a.loginOpen {
+	if a.acctBusy || a.hostApp().acctBusy || a.loginOpen {
 		a.toast = "账号正在切换，请稍候"
 		return true
 	}
@@ -163,7 +168,11 @@ func (a *app) accountBusy() bool {
 // ended, as Douyin ends logins, shows the login to scan it again, and the
 // account before comes back if that closes without one.
 func (a *app) switchAccount(session string) {
-	if session == a.accounts.Current || a.accountBusy() {
+	if session == a.acctSession() || a.accountBusy() {
+		return
+	}
+	if a.browser.on {
+		a.switchTabAccount(session)
 		return
 	}
 	a.acctBusy = true
@@ -224,6 +233,10 @@ func (a *app) addAccount() {
 	if a.accountBusy() {
 		return
 	}
+	if a.browser.on {
+		a.switchTabAccount(a.accts().NewSession())
+		return
+	}
 	a.acctBusy = true
 	back, session := a.accounts.Current, a.accounts.NewSession()
 	go func() {
@@ -246,12 +259,19 @@ func (a *app) addAccount() {
 // closes: logged in, the account stays; not, the one before comes back, and
 // the session tried, holding no account, is cleared.
 func (a *app) settleAccountLogin() {
-	if a.acctBack == nil || a.loginOpen || a.acctBusy {
+	if a.acctBack == nil || a.loginOpen || a.acctBusy || a.browser.on && a.mode != modeDouyin {
 		return
 	}
 	back := *a.acctBack
 	a.acctBack = nil
 	if a.signedIn {
+		return
+	}
+	if l := a.dyUse; l != nil {
+		a.switchTabAccount(back)
+		if !a.accts().Saved(l.session) {
+			a.hostApp().dropLogin(l, nil)
+		}
 		return
 	}
 	if tried := a.accounts.Current; !a.accounts.Saved(tried) && tried != "" {
@@ -263,16 +283,16 @@ func (a *app) settleAccountLogin() {
 // removeAccount forgets the account of session, and its login. The one in
 // use logs out, and the first account left, if any, takes its place.
 func (a *app) removeAccount(session string) {
-	if session == a.accounts.Current {
+	if session == a.acctSession() {
 		a.logout()
 		return
 	}
 	if a.accountBusy() {
 		return
 	}
-	a.accounts.Remove(session)
+	a.accts().Remove(session)
 	a.saveAccounts()
-	go clearDouyinSession(session)
+	forgetAccount(a, session)
 }
 
 // accountSwitcher lists the accounts kept, under the card of the one in
@@ -283,7 +303,7 @@ func (a *app) accountSwitcher(c *ui.Context) {
 		return
 	}
 	ui.Box(c).Height(1).Background(pal.hairline).Margin(2, 0, 2, 0)
-	for _, acc := range a.accounts.List {
+	for _, acc := range a.accts().List {
 		a.accountChoice(c, acc)
 	}
 	b := ui.ButtonBase(c.Key("acc:add")).Row().Height(32).PaddingX(8).Gap(8).Radius(8).
@@ -315,7 +335,7 @@ func (a *app) accountSwitcher(c *ui.Context) {
 }
 
 func (a *app) accountChoice(c *ui.Context, acc dy.Account) {
-	current := acc.Session == a.accounts.Current
+	current := acc.Session == a.acctSession()
 	ui.Row(c).Gap(2).AlignItems(ui.Center).Children(func() {
 		b := ui.ButtonBase(c.Key("acc:use:" + acc.Session)).Row().Height(34).PaddingX(8).Gap(9).Radius(8).
 			AlignItems(ui.Center).FocusRing(false).Label(tl(onOff(current, "当前账号 ", "切换到 ") + acc.Name)).

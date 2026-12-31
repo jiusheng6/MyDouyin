@@ -628,7 +628,7 @@ func (a *app) biliPlaylistDrawerBody(c *ui.Context, b *biliApp, bp *biliPlayer) 
 				ui.Text(c, tl(biliClock(v.Duration))).FontSize(11.5).TextColor(pal.faint).SingleLine()
 			}
 		}
-		if a.biliSideRow(c, b, bp, "bpl:"+v.BVID, biliFirstNonEmpty(v.Title, v.BVID), v.Cover, v.Duration, active, func() {
+		if a.biliSideRow(c, b, bp, "bpl:"+v.BVID, v.BVID, biliFirstNonEmpty(v.Title, v.BVID), v.Cover, v.Duration, active, func() {
 			if pl.source != biliPlaylistWatchLater {
 				note()
 				return

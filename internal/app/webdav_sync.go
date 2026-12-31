@@ -13,11 +13,11 @@ import (
 	"strings"
 	"time"
 
-	"douyin/internal/atomicfile"
 	"douyin/internal/comic"
 	"douyin/internal/companion"
 	"douyin/internal/davsync"
 	"douyin/internal/dy"
+	"douyin/internal/securestore"
 	"douyin/internal/xm"
 
 	"github.com/egoist/mygo"
@@ -108,7 +108,7 @@ func (a *app) syncedLogins(ctx context.Context, pluginIDs []string, fanqie bool)
 	if err != nil {
 		return nil, err
 	}
-	raw, err := os.ReadFile(filepath.Join(filepath.Dir(a.settingsFile), dy.LoginsFile))
+	raw, err := securestore.ReadFile(filepath.Join(filepath.Dir(a.settingsFile), dy.LoginsFile))
 	if err != nil {
 		return exp.Files, nil
 	}
@@ -163,17 +163,14 @@ func (a *app) editDoc(rel string, edit func([]byte) []byte) error {
 		}
 	}
 	file := filepath.Join(filepath.Dir(a.settingsFile), filepath.FromSlash(strings.TrimPrefix(rel, "Douyin/")))
-	b, err := os.ReadFile(file)
+	b, err := securestore.ReadFile(file)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	if b = edit(b); b == nil {
 		return nil
 	}
-	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
-		return err
-	}
-	return atomicfile.Write(file, b, 0o600)
+	return securestore.WriteFile(file, b)
 }
 
 // showSyncedDoc has the lists on screen read what sync changed.

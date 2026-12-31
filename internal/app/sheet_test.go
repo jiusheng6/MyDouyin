@@ -99,8 +99,7 @@ func TestStepKeepsSheetTabAndFeeds(t *testing.T) {
 
 	step := func(want string) {
 		t.Helper()
-		a.lastNav = time.Time{}
-		a.step(1)
+		a.moveVideo(p, p.idx+1, 1, time.Time{}) // 合集 on screen, the wheel would stay in it (#1821)
 		if a.sheet == nil || a.sheet.v.ID != want {
 			t.Fatalf("after a step: sheet %+v, want %s", a.sheet, want)
 		}

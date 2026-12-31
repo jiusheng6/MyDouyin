@@ -7,6 +7,7 @@ func init() {
 	enText["收起分组"] = "Fold group"
 	enText["展开全部分组"] = "Unfold all groups"
 	enText["收起全部分组"] = "Fold all groups"
+	enText["拖动调整分组顺序，右键有更多操作"] = "Drag to reorder groups. Right-click for more."
 	enText["直播大厅"] = "Live hall"
 	enText["打开直播大厅"] = "Open the live hall"
 	enText["搜索直播大厅"] = "Search the live hall"

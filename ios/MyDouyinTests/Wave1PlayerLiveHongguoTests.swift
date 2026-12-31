@@ -64,11 +64,12 @@ final class Wave1PlayerLiveHongguoTests: XCTestCase {
             XCTAssertFalse(vc.isDramaControlsHidden, "second single tap restores control chrome")
             XCTAssertFalse(vc.isCurrentPagePaused)
 
-            // Bottom quick-action control bar exposes all 6 controls without overlap.
+            // Bottom quick-action control bar exposes all 7 controls without overlap.
             let bar = try XCTUnwrap(findView(id: "shortFeed.dramaControlBar", in: vc.view))
             XCTAssertFalse(bar.isHidden)
             let ids = [
                 "shortFeed.dramaPlayPause",
+                "shortFeed.dramaLock",
                 "shortFeed.dramaDanmakuToggle",
                 "shortFeed.dramaDanmakuSettings",
                 "shortFeed.dramaQuality",
@@ -152,6 +153,72 @@ final class Wave1PlayerLiveHongguoTests: XCTestCase {
         await waitFor("the bar gone again", in: window) { progress() == 0 }
         let relaunched = AppStore(repository: MockMediaRepository.shared, defaults: try XCTUnwrap(UserDefaults(suiteName: "DouyinHarness")))
         XCTAssertTrue(relaunched.settings.hidesHongguoProgress)
+    }
+
+    /// #1735: 倍速 is a tap away over the video, and what is picked there ends with the video.
+    func testASpeedPickedOverAVideoIsForThatVideoAlone() async throws {
+        let harness = try DouyinHarness()
+        let clip = try await DouyinHarness.clip()
+        defer { try? FileManager.default.removeItem(at: clip) }
+        MockURLProtocol.route("/api/v1/play", 200, Data(#"{"sessionId":"s","source":"douyin","id":"v","streamUrl":"\#(clip.absoluteString)","streamType":"progressive","danmaku":{},"actions":{}}"#.utf8))
+        harness.store.settings.defaultSpeed = 1.25
+        let feed = ShortFeedViewController(items: ["a", "b"].map { harness.card($0) }, embedded: true, store: harness.store, router: harness.router)
+        let window = harness.show(feed)
+        defer { window.isHidden = true }
+        func rate() -> Float? {
+            feed.view.shown(PlayerVideoView.self).compactMap { $0.playerLayer.player?.rate }.first { $0 > 0 }
+        }
+        func pill() -> UIButton? {
+            feed.view.shown(UICollectionViewCell.self).first { $0.convert($0.bounds, to: window).minY == 0 }.flatMap { findButton(id: "shortFeed.speed", in: $0) }
+        }
+        await waitFor("默认播放倍速", in: window) { rate() == 1.25 }
+        XCTAssertEqual(pill()?.title(for: .normal), "1.25x")
+
+        pill()?.sendActions(for: .touchUpInside)
+        await waitFor("the speeds", in: window) { feed.presentedViewController is UIAlertController }
+        XCTAssertEqual((feed.presentedViewController as? UIAlertController)?.actions.map(\.title), ["0.75x", "1.0x", "1.25x（当前）", "1.5x", "2.0x", "取消"])
+        feed.dismiss(animated: false)
+        feed.pickPlaybackSpeed(2)
+        await waitFor("the picked speed", in: window) { rate() == 2 }
+        XCTAssertEqual(pill()?.title(for: .normal), "2.0x")
+        harness.store.settings.danmakuDensity = 0.3
+        XCTAssertEqual(pill()?.title(for: .normal), "2.0x", "another setting leaves it alone")
+
+        feed.scrollToPage(1, animated: false)
+        await waitFor("the next video at the default", in: window) { rate() == 1.25 && pill()?.title(for: .normal) == "1.25x" }
+        feed.scrollToPage(0, animated: false)
+        await waitFor("and so the first one again", in: window) { rate() == 1.25 && pill()?.title(for: .normal) == "1.25x" }
+        XCTAssertEqual(harness.store.settings.defaultSpeed, 1.25)
+    }
+
+    /// #1736: 锁屏 is over the picture; locked, nothing but the unlock key takes a touch, and the shell stays away.
+    func testLockingTheFeedLeavesOnlyTheUnlockKey() async throws {
+        let harness = try DouyinHarness()
+        let drama = harness.repository.card(CoreMediaCard(source: .hongguo, id: "s1", title: "追光", aspect: "3:4", durationSec: 90, totalEpisodes: 45))
+        for (items, kind, key) in [([harness.card("a"), harness.card("b")], SwipeFeedKind.shortVideo, "shortFeed.lock"), ([drama], .dramaRecommend, "shortFeed.dramaLock")] {
+            let feed = ShortFeedViewController(items: items, kind: kind, embedded: true, store: harness.store, router: harness.router)
+            var shellHidden = false
+            feed.onCleanScreenChanged = { shellHidden = $0 }
+            let window = harness.show(feed)
+            defer { window.isHidden = true }
+            await waitFor("the feed", in: window) { self.findButton(id: key, in: feed.view)?.window != nil }
+            let at = { (x: CGFloat, y: CGFloat) in window.hitTest(CGPoint(x: x, y: y), with: nil) }
+            let feedTakes = at(195, 300)
+
+            try XCTUnwrap(findButton(id: key, in: feed.view)).sendActions(for: .touchUpInside)
+            XCTAssertTrue(feed.isScreenLocked && shellHidden && feed.isDramaControlsHidden)
+            XCTAssertFalse(feed.gestureRecognizerShouldBegin(UIPinchGestureRecognizer()))
+            window.layoutIfNeeded()
+            let shield = try XCTUnwrap(at(195, 300))
+            XCTAssertFalse(shield === feedTakes)
+            for y: CGFloat in [60, 500, 830] { XCTAssertTrue(at(350, y) === shield, "\(y)") }
+            let unlock = try XCTUnwrap(at(37, 422) as? UIButton)
+            XCTAssertEqual(unlock.accessibilityLabel, "解锁屏幕")
+
+            unlock.sendActions(for: .touchUpInside)
+            XCTAssertFalse(feed.isScreenLocked || shellHidden || feed.isDramaControlsHidden)
+            XCTAssertTrue(at(195, 300) === feedTakes)
+        }
     }
 
     func testDouyinShortVideoKeepsSingleTapPauseAndHidesDramaControlBar() throws {
@@ -285,6 +352,61 @@ final class Wave1PlayerLiveHongguoTests: XCTestCase {
         let compactTexts = visibleLabelTexts(in: compactCell.contentView)
         XCTAssertTrue(compactTexts.contains("共2季"), "compact row must show 共2季: \(compactTexts)")
         XCTAssertTrue(compactTexts.contains("继续观看"), "compact row must show watch status pill: \(compactTexts)")
+    }
+
+    /// #1753: a 红果 title shows its season whole on two lines, or on the line below when even those cut it, and the
+    /// posters of a row stay one height.
+    func testHongguoPostersAlwaysNameTheirSeason() throws {
+        let titles = ["持械入宋：第十季", "全球终考第四季", "非遗游神：我扮神明的那些年重生归来后我无敌于天下第三季"]
+        let repo = CoreMediaRepository(client: try makeClient())
+        let cards = titles.map { repo.card(CoreMediaCard(source: .hongguo, id: $0, title: $0, subtitle: "TOP 16", totalEpisodes: 104)) }
+        let expected = ["TOP 16", "TOP 16", "第三季 · TOP 16"]
+        let row = UIStackView()
+        row.alignment = .top
+        row.spacing = 10
+        row.backgroundColor = Theme.canvas
+
+        func fit(_ cell: UICollectionViewCell, width: CGFloat) -> CGSize {
+            let size = cell.contentView.systemLayoutSizeFitting(
+                CGSize(width: width, height: 0), withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel
+            )
+            cell.frame = CGRect(origin: .zero, size: size)
+            cell.widthAnchor.constraint(equalToConstant: size.width).isActive = true
+            cell.heightAnchor.constraint(equalToConstant: size.height).isActive = true
+            row.addArrangedSubview(cell)
+            cell.layoutIfNeeded()
+            return size
+        }
+
+        let posters = cards.map { card in
+            let cell = DramaPosterCardCell()
+            cell.configure(with: card, aspectOverride: .portrait)
+            return cell
+        }
+        let heights = posters.map { fit($0, width: 112).height }
+        XCTAssertEqual(Set(heights).count, 1, "\(heights)")
+        for (cell, meta) in zip(posters, expected) {
+            XCTAssertTrue(visibleLabelTexts(in: cell.contentView).contains(meta), "\(visibleLabelTexts(in: cell.contentView))")
+        }
+        let ranked = RankedPosterCardCell()
+        ranked.configure(with: cards[2], rank: 1)
+        _ = fit(ranked, width: 154)
+        XCTAssertTrue(visibleLabelTexts(in: ranked.contentView).contains { $0.hasPrefix("第三季") })
+
+        let compact = cards[1...2].map { card in
+            let cell = HongguoCompactRowCell()
+            cell.configure(with: card)
+            return fit(cell, width: 361).height
+        }
+        XCTAssertEqual(compact[0], 94, accuracy: 0.5)
+        XCTAssertGreaterThan(compact[1], compact[0], "a second title line makes the row taller, not overflow it")
+
+        row.frame.size = row.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize)
+        row.layoutIfNeeded()
+        let shot = XCTAttachment(image: UIGraphicsImageRenderer(bounds: row.bounds).image { row.layer.render(in: $0.cgContext) })
+        shot.name = "1753-ios"
+        shot.lifetime = .keepAlways
+        add(shot)
     }
 
     func testDramaEpisodeSheetShowsSeasonBarFromMultiSeasonRoutesAndSwitchesSeasons() throws {

@@ -102,6 +102,19 @@ func biliCDNLabel(n biliCDNSample, now time.Time) string {
 
 func (a *app) biliCDNSection(s *settingsUI) {
 	x, c := &a.biliCDN, s.c
+	p := a.biliAccelPrefs()
+	s.row("多线程加速", "多条连接、多个节点同时下载，从下一个视频起生效，也可在播放栏「加速」里切换", func() {
+		if ui.Switch(c.Key("biliAccelOn"), &p.On).Label(tl("多线程加速开关")).Changed() {
+			a.saveBiliAccel(p)
+		}
+	})
+	if p.On {
+		s.row("大陆 CDN 节点扩展", "加入 B 站官方镜像节点，播放偶尔卡顿时可开启，从下一个视频起生效", func() {
+			if ui.Switch(c.Key("biliAccelMirrors"), &p.Mirrors).Label(tl("大陆 CDN 节点扩展开关")).Changed() {
+				a.saveBiliAccel(p)
+			}
+		})
+	}
 	s.disclosure("bili-cdn", "CDN 节点测速与优选", "逐条测试，每个节点最多 32 KiB。加速时优先使用可用节点，记录有效期为 48 小时。", "", false, &x.open, func() {
 		p := a.biliAccelPrefs()
 		now := time.Now()

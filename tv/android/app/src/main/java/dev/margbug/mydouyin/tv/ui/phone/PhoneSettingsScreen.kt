@@ -39,8 +39,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -48,7 +50,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
+import dev.margbug.mydouyin.tv.image.SaveNaming
 import dev.margbug.mydouyin.tv.BuildConfig
+import dev.margbug.mydouyin.tv.R
 import dev.margbug.mydouyin.tv.core.CoreClient
 import dev.margbug.mydouyin.tv.core.Health
 import dev.margbug.mydouyin.tv.core.TvUpdate
@@ -62,6 +66,7 @@ import dev.margbug.mydouyin.tv.ui.Page
 import dev.margbug.mydouyin.tv.ui.SettingsCategory
 import dev.margbug.mydouyin.tv.ui.RELEASE_PAGE
 import dev.margbug.mydouyin.tv.ui.UpdateUi
+import dev.margbug.mydouyin.tv.ui.fittingUiScale
 import dev.margbug.mydouyin.tv.ui.releaseSourceLabel
 import dev.margbug.mydouyin.tv.ui.appVersionLine
 import dev.margbug.mydouyin.tv.ui.companionSyncTime
@@ -86,6 +91,7 @@ import dev.margbug.mydouyin.tv.ui.release
 import dev.margbug.mydouyin.tv.ui.sleepTimerSettingsSummary
 import dev.margbug.mydouyin.tv.ui.theme.AppThemeMode
 import dev.margbug.mydouyin.tv.ui.theme.LocalAccent
+import dev.margbug.mydouyin.tv.ui.uiScaleLabel
 import java.net.URI
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -197,7 +203,7 @@ private fun settingsDiagnosticsReport(vm: AppViewModel, coreSummary: String, hea
         内核接口: ${vm.client?.endpoint?.apiBaseUrl ?: "无"} | 伴侣在线: ${if (health?.companionOnline == true) "是" else "否"}
         图片缓存: $cacheLabel
         运行环境: Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}) · ${Build.MANUFACTURER} ${Build.MODEL}
-        外观主题: ${vm.themeMode.label} | 竖屏氛围光: ${onOff(!s.oledPureBlack)} | 屏幕方向: ${vm.touchOrientation.label}
+        外观主题: ${vm.themeMode.label} | 竖屏氛围光: ${onOff(!s.oledPureBlack)} | 屏幕方向: ${vm.touchOrientation.label} | 界面缩放: ${uiScaleLabel(vm.uiScale)}
         当前平台: ${vm.modeInfo().label} (${vm.mode.id}) | 默认启动: ${vm.modeInfo(s.defaultMode).label}
         平台可见: $visible/${all.size} | 新增默认隐藏: ${if (s.newModesDisabled) "是" else "否"}
         播放偏好: ${speedLabel(PlaybackController.normalizeDefaultSpeed(s.defaultSpeed))} | 连播:${onOff(s.autoplayNext)} | 跳片头:${onOff(s.skipIntroOutro)} | 响度均衡:${onOff(s.loudnessNorm)}
@@ -223,7 +229,7 @@ private fun settingsSubpageFor(category: SettingsCategory): SettingsSubpage? = w
 @Composable
 internal fun PhoneSettingsScreen(vm: AppViewModel) {
     val context = LocalContext.current
-    var subpage by rememberSaveable { mutableStateOf(settingsSubpageFor(vm.settingsCategory)) }
+    var subpage by rememberSaveable { mutableStateOf(vm.pendingSettingsSubpage ?: settingsSubpageFor(vm.settingsCategory)) }
     var picker by remember { mutableStateOf<SettingsPicker?>(null) }
     val listState = rememberLazyListState()
     val maintenance = remember { SettingsMaintenance(context.applicationContext) }
@@ -233,6 +239,10 @@ internal fun PhoneSettingsScreen(vm: AppViewModel) {
         val target = vm.pendingSettingsCategoryFocus ?: return@LaunchedEffect
         subpage = settingsSubpageFor(target)
         vm.pendingSettingsCategoryFocus = null
+    }
+    LaunchedEffect(vm.pendingSettingsSubpage) {
+        subpage = vm.pendingSettingsSubpage ?: return@LaunchedEffect
+        vm.pendingSettingsSubpage = null
     }
 
     LaunchedEffect(vm.client) {
@@ -260,6 +270,7 @@ internal fun PhoneSettingsScreen(vm: AppViewModel) {
                 SettingsSubpage.GESTURES -> PhoneQuadrantSettingsPage(vm, pop, openPicker)
                 SettingsSubpage.LOCKS -> PhonePlatformLocksPage(vm, pop)
                 SettingsSubpage.INCOGNITO -> PhoneIncognitoSourcesPage(vm, pop)
+                SettingsSubpage.SAVE_NAMING -> PhoneSaveNamingPage(vm, pop)
             }
         }
     }
@@ -344,6 +355,11 @@ private fun SettingsMainList(
                         onSelect = vm::chooseThemeMode,
                     )
                 }
+                PhoneHairlineDivider()
+                val smallestWidth = LocalConfiguration.current.smallestScreenWidthDp
+                SettingsValueRow(PhoneIcons.Maximize, "界面缩放", uiScaleLabel(fittingUiScale(vm.uiScale, smallestWidth))) {
+                    openPicker(uiScalePicker(vm, smallestWidth))
+                }
                 if (LocalTouchLayout.current == TouchLayout.Phone) {
                     PhoneHairlineDivider()
                     SettingsSwitchRow(
@@ -425,7 +441,24 @@ private fun SettingsMainList(
                 PhoneHairlineDivider()
                 SettingsValueRow(PhoneIcons.EyeOff, SettingsSubpage.INCOGNITO.title, incognitoSourcesSummary(s)) { push(SettingsSubpage.INCOGNITO) }
                 PhoneHairlineDivider()
-                SettingsSwitchRow(PhoneIcons.SkipForward, "自动连播下一集", s.autoplayNext) { on -> set { it.copy(autoplayNext = on) } }
+                SettingsSwitchRow(
+                    PhoneIcons.SkipForward, "自动连播下一集", s.autoplayNext, subtitle = "B 站和 YouTube 接着播列表里的下一个视频",
+                ) { on -> set { it.copy(autoplayNext = on) } }
+                PhoneHairlineDivider()
+                SettingsSwitchRow(
+                    PhoneIcons.Refresh, "随机连播", s.autoNextShuffle, enabled = s.autoplayNext,
+                    subtitle = "B 站和 YouTube 从列表里随机挑下一个，关闭则按顺序",
+                ) { on -> set { it.copy(autoNextShuffle = on) } }
+                PhoneHairlineDivider()
+                SettingsSwitchRow(
+                    PhoneIcons.Pause, stringResource(R.string.dy_pause_at_end), s.douyinPauseAtEnd,
+                    subtitle = stringResource(R.string.dy_pause_at_end_hint),
+                ) { on -> set { it.copy(douyinPauseAtEnd = on) } }
+                PhoneHairlineDivider()
+                SettingsSwitchRow(
+                    PhoneIcons.More, stringResource(R.string.dy_compact_rail), s.douyinCompactRail,
+                    subtitle = stringResource(R.string.dy_compact_rail_hint),
+                ) { on -> set { it.copy(douyinCompactRail = on) } }
                 PhoneHairlineDivider()
                 SettingsSwitchRow(
                     PhoneIcons.Sliders,
@@ -505,6 +538,15 @@ private fun SettingsMainList(
                         vm.openPluginSettings(info.id)
                     }
                 }
+            }
+        }
+
+        item(key = "group-save") {
+            PhoneSectionGroup(title = "保存到相册") {
+                SettingsValueRow(
+                    PhoneIcons.Download, SettingsSubpage.SAVE_NAMING.title, if (vm.saveNaming == SaveNaming()) "默认" else "自定义",
+                    subtitle = "视频、图片和封面的文件名格式",
+                ) { push(SettingsSubpage.SAVE_NAMING) }
             }
         }
 

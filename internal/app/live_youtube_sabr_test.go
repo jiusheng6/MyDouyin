@@ -26,8 +26,8 @@ func (s *liveSABRTestService) LiveWatch(ctx context.Context, id string) (*yt.Wat
 	return s.ws, nil
 }
 
-func liveSABRTestSession(tv bool) *yt.WatchSession {
-	return &yt.WatchSession{VideoID: "live0000001", IsLive: true, TVClient: tv,
+func liveSABRTestSession() *yt.WatchSession {
+	return &yt.WatchSession{VideoID: "live0000001", IsLive: true,
 		ClientVersion: "test-version", ServerABRURL: "https://rr1.googlevideo.com/sabr?n=original", UstreamerConfig: []byte{1},
 		Formats: []yt.Format{
 			{Itag: 137, IsVideo: true, MimeType: "video/mp4", Codecs: "avc1", Height: 1080},
@@ -48,6 +48,9 @@ func (*liveSigningPage) EvalContext(ctx context.Context, _ string) (any, error) 
 func TestMyLiveConcurrentSABRSigning(t *testing.T) {
 	t.Parallel()
 	a := newYTReadyTestApp(t)
+	a.prepareYTSABR = func(ctx context.Context, _ yt.Service, ws *yt.WatchSession) (string, []byte, error) {
+		return ws.ServerABRURL, nil, ctx.Err()
+	}
 	page := &liveSigningPage{}
 	const js = "https://www.youtube.com/s/player/test/base.js"
 	a.ytWeb.v = &ytSigningView{Page: func() ytSigningPage { return page }, Destroy: func() {}}
@@ -55,7 +58,7 @@ func TestMyLiveConcurrentSABRSigning(t *testing.T) {
 	var wg sync.WaitGroup
 	for _, id := range []string{"live0000001", "live0000002", "live0000003", "live0000004"} {
 		wg.Go(func() {
-			ws := liveSABRTestSession(true)
+			ws := liveSABRTestSession()
 			ws.VideoID, ws.PlayerJSURL = id, js
 			svc := &liveSABRTestService{stubYTService: &stubYTService{}, ws: ws}
 			opts, err := a.liveYouTubeSABROptions(t.Context(), svc, ws, "auto")
@@ -76,73 +79,68 @@ func TestMyLiveConcurrentSABRSigning(t *testing.T) {
 
 func TestMyLiveYouTubeSABROptionsAndReload(t *testing.T) {
 	t.Parallel()
-	for _, tv := range []bool{false, true} {
-		ws := liveSABRTestSession(tv)
-		svc := &liveSABRTestService{stubYTService: &stubYTService{watchFn: func(context.Context, string) (*yt.WatchSession, error) {
-			t.Fatal("ordinary Watch used")
-			return nil, nil
-		}}, ws: ws}
-		a := &app{prepareYTSABR: func(ctx context.Context, _ yt.Service, got *yt.WatchSession) (string, []byte, error) {
-			return got.ServerABRURL, []byte("web-po"), ctx.Err()
-		}}
-		opts, err := a.liveYouTubeSABROptions(t.Context(), svc, ws, "auto")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if opts.Headers["Origin"] != "https://www.youtube.com" {
-			t.Fatal("live source lost the service's media request headers")
-		}
-		s := opts.SABR
-		if !s.Live || s.Video.Itag != 137 || s.Audio == nil || s.Audio.Itag != 140 || s.ClientVersion != ws.ClientVersion {
-			t.Fatal("live source identity/formats lost")
-		}
-		if tv && (s.ClientNameID != 7 || s.OnMintPo != nil || len(s.PoToken) != 0) {
-			t.Fatal("TV source carries WEB identity/token")
-		}
-		if !tv && (s.ClientNameID != 1 || s.OnMintPo == nil || string(s.PoToken) != "web-po") {
-			t.Fatal("WEB preparation lost")
-		}
-		r, err := s.OnReload(t.Context(), false)
-		if err != nil || svc.reloads != 1 || r.StreamingURL != ws.ServerABRURL || (tv && len(r.PoToken) != 0) {
-			t.Fatal("live reload failed")
-		}
-		ctx, cancel := context.WithCancel(t.Context())
-		cancel()
-		if _, err := s.OnReload(ctx, false); !errors.Is(err, context.Canceled) {
-			t.Fatal("reload ignored cancellation")
-		}
-		for _, change := range []func(*yt.WatchSession){
-			func(s *yt.WatchSession) { s.ServerABRURL = "https://outside.example/sabr" },
-			func(s *yt.WatchSession) { s.ServerABRURL = "http://rr1.googlevideo.com/sabr" },
-			func(s *yt.WatchSession) { s.UstreamerConfig = nil },
-			func(s *yt.WatchSession) { s.Formats = s.Formats[1:] },
-			func(s *yt.WatchSession) { s.Formats = s.Formats[:3] },
-		} {
-			next := *ws
-			change(&next)
-			svc.ws = &next
-			if _, err := s.OnReload(t.Context(), false); err == nil {
-				t.Fatal("accepted incompatible or untrusted reload")
-			}
-		}
-		replay := *ws
-		replay.IsLive = false
-		svc.ws = &replay
+	ws := liveSABRTestSession()
+	svc := &liveSABRTestService{stubYTService: &stubYTService{watchFn: func(context.Context, string) (*yt.WatchSession, error) {
+		t.Fatal("ordinary Watch used")
+		return nil, nil
+	}}, ws: ws}
+	a := &app{prepareYTSABR: func(ctx context.Context, _ yt.Service, got *yt.WatchSession) (string, []byte, error) {
+		return got.ServerABRURL, []byte("web-po"), ctx.Err()
+	}}
+	opts, err := a.liveYouTubeSABROptions(t.Context(), svc, ws, "auto")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if opts.Headers["Origin"] != "https://www.youtube.com" {
+		t.Fatal("live source lost the service's media request headers")
+	}
+	s := opts.SABR
+	if !s.Live || s.Video.Itag != 137 || s.Audio == nil || s.Audio.Itag != 140 || s.ClientVersion != ws.ClientVersion {
+		t.Fatal("live source identity/formats lost")
+	}
+	if s.ClientNameID != 1 || s.OnMintPo == nil || string(s.PoToken) != "web-po" {
+		t.Fatal("WEB preparation lost")
+	}
+	r, err := s.OnReload(t.Context(), false)
+	if err != nil || svc.reloads != 1 || r.StreamingURL != ws.ServerABRURL {
+		t.Fatal("live reload failed")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := s.OnReload(ctx, false); !errors.Is(err, context.Canceled) {
+		t.Fatal("reload ignored cancellation")
+	}
+	for _, change := range []func(*yt.WatchSession){
+		func(s *yt.WatchSession) { s.ServerABRURL = "https://outside.example/sabr" },
+		func(s *yt.WatchSession) { s.ServerABRURL = "http://rr1.googlevideo.com/sabr" },
+		func(s *yt.WatchSession) { s.UstreamerConfig = nil },
+		func(s *yt.WatchSession) { s.Formats = s.Formats[1:] },
+		func(s *yt.WatchSession) { s.Formats = s.Formats[:3] },
+	} {
+		next := *ws
+		change(&next)
+		svc.ws = &next
 		if _, err := s.OnReload(t.Context(), false); err == nil {
-			t.Fatal("a replay replaced the selected live broadcast")
+			t.Fatal("accepted incompatible or untrusted reload")
 		}
-		other := *ws
-		other.VideoID = "other000001"
-		svc.ws = &other
-		if _, err := s.OnReload(t.Context(), false); err == nil {
-			t.Fatal("reload switched broadcasts")
-		}
+	}
+	replay := *ws
+	replay.IsLive = false
+	svc.ws = &replay
+	if _, err := s.OnReload(t.Context(), false); err == nil {
+		t.Fatal("a replay replaced the selected live broadcast")
+	}
+	other := *ws
+	other.VideoID = "other000001"
+	svc.ws = &other
+	if _, err := s.OnReload(t.Context(), false); err == nil {
+		t.Fatal("reload switched broadcasts")
 	}
 }
 
 func TestMyLiveYouTubeSABRCandidates(t *testing.T) {
 	t.Parallel()
-	p := livepkg.StreamPlan{Platform: livepkg.PlatformYouTube, HlsURL: "https://example.test/live.m3u8", DesktopSource: liveSABRTestSession(true)}
+	p := livepkg.StreamPlan{Platform: livepkg.PlatformYouTube, HlsURL: "https://example.test/live.m3u8", DesktopSource: liveSABRTestSession()}
 	c := buildLiveStreamCandidates(p, 0, false)
 	if len(c) != 2 || c[0].proto != "HLS" || c[1].proto != "SABR" || c[1].stage != 3 {
 		t.Fatal("SABR must follow HLS")
@@ -161,7 +159,7 @@ func TestMyLiveYouTubeSABRCandidates(t *testing.T) {
 
 func TestMyLiveYouTubeManualQualitySelectsExactVideo(t *testing.T) {
 	t.Parallel()
-	ws := liveSABRTestSession(true)
+	ws := liveSABRTestSession()
 	svc := &liveSABRTestService{stubYTService: &stubYTService{}, ws: ws}
 	a := &app{prepareYTSABR: func(_ context.Context, _ yt.Service, ws *yt.WatchSession) (string, []byte, error) {
 		return ws.ServerABRURL, nil, nil
@@ -193,7 +191,7 @@ func TestMyLiveYouTubeQualityChangeReopensAndClosesPreviousStream(t *testing.T) 
 		return ws.ServerABRURL, nil, nil
 	}
 	key := "youtube:UC1234567890123456789012"
-	plan := livepkg.StreamPlan{Platform: livepkg.PlatformYouTube, State: livepkg.StateLive, DesktopSource: liveSABRTestSession(true)}
+	plan := livepkg.StreamPlan{Platform: livepkg.PlatformYouTube, State: livepkg.StateLive, DesktopSource: liveSABRTestSession()}
 	var opened []*fakeLiveVideoPlayer
 	var itags []int
 	a.openLiveStream = func(_ context.Context, _ string, opts media.StreamOptions, _ bool) (players, error) {
@@ -232,7 +230,7 @@ func TestMyLiveYouTubeSABRFallback(t *testing.T) {
 	a.prepareYTSABR = func(_ context.Context, _ yt.Service, ws *yt.WatchSession) (string, []byte, error) {
 		return ws.ServerABRURL, nil, nil
 	}
-	ws := liveSABRTestSession(true)
+	ws := liveSABRTestSession()
 	env.backend.plans["youtube:UC1234567890123456789012"] = livepkg.StreamPlan{Platform: livepkg.PlatformYouTube, State: livepkg.StateLive, HlsURL: "https://example.test/fail.m3u8", DesktopSource: ws}
 	var calls int
 	a.openLiveStream = func(ctx context.Context, u string, opts media.StreamOptions, _ bool) (players, error) {

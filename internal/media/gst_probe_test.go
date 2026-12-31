@@ -87,3 +87,21 @@ func TestGstRegistryPathFollowsGStreamer(t *testing.T) {
 		}
 	}
 }
+
+func TestGstInspectHEVCSink(t *testing.T) {
+	const sink = "  SINK template: 'sink'\n    Availability: Always\n    Capabilities:\n      video/x-h264\n"
+	for _, tc := range []struct {
+		out  string
+		want bool
+	}{
+		{sink + "      video/x-h265\n", true},
+		{sink, false},
+		{sink + "      video/x-h265-extra\n", false},
+		{sink + "  SRC template: 'src'\n    Capabilities:\n      video/x-h265\n", false},
+		{"mppvideodec: Rockchip MPP video decoder\n", false},
+	} {
+		if got := gstInspectHEVCSink(tc.out); got != tc.want {
+			t.Errorf("gstInspectHEVCSink(%q) = %v, want %v", tc.out, got, tc.want)
+		}
+	}
+}

@@ -2,6 +2,7 @@ package live
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -534,6 +535,7 @@ type followStoreFile struct {
 	CustomGroups        []string  `json:"customGroups,omitempty"`
 	HiddenDefaultGroups []string  `json:"hiddenDefaultGroups,omitempty"`
 	CollapsedGroups     []string  `json:"collapsedGroups,omitempty"`
+	GroupOrder          []string  `json:"groupOrder,omitempty"`
 }
 
 type FollowStore struct {
@@ -543,6 +545,7 @@ type FollowStore struct {
 	customGroups        []string
 	hiddenDefaultGroups []string
 	collapsedGroups     []string // folded in the sidebar
+	groupOrder          []string // as moved by hand; groups not in it come after
 }
 
 func NewFollowStore(path string) (*FollowStore, error) {
@@ -584,7 +587,18 @@ func (st *FollowStore) takeLocked(data []byte) error {
 		st.channels[i].Group = st.channelGroup(st.channels[i].Group)
 	}
 	st.collapsedGroups = raw.CollapsedGroups
+	st.groupOrder = dedupGroups(raw.GroupOrder)
 	return nil
+}
+
+func (st *FollowStore) fileLocked() followStoreFile {
+	return followStoreFile{
+		Channels:            st.channels,
+		CustomGroups:        st.customGroups,
+		HiddenDefaultGroups: st.hiddenDefaultGroups,
+		CollapsedGroups:     st.collapsedGroups,
+		GroupOrder:          st.groupOrder,
+	}
 }
 
 // Rewrite has edit change the follows as their file has them. Nil from edit
@@ -592,7 +606,7 @@ func (st *FollowStore) takeLocked(data []byte) error {
 func (st *FollowStore) Rewrite(edit func([]byte) []byte) error {
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	raw, err := json.Marshal(followStoreFile{Channels: st.channels, CustomGroups: st.customGroups, HiddenDefaultGroups: st.hiddenDefaultGroups, CollapsedGroups: st.collapsedGroups})
+	raw, err := json.Marshal(st.fileLocked())
 	if err != nil {
 		return err
 	}
@@ -606,8 +620,8 @@ func (st *FollowStore) Rewrite(edit func([]byte) []byte) error {
 }
 
 func (st *FollowStore) Save() error {
-	st.mu.Lock()
-	defer st.mu.Unlock()
+	st.mu.RLock()
+	defer st.mu.RUnlock()
 	return st.saveLocked()
 }
 
@@ -615,13 +629,7 @@ func (st *FollowStore) saveLocked() error {
 	if st.path == "" {
 		return nil
 	}
-	snapshot := followStoreFile{
-		Channels:            st.channels,
-		CustomGroups:        st.customGroups,
-		HiddenDefaultGroups: st.hiddenDefaultGroups,
-		CollapsedGroups:     st.collapsedGroups,
-	}
-	return writeFollowFileAtomic(st.path, snapshot)
+	return writeFollowFileAtomic(st.path, st.fileLocked())
 }
 
 func writeFollowFileAtomic(path string, snapshot followStoreFile) error {
@@ -673,7 +681,37 @@ func (st *FollowStore) FindRoom(p Platform, roomID string) (Channel, bool) {
 func (st *FollowStore) Groups() []string {
 	st.mu.RLock()
 	defer st.mu.RUnlock()
-	return VisibleGroups(st.customGroups, st.hiddenDefaultGroups, st.channels)
+	return st.groupsLocked()
+}
+
+func (st *FollowStore) groupsLocked() []string {
+	groups := VisibleGroups(st.customGroups, st.hiddenDefaultGroups, st.channels)
+	place := func(g string) int {
+		if i := slices.Index(st.groupOrder, g); i >= 0 {
+			return i
+		}
+		return len(st.groupOrder)
+	}
+	slices.SortStableFunc(groups[1:], func(x, y string) int { return cmp.Compare(place(x), place(y)) }) // after 全部
+	return groups
+}
+
+// MoveGroup puts the group name where the group onto is, which makes way for it.
+func (st *FollowStore) MoveGroup(name, onto string) error {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	order := st.groupsLocked()[1:]
+	from, to := slices.Index(order, name), slices.Index(order, onto)
+	if from < 0 || to < 0 || from == to {
+		return nil
+	}
+	prev := st.groupOrder
+	st.groupOrder = slices.Insert(slices.Delete(order, from, from+1), to, name)
+	if err := st.saveLocked(); err != nil {
+		st.groupOrder = prev
+		return err
+	}
+	return nil
 }
 
 func (st *FollowStore) CustomGroups() []string {
@@ -688,7 +726,7 @@ func (st *FollowStore) SetCustomGroups(groups []string) error {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	next := st.visibleCustomGroups(groups)
-	if err := writeFollowFileAtomic(st.path, followStoreFile{st.channels, next, st.hiddenDefaultGroups, st.collapsedGroups}); err != nil {
+	if err := writeFollowFileAtomic(st.path, followStoreFile{st.channels, next, st.hiddenDefaultGroups, st.collapsedGroups, st.groupOrder}); err != nil {
 		return err
 	}
 	st.customGroups = next
@@ -803,10 +841,15 @@ func (st *FollowStore) editGroup(oldName, newName string) error {
 			collapsed[i] = newName
 		}
 	}
-	if err := writeFollowFileAtomic(st.path, followStoreFile{channels, custom, hidden, collapsed}); err != nil {
+	order := st.groupOrder
+	if i := slices.Index(order, oldName); newName != "" && i >= 0 {
+		order = slices.DeleteFunc(slices.Clone(order), func(g string) bool { return g == newName })
+		order[slices.Index(order, oldName)] = newName
+	}
+	if err := writeFollowFileAtomic(st.path, followStoreFile{channels, custom, hidden, collapsed, order}); err != nil {
 		return err
 	}
-	st.channels, st.customGroups, st.hiddenDefaultGroups, st.collapsedGroups = channels, custom, hidden, collapsed
+	st.channels, st.customGroups, st.hiddenDefaultGroups, st.collapsedGroups, st.groupOrder = channels, custom, hidden, collapsed, order
 	return nil
 }
 

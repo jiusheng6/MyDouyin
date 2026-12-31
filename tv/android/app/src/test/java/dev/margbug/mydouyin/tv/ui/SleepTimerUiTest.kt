@@ -296,7 +296,7 @@ class SleepTimerUiTest {
         composeRule.waitForIdle()
 
         // The share / more sheet carries the sleep timer.
-        composeRule.onNodeWithContentDescription("分享和更多").performClick()
+        composeRule.onNodeWithContentDescription("播放设置").performClick()
         composeRule.onNodeWithText("定时关闭").performClick()
         composeRule.waitForIdle()
         assertEquals(ModalKind.SLEEP_TIMER, (vm.remote as? RemoteState.Modal)?.kind)
@@ -304,7 +304,7 @@ class SleepTimerUiTest {
         composeRule.onNodeWithText("播完本集").performClick()
         composeRule.waitForIdle()
         assertEquals(SleepTimerState.EndOfEpisode, vm.sleepTimer.state)
-        composeRule.onNodeWithContentDescription("分享和更多").performClick()
+        composeRule.onNodeWithContentDescription("播放设置").performClick()
         composeRule.onNodeWithText("定时 · 播完本集").assertExists()
         composeRule.runOnIdle { vm.intent(UiIntent.PickedFromList) }
         composeRule.waitForIdle()
@@ -417,7 +417,7 @@ class SleepTimerUiTest {
         composeRule.runOnIdle {
             vm.intent(UiIntent.PlayShort)
             vm.playback.applyOpenedState(hgSession, PlayRequest(Mode.HONGGUO, "7701"), startAtSec = 0)
-            vm.onKey(KeyInput(RemoteKey.LEFT))
+            vm.onKey(KeyInput(RemoteKey.MENU))
         }
         composeRule.waitForIdle()
         assertEquals(ShortPhase.ACTION_DOCK, (vm.remote as? RemoteState.ShortFeed)?.phase)

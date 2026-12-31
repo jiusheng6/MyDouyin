@@ -242,6 +242,7 @@ type tvApp struct {
 	liveFiltered       tvLiveFilterCache
 	liveFilterBx       ui.Handle
 	liveList           ui.ListState
+	liveRail           ui.ListState
 	liveSearchMu       sync.RWMutex
 	liveSearchChannels map[string]tvbox.LiveChannel
 
@@ -1013,7 +1014,7 @@ func (t *tvApp) resetLive() {
 	t.liveLoading, t.liveLoaded, t.liveErr = false, false, ""
 	t.liveGroupIdx = 0
 	t.liveFilter = ""
-	t.liveList = ui.ListState{}
+	t.liveList, t.liveRail = ui.ListState{}, ui.ListState{}
 }
 
 // tvActivateSub makes sub the active subscription and loads its config.
@@ -2942,6 +2943,19 @@ func (t *tvApp) liveChannels() []tvbox.LiveChannel {
 	out := tvMatchLiveChannels(t.liveGroups, q)
 	t.liveFiltered = tvLiveFilterCache{filter: t.liveFilter, channels: out}
 	return out
+}
+
+// selectLiveGroupOf makes ch's group the active one, wherever ch was opened from.
+func (t *tvApp) selectLiveGroupOf(ch tvbox.LiveChannel) {
+	i := slices.IndexFunc(t.liveGroups, func(g tvbox.LiveGroup) bool { return g.Name == ch.Group })
+	if i < 0 || i == t.liveGroupIdx {
+		return
+	}
+	t.liveGroupIdx = i
+	t.liveRail.ScrollIntoView(i)
+	if t.liveFilter == "" {
+		t.liveList = ui.ListState{}
+	}
 }
 
 // --- External players ---

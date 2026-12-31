@@ -1,15 +1,28 @@
 {
   "id": "cctv",
-  "version": "0.1.1",
-  "name": "MyCCTV",
-  "label": "央视直播",
-  "aliases": ["cctv", "tvlive", "央视", "电视直播", "tv", "cntv"],
+  "version": "0.2.1",
+  "name": "MyTVLive",
+  "label": "电视直播",
+  "cardAspect": "16:9",
+  "aliases": [
+    "cctv",
+    "tvlive",
+    "央视",
+    "电视直播",
+    "tv",
+    "cntv",
+    "卫视",
+    "全国卫视",
+    "广东台",
+    "荔枝网",
+    "央视频"
+  ],
   "group": "live_hub",
   "accentColor": "#C8281E",
   "entry": "plugin.ts",
   "icon": "icon.svg",
   "iconPng": "icon.png",
-  "searchHint": "搜索频道名称、编号或节目名（如 CCTV-5、新闻、电影）…",
+  "searchHint": "搜索频道名称或节目名（如 CCTV-5、湖南卫视、广东珠江、体育新闻）…",
   "network": {
     "baseUrl": "https://api.cntv.cn",
     "proxyPolicy": "direct",
@@ -23,7 +36,17 @@
       "*.myalicdn.com",
       "*.wscdns.com",
       "*.volcfcdn.com",
-      "*.bdydns.com"
+      "*.bdydns.com",
+      "*.myhwcdn.cn",
+      "vdn.live.cntv.cn",
+      "capi.yangshipin.cn",
+      "csapi.yangshipin.cn",
+      "*.yangshipin.cn",
+      "*.ysp.cctv.cn",
+      "gdtv-api.gdtv.cn",
+      "*.gdtv.cn",
+      "*.itouchtv.cn",
+      "tcdn.itouchtv.cn"
     ],
     "imageReferer": "https://tv.cctv.com/"
   },
@@ -35,10 +58,38 @@
     "suggest"
   ],
   "channels": [
-    { "id": "home", "title": "推荐", "kind": "shelves" },
+    {
+      "id": "home",
+      "title": "推荐",
+      "kind": "shelves"
+    },
     {
       "id": "all",
       "title": "全部频道",
+      "kind": "grid",
+      "filters": [
+        {
+          "key": "category",
+          "label": "分类",
+          "options": [
+            { "value": "", "label": "全部" },
+            { "value": "weishi", "label": "全国卫视" },
+            { "value": "gd", "label": "广东地方台" },
+            { "value": "radio", "label": "广东广播" },
+            { "value": "news", "label": "综合新闻" },
+            { "value": "ent", "label": "综艺影视" },
+            { "value": "sports", "label": "体育" },
+            { "value": "doc", "label": "纪实科教" },
+            { "value": "kids", "label": "少儿" },
+            { "value": "intl", "label": "国际" },
+            { "value": "uhd", "label": "超高清" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "cctv",
+      "title": "央视",
       "kind": "grid",
       "filters": [
         {
@@ -56,12 +107,50 @@
           ]
         }
       ]
+    },
+    {
+      "id": "weishi",
+      "title": "卫视",
+      "kind": "grid"
+    },
+    {
+      "id": "gd",
+      "title": "广东台",
+      "kind": "grid",
+      "filters": [
+        {
+          "key": "category",
+          "label": "分类",
+          "options": [
+            { "value": "", "label": "全部" },
+            { "value": "gd", "label": "广东电视" },
+            { "value": "radio", "label": "广东广播" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "radio",
+      "title": "广播",
+      "kind": "grid"
     }
   ],
   "routes": [
-    { "id": "auto", "name": "智能优选", "providerId": "" },
-    { "id": "primary", "name": "主线路", "providerId": "primary" },
-    { "id": "fallback", "name": "备用线路", "providerId": "fallback" }
+    {
+      "id": "auto",
+      "name": "智能优选",
+      "providerId": ""
+    },
+    {
+      "id": "primary",
+      "name": "主线路",
+      "providerId": "primary"
+    },
+    {
+      "id": "fallback",
+      "name": "备用线路",
+      "providerId": "fallback"
+    }
   ],
   "catalogFilters": [
     {
@@ -69,6 +158,9 @@
       "label": "分类",
       "options": [
         { "value": "", "label": "全部" },
+        { "value": "weishi", "label": "全国卫视" },
+        { "value": "gd", "label": "广东地方台" },
+        { "value": "radio", "label": "广东广播" },
         { "value": "news", "label": "综合新闻" },
         { "value": "ent", "label": "综艺影视" },
         { "value": "sports", "label": "体育" },
@@ -80,9 +172,23 @@
     }
   ],
   "open": {
-    "urlHosts": ["tv.cctv.com"],
-    "idPattern": "\\b(cctv(?:5plus|jilu|child|4k|europe|america|1[0-7]|[1-9]))\\b",
-    "idQueryParams": ["id", "channel", "c"],
-    "searchQueryParams": ["q", "query"]
+    "urlHosts": [
+      "tv.cctv.com",
+      "www.yangshipin.cn",
+      "yangshipin.cn",
+      "www.gdtv.cn",
+      "gdtv.cn"
+    ],
+    "idPattern": "((?:cctv(?:5plus|jilu|child|4k|europe|america|1[0-7]|[1-9]))|(?:tvChannelDetail/[0-9]+)|(?:ysp-[0-9]+)|(?:gd-[0-9]+)|(?:[0-9]{6,12}))",
+    "idQueryParams": [
+      "id",
+      "channel",
+      "c",
+      "pid"
+    ],
+    "searchQueryParams": [
+      "q",
+      "query"
+    ]
   }
 }

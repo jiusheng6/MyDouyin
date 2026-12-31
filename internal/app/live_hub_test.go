@@ -805,6 +805,9 @@ func TestMyLiveTopDanmakuSettings(t *testing.T) {
 			t.Fatalf("%s mute %v clipped by right controls at %v", lang, mute, env.a.topRightX)
 		}
 		layout, hasLayout := env.tt.Find("1x1")
+		if !hasLayout { // the strip folds into a menu in a narrow window
+			layout, hasLayout = env.tt.Find(tl("选择宫格"))
+		}
 		if !ok || !found || !hasBrand || !hasRefresh || !hasLayout || brand.X+brand.W > refresh.X || refresh.X+refresh.W > pop.X || pop.X+pop.W > sidebar.X || sidebar.X+sidebar.W > layout.X {
 			t.Fatalf("%s toolbar overlap: brand=%v refresh=%v popout=%v sidebar=%v layout=%v", lang, brand, refresh, pop, sidebar, layout)
 		}
@@ -911,9 +914,100 @@ func TestLiveHubCloseCellCompactsPlayingGrid(t *testing.T) {
 	env.settle()
 	a.liveToggleMaximize(1)
 	a.liveCloseCell(1)
-	if l.layout != liveLayout1x1 || l.maximizedSlot != -1 || l.focusedSlot != 0 || l.cells[0].pl.vp != streams[3] {
-		t.Fatal("closing the maximized second room did not restore the first room")
+	if l.layout != liveLayout1x2 || l.maximizedSlot != -1 || l.focusedPlaySlot() != 0 || l.cells[0].pl.vp != streams[3] {
+		t.Fatal("closing the maximized second room did not restore the picked grid")
 	}
+}
+
+// #1871: a grid picked in the toolbar keeps its shape as rooms close, and the
+// next room takes the pane left empty.
+func TestLiveHubPickedGridKeepsShape(t *testing.T) {
+	t.Parallel()
+	env := newMyLiveTestEnv(t)
+	a := env.a
+	a.switchMode(modeLive)
+	env.settle()
+	if err := env.tt.Click("2x2"); err != nil {
+		t.Fatal(err)
+	}
+	l := a.ml
+	for i, id := range []string{"101", "102", "103", "104"} {
+		a.liveOpenRoomInSlot(i, livepkg.PlatformHuya, id, "", "", "", "")
+	}
+	env.settle()
+	last := l.cells[3]
+	a.liveCloseCell(1)
+	env.settle()
+	if l.layout != liveLayout2x2 || l.cells[1].hasRoom() || l.cells[3] != last || !last.pl.vp.Playing() {
+		t.Fatalf("after closing #2: layout %s, #2 open %v", l.layout, l.cells[1].hasRoom())
+	}
+	shot(t, env.tt, "2x2-closed.png")
+	if got := l.targetPlaySlot(); got != 1 {
+		t.Fatalf("the next room goes to pane %d, want the empty one", got)
+	}
+}
+
+// #1872: nine rooms play side by side, and closing one leaves its pane
+// empty.
+func TestLiveHubNineGrid(t *testing.T) {
+	env := newMyLiveTestEnv(t)
+	a := env.a
+	a.switchMode(modeLive)
+	env.settle()
+	if err := env.tt.Click("3x3"); err != nil {
+		t.Fatal(err)
+	}
+	l := a.ml
+	for i := range liveMaxCells {
+		a.liveApplyDrop(liveDropSlot0+liveDropKind(i), liveChanDrag{Platform: livepkg.PlatformHuya, RoomID: fmt.Sprint(101 + i)})
+	}
+	env.settle()
+	if n := len(l.visibleRoomSlots()); n != liveMaxCells {
+		t.Fatalf("%d rooms show", n)
+	}
+	shot(t, env.tt, "3x3.png")
+	a.liveChatFor(8)
+	env.settle()
+	shot(t, env.tt, "3x3-chat.png")
+	a.liveChatFor(8)
+	env.tt.Key(0, ui.Key9)
+	env.settle()
+	if l.soloSlot != 8 || l.cells[8].pl.vp.(*fakeLiveVideoPlayer).isMuted() {
+		t.Fatal("9 did not solo the last pane")
+	}
+	a.liveCloseCell(4)
+	env.settle()
+	if l.layout != liveLayout3x3 || l.cells[4].hasRoom() || l.soloSlot != 8 {
+		t.Fatalf("after closing #5: layout %s solo %d", l.layout, l.soloSlot)
+	}
+	env.tt.SetSize(minWinW, minWinH)
+	defer setUILang(langChinese)
+	for _, lang := range []string{langChinese, langEnglish} {
+		setUILang(lang)
+		env.settle()
+		shot(t, env.tt, "3x3-narrow-"+lang+".png")
+		closes := 0
+		for _, info := range env.tt.AccessAll() {
+			if info.Name == tl("关闭画面") && info.Bounds.X+info.Bounds.W <= minWinW {
+				closes++
+			}
+		}
+		if closes != liveMaxCells-1 {
+			t.Fatalf("%s: %d panes can be closed in the smallest window", lang, closes)
+		}
+	}
+	for _, name := range []string{"选择宫格", "六宫格同看 (2x3)"} {
+		if err := env.tt.Click(tl(name)); err != nil {
+			t.Fatal(err)
+		}
+		env.settle()
+	}
+	if l.layout != liveLayout2x3 {
+		t.Fatalf("the menu left %s", l.layout)
+	}
+	a.liveChatFor(0)
+	env.settle()
+	shot(t, env.tt, "2x3-narrow.png")
 }
 
 func TestLiveHubCloseWhileNextRoomConnects(t *testing.T) {
@@ -1468,7 +1562,9 @@ func TestMyLiveCrossModeSplitCookieAuthAndCompanion(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 2. Companion export includes Douyin/live-follows.json (PartConfig) and huya/douyu cookies (PartSessions).
+	// 2. Companion exports local follows and all four standalone live sessions.
+	env.a.liveImportCookieText(livepkg.PlatformTwitch, "auth-token=test")
+	env.a.liveImportCookieText(livepkg.PlatformSOOP, "AuthTicket=test")
 	exp, err := companionExport(context.Background(), []string{companion.PartConfig, companion.PartSessions})
 	if err != nil {
 		t.Fatal(err)
@@ -1477,7 +1573,7 @@ func TestMyLiveCrossModeSplitCookieAuthAndCompanion(t *testing.T) {
 	for _, f := range exp.Files {
 		gotPaths = append(gotPaths, f.Path)
 	}
-	for _, want := range []string{"Douyin/live-follows.json", "Douyin/huya-cookies.json", "Douyin/douyu-cookies.json"} {
+	for _, want := range []string{"Douyin/live-follows.json", "Douyin/huya-cookies.json", "Douyin/douyu-cookies.json", "Douyin/twitch-cookies.json", "Douyin/soop-cookies.json"} {
 		if !slices.Contains(gotPaths, want) {
 			t.Fatalf("companionExport missing %q; got %v", want, gotPaths)
 		}

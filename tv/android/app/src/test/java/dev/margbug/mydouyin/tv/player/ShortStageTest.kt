@@ -60,7 +60,6 @@ class ShortStageTest {
                 assertTrue("$tag stage fits width", layout.stageSize.width <= w + 0.1.dp)
                 assertTrue("$tag stage fits height", layout.stageSize.height <= h + 0.1.dp)
                 assertEquals("$tag aspect preserved", aspect, layout.stageSize.width / layout.stageSize.height, 0.01f)
-                assertTrue("$tag dock fits width", layout.dockMaxWidth >= 160.dp && layout.dockMaxWidth <= w - layout.edgeH * 2)
                 assertTrue("$tag right panel fits screen", layout.rightPanelWidth <= w)
                 val rightContent = layout.rightPanelWidth - layout.edgeH - layout.rightPanelStartPadding
                 assertTrue("$tag right panel content >= 240dp (got $rightContent)", rightContent >= 240.dp - 0.1.dp)

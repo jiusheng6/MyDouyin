@@ -100,7 +100,7 @@ func (a *app) browserTabBarWheel(ev ui.InputEvent) bool {
 // its fling's momentum switches none, so that a light swipe goes one tab.
 func (a *app) browserWheelSwitch(ev ui.InputEvent, overTabBar bool) bool {
 	key := a.browser.wheelKey
-	if ev.Kind != ui.InputScroll || !a.browser.on || len(a.browser.tabs) < 2 || !key.held(ev.Mods) {
+	if ev.Kind != ui.InputScroll || !a.browser.on || len(a.browserShownTabs()) < 2 || !key.held(ev.Mods) {
 		return false
 	}
 	if key == browserWheelCtrl && a.wheelZoom && !overTabBar {

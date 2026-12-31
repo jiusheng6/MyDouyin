@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"net/url"
 	"sync"
 
@@ -181,6 +182,9 @@ func (s *PlayScope) Stream(ctx context.Context, source string, opts media.Stream
 		}
 	}
 	u, release, err := media.ExposeCoreProxy(ctx, source, opts, vod)
+	if errors.Is(err, media.ErrNeedsExternalPlayer) {
+		return "", errNotPlayable(err)
+	}
 	if err != nil {
 		return "", err
 	}

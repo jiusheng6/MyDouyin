@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"douyin/internal/securestore"
 )
 
 // LoginsFile carries the cookies of every Douyin account kept, beside
@@ -194,7 +196,7 @@ func (c *Client) SavedLogins() []SavedLogin {
 	if err != nil {
 		return nil
 	}
-	b, err := os.ReadFile(file)
+	b, err := securestore.ReadFile(file)
 	if err != nil {
 		return nil
 	}
@@ -223,7 +225,7 @@ func (c *Client) CurrentCookies() []Cookie {
 	if err != nil {
 		return nil
 	}
-	b, err := os.ReadFile(file)
+	b, err := securestore.ReadFile(file)
 	if err != nil {
 		return nil
 	}

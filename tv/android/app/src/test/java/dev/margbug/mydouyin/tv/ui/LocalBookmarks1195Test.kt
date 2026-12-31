@@ -120,7 +120,7 @@ class LocalBookmarks1195Test {
             core.await { saved() }
 
             compose.runMain {
-                vm.onKey(KeyInput(RemoteKey.BACK))
+                repeat(2) { vm.onKey(KeyInput(RemoteKey.BACK)) } // to the player it was opened from (#1715), then the tabs
                 vm.showPage(Page.HISTORY)
                 vm.showBookmarks(true)
             }

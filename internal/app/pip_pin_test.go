@@ -50,7 +50,7 @@ func TestPipPinToggle(t *testing.T) {
 
 	a.setPip(true)
 	pt := newPipTester(a, 480, 270)
-	pt.Move(240, 120)
+	pt.Move(240, 200)
 	pt.Frame()
 
 	if _, ok := pt.Access("取消置顶"); !ok {

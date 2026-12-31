@@ -20,7 +20,7 @@ type liveHeldBullet struct {
 func (a *app) liveQueueBullet(cell *liveCell, b dmBullet, source string) {
 	if !a.chatWindowVisible(cell.owner) || !aisub.LocalSupported() || cell.paused {
 		a.liveReleaseBullets(cell, nil, b.At)
-		a.liveAppendBullet(cell, b)
+		a.liveAppendBullet(&cell.liveChatFeed, b)
 		return
 	}
 	if a.dmBlocked(b.Text) {
@@ -35,7 +35,7 @@ func (a *app) liveQueueBullet(cell *liveCell, b dmBullet, source string) {
 			if zh != "" {
 				b.Text = strings.TrimSuffix(b.Text, source) + zh
 			}
-			a.liveAppendBullet(cell, b)
+			a.liveAppendBullet(&cell.liveChatFeed, b)
 			return
 		}
 	}
@@ -91,7 +91,7 @@ func (a *app) liveReleaseBullets(cell *liveCell, m *liveChatTranslation, now tim
 		cell.heldBullets[0] = liveHeldBullet{}
 		cell.heldBullets = cell.heldBullets[1:]
 		b.At = max(b.At, min(now, b.At+liveBulletWait))
-		a.liveAppendBullet(cell, b)
+		a.liveAppendBullet(&cell.liveChatFeed, b)
 	}
 	return 0
 }

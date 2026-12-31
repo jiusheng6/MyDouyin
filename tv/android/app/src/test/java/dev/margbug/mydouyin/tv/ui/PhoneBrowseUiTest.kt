@@ -15,13 +15,19 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.AndroidComposeTestRule
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.longClick
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -40,8 +46,12 @@ import dev.margbug.mydouyin.tv.core.CoreJson
 import dev.margbug.mydouyin.tv.core.FeedPage
 import dev.margbug.mydouyin.tv.core.MediaCard
 import dev.margbug.mydouyin.tv.core.Mode
+import dev.margbug.mydouyin.tv.core.SHELF_HERO
+import dev.margbug.mydouyin.tv.core.SHELF_TOP10
+import dev.margbug.mydouyin.tv.core.Shelf
 import dev.margbug.mydouyin.tv.remote.UiIntent
 import dev.margbug.mydouyin.tv.ui.phone.DramaPosterCard
+import dev.margbug.mydouyin.tv.ui.phone.HongguoCompactRow
 import dev.margbug.mydouyin.tv.ui.phone.PhoneBrowseScreen
 import dev.margbug.mydouyin.tv.ui.phone.PhoneBrowseSection
 import dev.margbug.mydouyin.tv.ui.phone.PhoneCardStyle
@@ -54,6 +64,8 @@ import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -215,6 +227,24 @@ class PhoneBrowseUiTest {
         assertTrue(phoneBrowseSections(Mode.RENREN, tab, listOf(tab), short, 8, false).none { it is PhoneBrowseSection.Top10 })
     }
 
+    /** #1828: any plugin's home names its banner and a ranked rail by the sections' type; elsewhere they are plain rails. */
+    @Test
+    fun aPluginsHomeNamesItsBannerAndRanking() {
+        val box = Mode.of("thirdparty")
+        val home = ChannelTab("home", "首页", ChannelKind.SHELVES)
+        val all = cards(box, 9, Aspect.POSTER)
+        val page = FeedPage(shelves = listOf(
+            Shelf("h", "大屏", items = all.take(3), type = SHELF_HERO), Shelf("t", "本周榜", items = all.drop(3).take(3), type = SHELF_TOP10), Shelf("r", "最近更新", items = all.drop(6)),
+        ))
+        val sections = phoneBrowseSections(box, home, listOf(home), page, 0, false)
+        assertEquals(all.take(3), (sections.first() as PhoneBrowseSection.Hero).items)
+        assertEquals("本周榜", sections.filterIsInstance<PhoneBrowseSection.Top10>().single().title)
+        assertEquals(listOf("r"), sections.filterIsInstance<PhoneBrowseSection.Rail>().map { it.shelf.id })
+
+        val second = phoneBrowseSections(box, home, listOf(ChannelTab("first", "先"), home), page, 0, false)
+        assertEquals(listOf("h", "r"), second.filterIsInstance<PhoneBrowseSection.Rail>().map { it.shelf.id })
+    }
+
     @Test
     fun tvboxLivePickerJumpsToAnySource() {
         core.route = { req, _ ->
@@ -230,8 +260,8 @@ class PhoneBrowseUiTest {
         compose.setContent { CompositionLocalProvider(LocalIsTv provides false) { AppRoot(vm) } }
         core.await { vm.liveGroups is Load.Ready && vm.currentChannel()?.id == "live" }
 
-        compose.onNodeWithText("直播源 · 源一 (1)").performClick()
-        compose.onNodeWithText("源二 · 1 个频道").assertIsDisplayed().performClick()
+        compose.onNodeWithText("一台").assertIsDisplayed()
+        compose.onNodeWithText("源二").assertIsDisplayed().performClick()
         compose.onNodeWithText("二台").assertIsDisplayed()
     }
 
@@ -258,6 +288,52 @@ class PhoneBrowseUiTest {
         val layouts = mutableListOf<TextLayoutResult>()
         compose.onNodeWithText(title).performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
         assertEquals(3, layouts.single().lineCount)
+    }
+
+    private val seriesTitles = listOf("持械入宋：第十季", "全球终考第四季", "非遗游神：我扮神明的那些年重生归来后我无敌于天下第三季")
+
+    private fun seasonCard(i: Int) = MediaCard(Mode.HONGGUO, "s$i", seriesTitles[i], subtitle = "TOP ${i + 14} · 全104集", totalEpisodes = 104)
+
+    /** #1753: a 红果 title shows its season whole on two lines, or on the line below when even those cut it; the row stays level. */
+    @Test fun hongguoPostersAlwaysNameTheirSeason() {
+        compose.setContent {
+            Row { seriesTitles.indices.forEach { DramaPosterCard(seasonCard(it), "", Modifier.width(108.dp)) } }
+        }
+        val meta = compose.onAllNodesWithText("全104集", substring = true, useUnmergedTree = true).fetchSemanticsNodes()
+            .filter { "TOP" in it.config[SemanticsProperties.Text].single().text }
+        compose.saveUiCapture("1753-phone")
+        assertEquals(listOf("TOP 14 · 全104集", "TOP 15 · 全104集", "第三季 · TOP 16 · 全104集"), meta.map { it.config[SemanticsProperties.Text].single().text })
+        assertLevel(meta)
+    }
+
+    /** The line under each title starts at one height, within a pixel's rounding. */
+    private fun assertLevel(nodes: List<SemanticsNode>) {
+        val tops = nodes.map { it.positionInRoot.y }
+        assertEquals("$tops", tops.min(), tops.max(), 1f)
+    }
+
+    @Config(qualifiers = "w960dp-h540dp-land-television-xhdpi")
+    @Test fun hongguoPostersAlwaysNameTheirSeasonOnTv() {
+        compose.setContent {
+            CompositionLocalProvider(LocalIsTv provides true) {
+                Row { seriesTitles.indices.forEach { MediaCardView(seasonCard(it), Aspect.PORTRAIT, onClick = {}, restoreFocus = it == 2) } }
+            }
+        }
+        compose.saveUiCapture("1753-tv")
+        // The third is focused, so its title scrolls; its season stays put below.
+        assertLevel(listOf("TOP 14 · 全104集", "TOP 15 · 全104集", "第三季 · TOP 16 · 全104集").map { compose.onNodeWithText(it).fetchSemanticsNode() })
+    }
+
+    /** #1707: what a followed drama or 出品方 has new shows on its card, in either 红果 layout. */
+    @Test fun followedHongguoCardsSayWhatIsNew() {
+        val card = MediaCard(Mode.HONGGUO, "1", "幻漫剧场", extra = buildJsonObject { put("update", "上新2部") })
+        compose.setContent {
+            Column {
+                DramaPosterCard(card, "", Modifier.width(108.dp))
+                HongguoCompactRow(card, "")
+            }
+        }
+        compose.onAllNodesWithText("上新2部").assertCountEquals(2)
     }
 
     @Test fun longPressRemovesOnlyTheSelectedRecentBook() = removeRecentBook(tv = false)
@@ -373,9 +449,12 @@ class PhoneBrowseUiTest {
         core.await { feedCalls.get() >= 2 && !vm.browseRefreshing }
         compose.onNodeWithText("B站视频0").assertIsDisplayed()
 
-        // 发现 again opens the platform switcher (iOS), not another reload.
+        // 发现 again goes back to the top and reloads, from anywhere in the list (#1755).
+        compose.onNode(hasScrollToIndexAction() and verticalScroll).performScrollToNode(hasText("B站视频10"))
         compose.onNodeWithText("发现").performClick()
-        compose.onNodeWithText("切换平台").assertIsDisplayed()
+        core.await { feedCalls.get() >= 3 && !vm.browseRefreshing }
+        compose.onNodeWithText("B站视频0").assertIsDisplayed()
+        compose.onNodeWithText("切换平台").assertDoesNotExist()
     }
 
     @Test
@@ -407,5 +486,57 @@ class PhoneBrowseUiTest {
         compose.idleMain()
         assertFalse(vm.immersiveBrowseChrome)
         compose.onNodeWithText("抖音短片3").assertIsDisplayed()
+    }
+
+    /** #1860: 同城's city is searched for in a sheet, and the next launch opens on it. */
+    @Test
+    fun nearbyCityIsSearchedPickedAndKept() {
+        core.route = { req, _ ->
+            when (req.requestUrl!!.encodedPath) {
+                "/api/v1/modes/douyin/channels" -> PhoneTestCore.json("""{"channels":[{"id":"nearby","title":"同城","kind":"grid"}]}""")
+                "/api/v1/modes/douyin/feed" -> PhoneTestCore.json(
+                    """{"items":[{"source":"douyin","id":"n1","title":"本地作品","aspect":"9:16"}],"filters":[{"key":"city","label":"城市","options":[
+                        {"value":"","label":"自动定位（安庆市）"},{"value":"310000","label":"上海市"},{"value":"340800","label":"安庆市"}]}]}""",
+                )
+                else -> null
+            }
+        }
+        fun cities() = core.requests.map { it.first.requestUrl!! }.filter { it.encodedPath == "/api/v1/modes/douyin/feed" }.map { it.toString() }
+        val vm = core.readyVm(Mode.DOUYIN)
+        compose.setContent { CompositionLocalProvider(LocalIsTv provides false) { AppRoot(vm) } }
+        core.await { vm.feeds[vm.feedKey(Mode.DOUYIN, "nearby")]?.load is Load.Ready }
+        compose.onNodeWithContentDescription("切换同城城市").performClick()
+        compose.onNode(hasSetTextAction()).performTextInput("上海")
+        compose.onNodeWithText("安庆市").assertDoesNotExist()
+        compose.onNodeWithText("上海市").performClick()
+        core.await { cities().lastOrNull()?.contains("310000") == true }
+
+        val asked = cities().size
+        core.readyVm(Mode.DOUYIN)
+        core.await { cities().size > asked }
+        assertTrue(cities().last(), "310000" in cities().last())
+    }
+
+    /** #1777: a swipe channel that failed to load read as one without videos, with nothing to press. */
+    @Test
+    fun swipeChannelThatFailsToLoadSaysWhyAndOffersTheLogin() {
+        core.route = { req, _ ->
+            when (req.requestUrl!!.encodedPath) {
+                "/api/v1/modes/douyin/channels" -> PhoneTestCore.json("""{"channels":[{"id":"app","title":"App 推荐","kind":"short_feed"}]}""")
+                "/api/v1/modes/douyin/feed" -> PhoneTestCore.json("""{"error":{"code":"need_login","message":"抖音说没登录","action":"login"}}""", 401)
+                else -> null
+            }
+        }
+        val vm = core.readyVm(Mode.DOUYIN)
+        vm.listWebLogins()
+        compose.setContent {
+            CompositionLocalProvider(LocalIsTv provides false) {
+                PhoneBrowseScreen(vm, embeddedShortFeed = { _, items -> androidx.tv.material3.Text("嵌入刷视频 ${items.size}") })
+            }
+        }
+        core.await { vm.feeds[vm.feedKey(Mode.DOUYIN, "app")]?.load is Load.Failed }
+        compose.onNodeWithText("抖音说没登录").assertIsDisplayed()
+        compose.onNodeWithText("网页登录").assertIsDisplayed()
+        compose.onNodeWithText("嵌入刷视频 0").assertDoesNotExist()
     }
 }

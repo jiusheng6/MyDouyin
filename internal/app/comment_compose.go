@@ -1110,6 +1110,9 @@ func (a *app) sendComment(sh *sheet) {
 			if reply != nil && reply.replyID != "" && cm.ReplyTo == "" {
 				cm.ReplyTo = reply.author
 			}
+			if douyin && reply != nil && cm.ReplyToReplyID == "" {
+				cm.ReplyToReplyID = reply.replyID
+			}
 
 			sh.draft.buf.Set("")
 			sh.draft.selStart, sh.draft.selEnd, sh.draft.hasSelection = 0, 0, false

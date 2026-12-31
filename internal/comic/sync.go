@@ -9,8 +9,8 @@ import (
 	"regexp"
 	"strings"
 
-	"douyin/internal/atomicfile"
 	"douyin/internal/companion"
+	"douyin/internal/securestore"
 )
 
 const syncDir = "Douyin/"
@@ -59,7 +59,7 @@ func SyncFiles(profileDir string) []companion.File {
 			if !IsSyncPath(rel) {
 				continue
 			}
-			if raw, err := os.ReadFile(p); err == nil && len(raw) > 0 {
+			if raw, err := securestore.ReadFile(p); err == nil && len(raw) > 0 {
 				out = append(out, companion.File{Path: rel, Data: raw})
 			}
 		}
@@ -77,7 +77,7 @@ func MergeSyncFile(profileDir string, f companion.File) error {
 		if !s.name.MatchString(name) || s.merge == nil {
 			continue
 		}
-		kept, _ := os.ReadFile(dest)
+		kept, _ := securestore.ReadFile(dest)
 		merged, err := s.merge(kept, f.Data)
 		if err != nil {
 			return err
@@ -87,7 +87,7 @@ func MergeSyncFile(profileDir string, f companion.File) error {
 	if err := os.MkdirAll(filepath.Dir(dest), 0o700); err != nil {
 		return err
 	}
-	return atomicfile.Write(dest, data, 0o600)
+	return securestore.WriteFile(dest, data)
 }
 
 func mergeRepos(kept, in []byte) ([]byte, error) {

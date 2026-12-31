@@ -336,18 +336,22 @@ final class DouyinFeedLayoutAndSwitcher1269Tests: XCTestCase {
         )
     }
 
-    func testReselectingDiscoverTabAtRootOnPhonePresentsModeDeck() throws {
+    /// #1755: 发现 tapped while it shows goes back to the first video and reloads, and leaves the switcher to a hold.
+    func testReselectingDiscoverTabAtRootOnPhoneRefreshesFromTheTop() throws {
         let (shell, _, _) = makeCompactShell(mode: .douyin)
-        XCTAssertNil(shell.presentedViewController)
+        let browseVC = try XCTUnwrap(shell.activeNavigationController.topViewController as? BrowseViewController)
+        let feed = try XCTUnwrap(browseVC.children.compactMap { $0 as? ShortFeedViewController }.first)
+        feed.scrollToPage(2, animated: false)
+        settle(shell)
+        let loads = browseVC.feedResetLoadCount
 
-        // Tapping the already-selected first bottom tab "发现" at root opens ModeDeckSheetController.
         shell.selectTab(.discover)
         settle(shell)
 
-        XCTAssertTrue(
-            shell.presentedViewController is ModeDeckSheetController,
-            "re-tapping the first bottom tab at root Discover on iPhone should present ModeDeckSheetController"
-        )
+        XCTAssertNil(shell.presentedViewController)
+        XCTAssertEqual(browseVC.feedResetLoadCount, loads + 1)
+        let refreshed = try XCTUnwrap(browseVC.children.compactMap { $0 as? ShortFeedViewController }.first)
+        XCTAssertEqual(refreshed.currentPageIndex, 0)
     }
 
     private func makeCompactShell(mode: ModeID) -> (MainShellController, AppRouter, UIWindow) {

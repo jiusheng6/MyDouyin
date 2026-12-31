@@ -477,6 +477,10 @@ function parseAPIError(status: number, rawText: string): Error {
   } catch {
     // ignore JSON parse failure
   }
+  if (status === 403) {
+    // The CDN's own page, not the API's JSON: it turns away US addresses (#1847).
+    return new Error("懂片帝拒绝了当前网络所在地区的访问（HTTP 403），请关闭代理或换用美国以外的节点后重试");
+  }
   return new Error(`dongpian: HTTP ${status}`);
 }
 

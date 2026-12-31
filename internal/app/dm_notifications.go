@@ -292,10 +292,12 @@ func (a *app) receiveDMs(w *dmWatch, chats []dy.Chat, started time.Time) {
 	var count, conversations int
 	var target, name string
 	var latest dy.Message
+	listed := make(map[string]bool, len(chats))
 	for _, ch := range chats {
 		if ch.ID == "" {
 			continue
 		}
+		listed[ch.ID] = true
 		_, hidden := a.hiddenDMs[w.account][ch.ID]
 		if ch.Muted != w.muted[ch.ID] {
 			if ch.Muted {
@@ -363,6 +365,14 @@ func (a *app) receiveDMs(w *dmWatch, chats []dy.Chat, started time.Time) {
 				}
 				changed = true
 			}
+		}
+	}
+	// A chat gone from the inbox, as a group the user has left, has no row to
+	// read it from, so its count would stay for good (#1747).
+	for id := range w.unread {
+		if !listed[id] {
+			delete(w.unread, id)
+			changed = true
 		}
 	}
 	if changed {

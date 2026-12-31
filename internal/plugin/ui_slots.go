@@ -2,6 +2,8 @@ package plugin
 
 import (
 	"math"
+	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -30,7 +32,7 @@ type ChannelViewOptions struct {
 	MaxAspect     float64 `json:"maxAspect,omitempty"`
 	DefaultAspect float64 `json:"defaultAspect,omitempty"`
 	CardAspect    string  `json:"cardAspect,omitempty"`
-	CardStyle     string  `json:"cardStyle,omitempty"` // e.g. "social", "note", "poster", "reels"
+	CardStyle     string  `json:"cardStyle,omitempty"` // e.g. "social", "social_home", "note", "poster", "reels"
 }
 
 type CardBadge struct {
@@ -53,6 +55,95 @@ type CardAction struct {
 	Count       int64  `json:"count,omitempty"`
 	Active      bool   `json:"active,omitempty"`
 	ActiveColor string `json:"active_color,omitempty"`
+}
+
+// TimelineSpec tunes the "timeline" layout to a site. Left out, it is a
+// microblog: @handles, a box to post from, no communities.
+type TimelineSpec struct {
+	HandlePrefix string `json:"handlePrefix,omitempty"` // "@" unless set, "u/" on a forum
+	// ShowDistinctTitle is whether a title its text does not repeat stands
+	// above it. A site whose posts have no titles says false.
+	ShowDistinctTitle *bool `json:"showDistinctTitle,omitempty"`
+	Composer          *bool `json:"composer,omitempty"` // false: no box to post from on the home channel
+
+	ExploreIcon     string         `json:"exploreIcon,omitempty"` // "search", a compass otherwise
+	ExploreHeading  string         `json:"exploreHeading,omitempty"`
+	ExploreTiles    []FilterOption `json:"exploreTiles,omitempty"` // the explore channel's own tabs unless set
+	DarkAccentColor string         `json:"darkAccentColor,omitempty"`
+
+	// CommunityPrefix, "r/" say, is set where posts belong to communities
+	// (CatalogCard.Area) that can be joined.
+	CommunityPrefix string `json:"communityPrefix,omitempty"`
+
+	// PostURLs are the addresses of a post, with {id}, {handle} and
+	// {community}: the first whose parts are all known is used.
+	PostURLs       []string `json:"postUrls,omitempty"`
+	PostIDPrefixes []string `json:"postIdPrefixes,omitempty"` // taken off {id}
+
+	VoteBar       bool           `json:"voteBar,omitempty"`       // votes in place of likes and reposts
+	ThreadReplies bool           `json:"threadReplies,omitempty"` // replies fold, and are not posts of their own
+	CommentSorts  []FilterOption `json:"commentSorts,omitempty"`  // values are first cursors of comments()
+	EmbedLinks    bool           `json:"embedLinks,omitempty"`    // show what the links in a text lead to
+	ProfileStats  []FilterOption `json:"profileStats,omitempty"`  // values are "fans", "follows", "posts", "liked"
+	HostTranslate bool           `json:"hostTranslate,omitempty"` // the site has no translation of its own
+}
+
+// EffectiveTimeline is the manifest's TimelineSpec with its defaults.
+func (m Manifest) EffectiveTimeline() TimelineSpec {
+	var t TimelineSpec
+	if m.Timeline != nil {
+		t = *m.Timeline
+	}
+	if t.HandlePrefix = strings.TrimSpace(t.HandlePrefix); t.HandlePrefix == "" {
+		t.HandlePrefix = "@"
+	}
+	t.CommunityPrefix = strings.TrimSpace(t.CommunityPrefix)
+	return t
+}
+
+func (t TimelineSpec) ShowsDistinctTitle() bool {
+	return t.ShowDistinctTitle == nil || *t.ShowDistinctTitle
+}
+
+func (t TimelineSpec) ShowsComposer() bool { return t.Composer == nil || *t.Composer }
+
+// PostURL fills in the first of PostURLs whose parts are all known, "" if none.
+func (t TimelineSpec) PostURL(id, handle, community string) string {
+	for _, prefix := range t.PostIDPrefixes {
+		id = strings.TrimPrefix(id, prefix)
+	}
+next:
+	for _, link := range t.PostURLs {
+		for part, value := range map[string]string{"{id}": id, "{handle}": handle, "{community}": community} {
+			if !strings.Contains(link, part) {
+				continue
+			}
+			if value == "" {
+				continue next
+			}
+			link = strings.ReplaceAll(link, part, url.PathEscape(value))
+		}
+		return link
+	}
+	return ""
+}
+
+// ProfileSpec words the ID and the place on a waterfall user's page.
+type ProfileSpec struct {
+	IDLabel       string `json:"idLabel,omitempty"`
+	LocationLabel string `json:"locationLabel,omitempty"`
+}
+
+// CardStyleSocialHome is the cardStyle of a photo network's home channel.
+const CardStyleSocialHome = "social_home"
+
+// SocialStyle reports whether the plugin is a photo network, not a site of
+// notes: one of its channels has the "social_home" cardStyle. Its search, user
+// and post pages then follow that style too.
+func (m Manifest) SocialStyle() bool {
+	return slices.ContainsFunc(m.Channels, func(ch ChannelSpec) bool {
+		return ch.EffectiveCardStyle() == CardStyleSocialHome
+	})
 }
 
 // EffectiveView returns the normalized view container for this channel,

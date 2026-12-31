@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -562,6 +563,54 @@ func TestFQReaderFontAndPageAnimationSettings(t *testing.T) {
 	restored.loadSettings(a.settingsFile)
 	if restored.fqReaderFont != "" || restored.fqPageAnimation != "" {
 		t.Fatal("reset kept the reader font or animation")
+	}
+}
+
+// #1866: 正文转为繁体 in 排版 converts the title and the text shown, finds what
+// is typed in either script, is kept, and gives the book's own text back.
+func TestFQReaderTraditional1866(t *testing.T) {
+	t.Parallel()
+	const book, item = "7200000000000000001", "7200000000000000101"
+	const para = "他的头发乱了，在书后面发现两只猫。"
+	chapter := fqReaderHTMLChapter(book, item, "夜行", "作者", "第1章 云里雾里", "", "", []string{para}, nil)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, chapter)
+	}))
+	t.Cleanup(srv.Close)
+	a, tt := newFQTestApp(t, srv)
+	tt.SetSize(1280, 900)
+	a.settingsFile = filepath.Join(t.TempDir(), "settings.json")
+	a.switchMode(modeFanqie)
+	a.fqOpenChapter(fq.BuiltinSourceID, book, item, 1)
+	waitFQ(t, a, tt, func() bool { return a.fq.reader.chapter != nil }, "chapter load")
+	toggle := func() {
+		t.Helper()
+		for _, label := range []string{"排版", "正文转为繁体开关", "关闭排版"} {
+			if err := tt.Click(label); err != nil {
+				t.Fatal(err)
+			}
+			tt.Frame()
+		}
+	}
+	rd := &a.fq.reader
+	toggle()
+	if got := rd.trimmedParas; !slices.Equal(got, []string{"他的頭髮亂了，在書後面發現兩隻貓。"}) || !tt.HasText("第1章 雲裡霧裡") {
+		t.Fatalf("shows %q: %q", got, tt.Texts())
+	}
+	for _, q := range []string{"头发", "頭髮"} {
+		rd.searchQuery = q
+		rd.ensureChapterMatches()
+		rd.ensureCachedBookHits(a.fq.svc)
+		if len(rd.matches) != 1 || len(rd.bookHits) != 1 {
+			t.Errorf("%s: %d in the chapter, %d in the book", q, len(rd.matches), len(rd.bookHits))
+		}
+	}
+	if !a.current().FQTraditional {
+		t.Fatal("not saved")
+	}
+	toggle()
+	if got := rd.trimmedParas; !slices.Equal(got, []string{para}) {
+		t.Fatalf("off again, shows %q", got)
 	}
 }
 

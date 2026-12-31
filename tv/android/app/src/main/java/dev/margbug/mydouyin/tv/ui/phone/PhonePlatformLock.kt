@@ -40,9 +40,9 @@ import kotlinx.coroutines.launch
 
 /** 发现 on a locked platform: its passcode instead of its feeds (#1402). */
 @Composable
-internal fun PlatformLockPane(vm: AppViewModel) {
+internal fun PlatformLockPane(vm: AppViewModel, mode: Mode = vm.mode) {
     Box(Modifier.fillMaxSize().background(MyDouyinColors.current.canvas).imePadding(), contentAlignment = Alignment.Center) {
-        UnlockForm(vm, vm.mode, onUnlocked = {}, Modifier.widthIn(max = 360.dp).padding(horizontal = 32.dp))
+        UnlockForm(vm, mode, onUnlocked = {}, Modifier.widthIn(max = 360.dp).padding(horizontal = 32.dp))
     }
 }
 

@@ -8,6 +8,7 @@ import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
+import kotlin.random.Random
 
 class PlaybackNavigationTest {
     @Test
@@ -32,6 +33,24 @@ class PlaybackNavigationTest {
         val next = queue.step(1)
         assertEquals(third, next?.current)
         assertNull(next?.step(1))
+    }
+
+    @Test
+    fun shufflePlaysEveryCardOnceAndLeavesWhatPlayedBehind() {
+        val cards = (0..5).map { MediaCard(Mode.BILI, "$it") }
+        for (seed in 0..20) {
+            val random = Random(seed)
+            var queue = PlaybackQueue(cards, 3, "bili/home")
+            val played = mutableListOf(queue.current)
+            repeat(5) {
+                val before = queue.current
+                queue = queue.shuffleNext(random).step(1)!!
+                assertEquals("↑ goes back to it", before, queue.step(-1)?.current)
+                played += queue.current
+            }
+            assertEquals("the cards above the opened one too", cards.toSet(), played.toSet())
+            assertNull(queue.shuffleNext(random).step(1))
+        }
     }
 
     @Test

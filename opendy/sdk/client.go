@@ -28,8 +28,9 @@ const (
 )
 
 // signatureHeaders are the built-in headers a remote signer replaces. X-SS-STUB
-// is a plain body digest and stays.
-var signatureHeaders = []string{"X-Gorgon", "X-Khronos", "X-Argus", "X-Ladon"}
+// is a plain body digest and stays. X-Medusa, X-Helios and X-Perseus are not in
+// the built-in set, but must also be cleared before the signer's map is copied.
+var signatureHeaders = []string{"X-Gorgon", "X-Khronos", "X-Argus", "X-Ladon", "X-Medusa", "X-Helios", "X-Perseus"}
 
 // Client executes signed Douyin App API requests with lazy anonymous device
 // registration and optional authenticated sessions.
@@ -49,6 +50,7 @@ type Client struct {
 	detailOrigin   string
 	registerOrigin string
 	remoteSigner   *signerclient.Client
+	tgMaterial     *TicketGuardMaterial
 }
 
 // NewClient creates a Client. Transport and ProfileStore are required.
@@ -204,21 +206,57 @@ func (c *Client) ensureProfile(ctx context.Context) (*model.Profile, error) {
 }
 
 func (c *Client) signedRequest(ctx context.Context, method, origin, path string, extraQuery [][2]string, contentType string, body []byte) ([]byte, error) {
-	p, err := c.ensureProfile(ctx)
+	rawURL, headers, err := c.prepareSigned(ctx, method, origin, path, extraQuery, contentType, body)
 	if err != nil {
 		return nil, err
+	}
+	raw, cookies, err := c.doWithRetry(ctx, method, rawURL, path, headers, body)
+	if err != nil {
+		return nil, err
+	}
+	c.updateGuestCookies(ctx, cookies)
+	return raw, nil
+}
+
+// prepareSigned builds the signed URL and headers of a request without sending it.
+// A session's bound device replaces the anonymous one in the query, signature,
+// Cookie and User-Agent.
+func (c *Client) prepareSigned(ctx context.Context, method, origin, path string, extraQuery [][2]string, contentType string, body []byte) (string, map[string]string, error) {
+	p, err := c.ensureProfile(ctx)
+	if err != nil {
+		return "", nil, err
 	}
 	now := c.now()
 	pairs := c.commonQuery(p, now)
 	pairs = append(pairs, extraQuery...)
 
 	sess := c.Session()
+	did := p.DeviceID
+	iid := p.InstallID
+	dtype := c.deviceOf(p).Model
+	ua := register.UserAgent(c.deviceOf(p))
+	if sess.DeviceID != "" {
+		did = sess.DeviceID
+		pairs = overrideQueryParam(pairs, "device_id", did)
+	}
+	if sess.InstallID != "" {
+		iid = sess.InstallID
+		pairs = overrideQueryParam(pairs, "iid", iid)
+	}
+	if sess.DeviceType != "" {
+		dtype = sess.DeviceType
+		pairs = overrideQueryParam(pairs, "device_type", dtype)
+	}
+	if sess.UserAgent != "" {
+		ua = sess.UserAgent
+	}
+
 	cookieHeader := buildCookieHeader(p, sess)
 	signOpts := sign.Options{
-		DeviceID:    p.DeviceID,
-		InstallID:   p.InstallID,
+		DeviceID:    did,
+		InstallID:   iid,
 		VersionName: register.VersionName,
-		DeviceType:  c.deviceOf(p).Model,
+		DeviceType:  dtype,
 		Cookie:      cookieHeader,
 	}
 
@@ -234,7 +272,7 @@ func (c *Client) signedRequest(ctx context.Context, method, origin, path string,
 	for k, v := range sr.Headers {
 		headers[k] = v
 	}
-	headers["User-Agent"] = register.UserAgent(c.deviceOf(p))
+	headers["User-Agent"] = ua
 	headers["Accept-Encoding"] = "gzip"
 	if contentType != "" {
 		headers["Content-Type"] = contentType
@@ -250,7 +288,7 @@ func (c *Client) signedRequest(ctx context.Context, method, origin, path string,
 		// The signer signs the URL and body only. Cookies and tokens stay here.
 		sigHeaders, err := c.remoteSigner.Sign(ctx, rawURL, body)
 		if err != nil {
-			return nil, fmt.Errorf("%w: %v", ErrSignerUnavailable, err)
+			return "", nil, fmt.Errorf("%w: %v", ErrSignerUnavailable, err)
 		}
 		for _, h := range signatureHeaders {
 			delete(headers, h)
@@ -259,15 +297,7 @@ func (c *Client) signedRequest(ctx context.Context, method, origin, path string,
 			headers[http.CanonicalHeaderKey(k)] = v
 		}
 	}
-
-	raw, cookies, err := c.doWithRetry(ctx, method, rawURL, path, headers, body)
-	if err != nil {
-		return nil, err
-	}
-	if len(cookies) > 0 {
-		c.updateGuestCookies(ctx, cookies)
-	}
-	return raw, nil
+	return rawURL, headers, nil
 }
 
 func (c *Client) doWithRetry(ctx context.Context, method, rawURL, path string, headers map[string]string, body []byte) ([]byte, map[string]string, error) {
@@ -287,7 +317,27 @@ func (c *Client) doWithRetry(ctx context.Context, method, rawURL, path string, h
 }
 
 func (c *Client) doOnce(ctx context.Context, method, rawURL, path string, headers map[string]string, body []byte) ([]byte, map[string]string, error) {
-	resp, err := c.transport.Do(ctx, &Request{Method: method, URL: rawURL, Headers: maps.Clone(headers), Body: body})
+	return c.send(ctx, &Request{Method: method, URL: rawURL, Headers: maps.Clone(headers), Body: body}, path)
+}
+
+// writeOnce sends a write that must not run twice: one attempt, no redirect. A
+// failure that leaves the outcome unknown matches ErrWriteUnconfirmed.
+func (c *Client) writeOnce(ctx context.Context, rawURL, path string, headers map[string]string, body []byte) ([]byte, error) {
+	raw, cookies, err := c.send(ctx, &Request{Method: http.MethodPost, URL: rawURL, Headers: headers, Body: body, NoRedirect: true}, path)
+	if err != nil {
+		var apiErr *APIError
+		if errors.As(err, &apiErr) && apiErr.HTTPStatus < 500 {
+			return nil, err // refused before it ran
+		}
+		return nil, fmt.Errorf("%w: %w", ErrWriteUnconfirmed, err)
+	}
+	c.updateGuestCookies(ctx, cookies)
+	return raw, nil
+}
+
+func (c *Client) send(ctx context.Context, req *Request, path string) ([]byte, map[string]string, error) {
+	method, rawURL := req.Method, req.URL
+	resp, err := c.transport.Do(ctx, req)
 	if err != nil {
 		return nil, nil, fmt.Errorf("%w: %s: %v", ErrTransport, redactURL(rawURL), err)
 	}
@@ -350,7 +400,12 @@ func (c *Client) deviceOf(p *model.Profile) model.Device {
 	return c.device
 }
 
+// updateGuestCookies keeps the anonymous device's cookies from a response. Those
+// answered to a session's own device are not the anonymous device's.
 func (c *Client) updateGuestCookies(ctx context.Context, cookies map[string]string) {
+	if len(cookies) == 0 || boundDevice(c.Session()) {
+		return
+	}
 	c.profileMu.Lock()
 	defer c.profileMu.Unlock()
 	p, err := c.profileStore.Load(ctx)
@@ -380,12 +435,19 @@ func applyGuestCookies(p *model.Profile, cookies map[string]string) {
 	}
 }
 
+// boundDevice reports whether sess names the device it logged in on.
+func boundDevice(sess model.Session) bool {
+	return sess.DeviceID != "" || sess.InstallID != ""
+}
+
 func buildCookieHeader(p *model.Profile, sess model.Session) string {
 	merged := make(map[string]string)
-	if p != nil {
-		if p.InstallID != "" {
-			merged["install_id"] = p.InstallID
-		}
+	if sess.InstallID != "" {
+		merged["install_id"] = sess.InstallID
+	} else if p != nil && p.InstallID != "" {
+		merged["install_id"] = p.InstallID
+	}
+	if p != nil && !boundDevice(sess) {
 		if p.TTReq != "" {
 			merged["ttreq"] = p.TTReq
 		}

@@ -16,7 +16,6 @@ import androidx.compose.ui.test.swipe
 import dev.margbug.mydouyin.tv.core.CoreClient
 import dev.margbug.mydouyin.tv.core.CoreEndpoint
 import dev.margbug.mydouyin.tv.core.Mode
-import dev.margbug.mydouyin.tv.core.WebLoginSite
 import dev.margbug.mydouyin.tv.ui.phone.PhoneWebLoginSheet
 import java.util.concurrent.CopyOnWriteArrayList
 import okhttp3.mockwebserver.Dispatcher
@@ -122,6 +121,7 @@ class DouyinSearchVerify970Test {
             isAccessible = true
             invoke(vm, CoreUi.Ready)
         }
+        vm.listWebLogins()
         compose.setContent { CompositionLocalProvider(LocalIsTv provides false) { PhoneWebLoginSheet(vm) } }
     }
 
@@ -193,13 +193,16 @@ class DouyinSearchVerify970Test {
         assertEquals(emptyList<String>(), searches)
     }
 
-    @Test fun sessionKeyIgnoresCookiesThePageRotates() {
-        val site = WebLoginSite.DOUYIN
-        assertNull(site.sessionKey("msToken=a; ttwid=b"))
-        assertEquals(
-            site.sessionKey("sessionid=alice; msToken=a; s_v_web_id=one"),
-            site.sessionKey("ttwid=x; s_v_web_id=two; sessionid=alice; msToken=b"),
-        )
-        assertTrue(site.sessionKey("sessionid=alice") != site.sessionKey("sessionid=bob"))
+    @Test fun theSessionIsTheSameWhateverElseThePageRotates() {
+        fun key() = douyinWebLogin.cookieLogin(Mode.DOUYIN, douyinWebLogin.url)?.key
+        setCookie("msToken=a")
+        assertNull(key())
+        setCookie("sessionid=alice")
+        val alice = key()
+        setCookie("msToken=b")
+        setCookie("s_v_web_id=two")
+        assertEquals(alice, key())
+        setCookie("sessionid=bob")
+        assertTrue(alice != key())
     }
 }

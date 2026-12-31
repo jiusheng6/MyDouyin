@@ -1,5 +1,8 @@
 package dev.margbug.mydouyin.tv.ui
 
+import android.content.ActivityNotFoundException
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts.OpenDocument
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -88,6 +91,9 @@ internal fun T3Diagnostics(local: List<String>, skipped: List<String>) {
     }
 }
 
+/** The row of a 多仓 subscription's 仓, which are the subscription's own: switched between, not deleted (#1849). */
+internal const val DEPOT_KIND = "depot"
+
 /** Subscriptions, disks and live sources. Supports both phone push and inline adding with custom User-Agent. */
 @Composable
 fun SourcesPane(vm: AppViewModel) {
@@ -99,6 +105,7 @@ fun SourcesPane(vm: AppViewModel) {
     var addUserAgent by rememberSaveable { mutableStateOf("") }
     var addError by rememberSaveable { mutableStateOf("") }
     var submitting by rememberSaveable { mutableStateOf(false) }
+    val file = rememberLauncherForActivityResult(OpenDocument()) { uri -> if (uri != null) vm.importSourceFile(uri) }
 
     Column(Modifier.fillMaxSize().padding(top = 8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -128,6 +135,13 @@ fun SourcesPane(vm: AppViewModel) {
                             },
                             selected = addFormOpen,
                         )
+                        PillButton("导入文件", {
+                            try {
+                                file.launch(arrayOf("*/*"))
+                            } catch (_: ActivityNotFoundException) {
+                                vm.showToast("这台设备没有文件选择器，请用手机添加")
+                            }
+                        })
                         PillButton("从电脑同步", { vm.showPage(Page.COMPANION) })
                     }
                 }
@@ -192,6 +206,7 @@ fun SourcesPane(vm: AppViewModel) {
                     }
                 }
                 item { SourceRow("订阅", "sub", s.value.subscriptions, s.value.activeSubId, vm) { vm.activateSource(it.id) } }
+                if (s.value.depots.size > 1) item { SourceRow("仓库线路", DEPOT_KIND, s.value.depots, "", vm) { vm.activateDepot(it.id) } }
                 item { SourceRow("网盘", "disk", s.value.disks, "", vm) { vm.openDisk(it.id, it.name) } }
                 item { SourceRow("直播源", "live", s.value.lives, "", vm) { vm.channelOf(ChannelKind.LIVE)?.let(vm::selectChannel) } }
                 item(key = "tvbox-proxy") {
@@ -268,7 +283,7 @@ private fun AddSourceForm(
         SourceInputField(
             label = "地址",
             value = url,
-            placeholder = "https://...",
+            placeholder = if (kind == "live") "https://..." else "https://...（单仓、多仓链接都可以）",
             keyboardType = KeyboardType.Uri,
             onValueChange = onUrlChange,
         )
@@ -355,7 +370,7 @@ private fun SourceRow(title: String, kind: String, list: List<SourceEntry>, acti
                 val active = src.active || src.id == activeId
                 TvSurface(
                     onClick = { onOpen(src) },
-                    onLongClick = { vm.deleteSource(src.id, src.kind.ifEmpty { kind }) },
+                    onLongClick = if (kind == DEPOT_KIND) null else ({ vm.deleteSource(src.id, src.kind.ifEmpty { kind }) }),
                     modifier = Modifier.size(width = 236.dp, height = 84.dp),
                     shape = RoundedCornerShape(14.dp),
                 ) {

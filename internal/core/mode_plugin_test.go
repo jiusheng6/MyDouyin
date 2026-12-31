@@ -65,6 +65,7 @@ func (f *fakeDongpianInstance) HomeFeed(_ context.Context, cursor string) (plugi
 		Sections: []plugin.FeedSection{
 			{
 				ID:    "feed_sec_everyone_watching",
+				Type:  "hero",
 				Title: "大家都在看",
 				Cards: []plugin.CatalogCard{
 					{
@@ -432,7 +433,7 @@ func TestModePluginDongpianVerticalSliceAndEndpoints(t *testing.T) {
 	if st := call(t, c, "GET", "/api/v1/modes/dongpian/feed?channel=home", nil, &homeFeed); st != http.StatusOK {
 		t.Fatalf("home feed status = %d", st)
 	}
-	if len(homeFeed.Shelves) != 1 || homeFeed.Shelves[0].Aspect != Aspect2x3 || homeFeed.Shelves[0].Items[0].ID != "av_fanren_s1" || !homeFeed.HasMore || homeFeed.NextCursor != "c2" {
+	if len(homeFeed.Shelves) != 1 || homeFeed.Shelves[0].Type != ShelfHero || homeFeed.Shelves[0].Aspect != Aspect2x3 || homeFeed.Shelves[0].Items[0].ID != "av_fanren_s1" || !homeFeed.HasMore || homeFeed.NextCursor != "c2" {
 		t.Fatalf("home feed = %+v", homeFeed)
 	}
 
@@ -467,7 +468,7 @@ func TestModePluginDongpianVerticalSliceAndEndpoints(t *testing.T) {
 	if shortBody != "FAKE-VIDEO:/ok/short-1.mp4" {
 		t.Fatalf("short stream body = %q", shortBody)
 	}
-	if !shortSess.IsVertical || shortSess.StreamType != "mp4" || !shortSess.Danmaku.Supported {
+	if !shortSess.IsVertical || shortSess.StreamType != "mp4" || !shortSess.Danmaku.Supported || shortSess.Drama == nil {
 		t.Fatalf("short session = %+v", shortSess)
 	}
 	fake.mu.Lock()

@@ -170,21 +170,38 @@ func TestWatchedPiggybacksOnWarmWeb(t *testing.T) {
 	}
 }
 
-func TestSignPageStateResetOnDestroy(t *testing.T) {
+func TestSearchPageDoesNotPinHiddenWebView(t *testing.T) {
 	t.Parallel()
-	a := &app{}
-	w := &a.web
-	w.a, w.signOnly = a, true
-	w.destroy()
-	if w.signOnly {
-		t.Fatal("destroy left signOnly set")
+	c := &dy.Client{}
+	c.KeepReplyPage()
+	a := &app{c: c, signedIn: true, pages: []*page{{title: "搜索：猫", query: "猫"}}}
+	if a.commentsOnPage() {
+		t.Fatal("search page without comment sheet must not pin hidden WebView past webIdle")
 	}
 }
 
-func TestFullPageCheckRejectsSignPage(t *testing.T) {
+func TestEvalNeedsFullPageDistinguishesReadsAndWrites(t *testing.T) {
 	t.Parallel()
-	if !strings.Contains(fullPageCheckJS, `if (window.__mdSignPage) return "wait"`) {
-		t.Fatalf("fullPageCheckJS must wait while signPage is still mounted: %s", fullPageCheckJS)
+	if evalNeedsFullPage(`if (window.__mdSignPage) {}; fetch("/aweme/v1/web/general/search/single/")`) {
+		t.Fatal("read-only pageGet should use lightweight readSignPage")
+	}
+	for _, js := range []string{
+		`window.bdms && window.DTraitSDK`,
+		`localStorage.getItem("security-sdk/s_sdk_crypt_sdk")`,
+		`r.headers.get("x-tt-verify-passport-decision")`,
+	} {
+		if !evalNeedsFullPage(js) {
+			t.Fatalf("write/guard script %q must require full douyinHome", js)
+		}
+	}
+}
+
+func TestFullPageCheckWaitsForLiveSecuritySDK(t *testing.T) {
+	t.Parallel()
+	for _, want := range []string{`if (window.__mdSignPage) return "wait"`, `window.securitySDK`, `window.DTraitSDK`, `return "bdms-only"`} {
+		if !strings.Contains(fullPageCheckJS, want) {
+			t.Fatalf("fullPageCheckJS missing %q: %s", want, fullPageCheckJS)
+		}
 	}
 }
 
@@ -469,7 +486,7 @@ func TestPageDoesNotReopenAfterCancel(t *testing.T) {
 
 	done := make(chan error, 1)
 	go func() {
-		_, err := a.web.page(ctx)
+		_, err := a.web.page(ctx, true)
 		done <- err
 	}()
 	// Simulate the UI goroutine cancelling ctx and destroying a.web right before

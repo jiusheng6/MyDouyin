@@ -42,6 +42,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -58,8 +59,6 @@ import dev.margbug.mydouyin.tv.core.Mode
 import dev.margbug.mydouyin.tv.core.ModeInfo
 import dev.margbug.mydouyin.tv.core.ToastLevel
 import dev.margbug.mydouyin.tv.core.WebAuthCookie
-import dev.margbug.mydouyin.tv.core.WebLoginSite
-import dev.margbug.mydouyin.tv.core.collectCookiesForUrl
 import dev.margbug.mydouyin.tv.core.configureReverseWebView
 import dev.margbug.mydouyin.tv.core.holdCaptchaStill
 import dev.margbug.mydouyin.tv.core.keepCodecsUnprobed
@@ -85,9 +84,11 @@ import dev.margbug.mydouyin.tv.ui.douyinLoginUri
 import dev.margbug.mydouyin.tv.ui.modeSupportsQrLogin
 import dev.margbug.mydouyin.tv.ui.openDouyinApp
 import dev.margbug.mydouyin.tv.ui.pluginSupportsCookieImport
+import dev.margbug.mydouyin.tv.ui.readWebLogin
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -112,8 +113,10 @@ internal enum class LoginMethod(val label: String, val hint: String) {
  */
 internal fun loginMethodsFor(mode: Mode, info: ModeInfo, status: AuthModeStatus?): List<LoginMethod> = buildList {
     if (status?.canQr == true || modeSupportsQrLogin(mode, info)) add(LoginMethod.QR)
-    if (WebLoginSite.forMode(mode) != null) add(LoginMethod.WEB)
-    if (status?.canImport == true || pluginSupportsCookieImport(mode, info)) add(LoginMethod.COOKIE)
+    if (info.webLogins.isNotEmpty()) add(LoginMethod.WEB)
+    // 人人视频's login is a token, which no one has at hand to paste.
+    val byToken = info.webLogins.any { it.tokenJs.isNotEmpty() }
+    if (!byToken && (status?.canImport == true || pluginSupportsCookieImport(mode, info))) add(LoginMethod.COOKIE)
     add(LoginMethod.COMPANION)
 }
 
@@ -296,13 +299,16 @@ private fun LoginMethodsContent(vm: AppViewModel, mode: Mode, close: (then: () -
             }
             PhoneText(if (signedIn) "重新登录" else "选择登录方式", style = PhoneTypography.label, color = tokens.textSecondary)
             PhoneSectionGroup {
-                val methods = loginMethodsFor(mode, info, status)
-                methods.forEachIndexed { i, method ->
+                // MyLive has a QR and a web login per platform, each a row of its own.
+                val rows = info.qrLogins.map { Triple(LoginMethod.QR, null, it) } + loginMethodsFor(mode, info, status).flatMap { method ->
+                    if (method == LoginMethod.WEB) info.webLogins.map { Triple(method, it, null) } else listOf(Triple(method, null, null))
+                }
+                rows.forEachIndexed { i, (method, page, qr) ->
                     Row(
                         Modifier.fillMaxWidth().clickable(role = Role.Button) {
                             when (method) {
-                                LoginMethod.QR -> close { vm.startLogin(mode) }
-                                LoginMethod.WEB -> close { vm.startLogin(mode, preferWeb = true) }
+                                LoginMethod.QR -> close { vm.startLogin(mode, qr = qr) }
+                                LoginMethod.WEB -> close { vm.startLogin(mode, page = page) }
                                 LoginMethod.COOKIE -> pasting = true
                                 LoginMethod.COMPANION -> close { vm.showPage(Page.COMPANION) }
                             }
@@ -320,12 +326,12 @@ private fun LoginMethodsContent(vm: AppViewModel, mode: Mode, close: (then: () -
                             null, Modifier.size(18.dp), tint = accent,
                         )
                         Column(Modifier.weight(1f)) {
-                            PhoneText(method.label, style = PhoneTypography.label, maxLines = 1)
+                            PhoneText(qr?.title ?: page?.title.orEmpty().ifEmpty { method.label }, style = PhoneTypography.label, maxLines = 1)
                             PhoneText(method.hint, style = PhoneTypography.meta, color = tokens.textTertiary, maxLines = 1)
                         }
                         PhoneIcon(PhoneIcons.ChevronRight, null, Modifier.size(14.dp), tint = tokens.textTertiary)
                     }
-                    if (i < methods.lastIndex) PhoneHairlineDivider(Modifier.padding(start = 44.dp))
+                    if (i < rows.lastIndex) PhoneHairlineDivider(Modifier.padding(start = 44.dp))
                 }
             }
         }
@@ -408,7 +414,7 @@ internal fun PhoneLoginSheet(vm: AppViewModel) {
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            PhoneText("登录 ${info.label}", style = PhoneTypography.sheetTitle)
+            PhoneText(login.site?.title ?: "登录 ${info.label}", style = PhoneTypography.sheetTitle)
             if (pasting) {
                 CookieImportContent(vm, login.mode, accent, onBack = { pasting = false }, onDone = { sheet.dismiss(vm::closeLogin) })
                 return@Column
@@ -464,8 +470,8 @@ internal fun PhoneLoginSheet(vm: AppViewModel) {
                 color = if (login.retry) tokens.danger else tokens.textSecondary,
             )
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (login.retry || login.start is Load.Failed) PhonePrimaryButton("刷新二维码", { vm.startLogin(login.mode) }, accent = accent, height = 36.dp)
-                if (WebLoginSite.forMode(login.mode) != null) PhoneSecondaryButton("网页登录", { vm.startLogin(login.mode, preferWeb = true) })
+                if (login.retry || login.start is Load.Failed) PhonePrimaryButton("刷新二维码", { vm.startLogin(login.mode, qr = login.site) }, accent = accent, height = 36.dp)
+                info.webLogins.forEach { page -> PhoneSecondaryButton(page.title.ifEmpty { "网页登录" }, { vm.startLogin(login.mode, page = page) }) }
                 if (LoginMethod.COOKIE in loginMethodsFor(login.mode, info, vm.auth.modes[login.mode.id])) PhoneSecondaryButton("粘贴 Cookie", { pasting = true })
                 PhoneSecondaryButton("桌面伴侣同步", { sheet.dismiss { vm.closeLogin(); vm.showPage(Page.COMPANION) } })
             }
@@ -483,8 +489,9 @@ private const val OFF_SITE = "这里打不开 Google、Facebook、Apple 等第�
 @Composable
 internal fun PhoneWebLoginSheet(vm: AppViewModel) {
     val login = vm.webLogin ?: return
-    val site = login.site
+    val site = login.page
     val tokens = MyDouyinColors.current
+    val info = vm.modeInfo(login.mode)
     val verifying = login.searchQuery != null
     key(site, login.startUrl) {
         var pageError by remember { mutableStateOf("") }
@@ -492,23 +499,22 @@ internal fun PhoneWebLoginSheet(vm: AppViewModel) {
         var retainLogin by remember { mutableStateOf<(() -> Boolean)?>(null) }
         var currentUrl by remember { mutableStateOf(login.startUrl) }
         var progress by remember { mutableFloatStateOf(0f) }
-        fun cookieHeader(): String = buildSet {
-            addAll(collectCookiesForUrl(site.cookieUrl))
-            if (site.ownsUrl(currentUrl)) addAll(collectCookiesForUrl(currentUrl))
-        }.joinToString("; ")
-        // Automatic detection: once the site's session cookie differs from what was there when the
-        // sheet opened, import it (one attempt per distinct session). A user already signed in who
+        var webView by remember { mutableStateOf<WebView?>(null) }
+        var loaded by remember { mutableStateOf(false) }
+        // Automatic detection: once the site's session differs from what was there when the sheet
+        // opened, import it (one attempt per distinct session). A user already signed in who
         // opens Douyin's search verification keeps the same session, so the sheet waits for「已完成验证」(#970).
         LaunchedEffect(Unit) {
-            var tried = site.sessionKey(cookieHeader())
+            if (!site.detectsLogin) return@LaunchedEffect
+            // A token is in the page's storage, out of reach before the page is there.
+            if (site.tokenJs.isNotEmpty()) snapshotFlow { loaded }.first { it }
+            val tried = mutableSetOf(readWebLogin(login, webView, currentUrl)?.key)
             while (isActive) {
                 delay(1500)
-                val header = cookieHeader()
-                val session = site.sessionKey(header) ?: continue
+                val session = readWebLogin(login, webView, currentUrl) ?: continue
                 val current = vm.webLogin ?: break
-                if (session != tried && !current.importing) {
-                    tried = session
-                    vm.finishWebLogin(header) { imported = true }
+                if (!current.importing && tried.add(session.key)) {
+                    vm.finishWebLogin(auto = true, onImported = { imported = true }) { readWebLogin(login, webView, currentUrl) }
                 }
             }
         }
@@ -517,11 +523,13 @@ internal fun PhoneWebLoginSheet(vm: AppViewModel) {
             Column(Modifier.fillMaxSize().navigationBarsPadding()) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        PhoneText("登录 ${vm.modeInfo(site.mode).label}", style = PhoneTypography.sheetTitle, maxLines = 1)
+                        PhoneText(site.title.ifEmpty { "登录 ${info.label}" }, style = PhoneTypography.sheetTitle, maxLines = 1)
                         PhoneText(
                             when {
                                 login.importing -> "正在导入登录状态…"
                                 verifying -> "完成页面里的验证后，点「已完成验证」"
+                                site.hint.isNotEmpty() -> site.hint
+                                !site.detectsLogin -> "登录后点「已完成登录」"
                                 else -> "登录后会自动识别，无需手动操作"
                             },
                             style = PhoneTypography.meta,
@@ -529,17 +537,17 @@ internal fun PhoneWebLoginSheet(vm: AppViewModel) {
                             maxLines = 1,
                         )
                     }
-                    if (site == WebLoginSite.DOUYIN && login.searchQuery == null && !login.importing) {
-                        PhoneSecondaryButton("扫码 / App 登录", { vm.startLogin(site.mode) }, height = 32.dp)
+                    if (modeSupportsQrLogin(login.mode, info) && login.searchQuery == null && !login.importing) {
+                        PhoneSecondaryButton(if (login.mode == Mode.DOUYIN) "扫码 / App 登录" else "扫码登录", { vm.startLogin(login.mode) }, height = 32.dp)
                     }
                 }
                 Box(Modifier.fillMaxWidth().height(2.dp).background(tokens.hairline)) {
-                    if (progress in 0.01f..0.99f) Box(Modifier.fillMaxHeight().fillMaxWidth(progress).background(modeAccentFor(site.mode, null, tokens.isDark)))
+                    if (progress in 0.01f..0.99f) Box(Modifier.fillMaxHeight().fillMaxWidth(progress).background(modeAccentFor(login.mode, null, tokens.isDark)))
                 }
                 AndroidView<View>(
                     factory = { context ->
                         val view = try {
-                            if (site == WebLoginSite.DOUYIN) {
+                            if (login.mode == Mode.DOUYIN) {
                                 WebView(MutableContextWrapper(context)).also { retainLogin = vm.prepareDouyinLogin(it) }
                             } else WebView(context)
                         } catch (_: RuntimeException) {
@@ -549,13 +557,13 @@ internal fun PhoneWebLoginSheet(vm: AppViewModel) {
                         view?.apply {
                             layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
                             configureReverseWebView(this)
-                            if (site == WebLoginSite.DOUYIN) holdCaptchaStill(this)
+                            if (login.mode == Mode.DOUYIN) holdCaptchaStill(this)
                             // A drag that starts on the page is the page's: the sheet took it once it went a little down (#1507).
                             setOnTouchListener { v, e ->
                                 if (e.actionMasked == MotionEvent.ACTION_DOWN) v.parent.requestDisallowInterceptTouchEvent(true)
                                 false
                             }
-                            settings.userAgentString = site.desktopUserAgent(settings.userAgentString)
+                            settings.userAgentString = site.userAgentFor(login.mode, settings.userAgentString)
                             settings.setSupportZoom(true)
                             settings.builtInZoomControls = true
                             settings.displayZoomControls = false
@@ -576,7 +584,7 @@ internal fun PhoneWebLoginSheet(vm: AppViewModel) {
 
                                 private fun handle(uri: Uri): Boolean {
                                     if (site.allowsNavigation(uri.toString())) return false
-                                    if (site == WebLoginSite.DOUYIN && openDouyinApp(context, uri) { pageError = DOUYIN_APP_UNAVAILABLE }) return true
+                                    if (login.mode == Mode.DOUYIN && openDouyinApp(context, uri) { pageError = DOUYIN_APP_UNAVAILABLE }) return true
                                     pageError = OFF_SITE
                                     return true
                                 }
@@ -591,6 +599,10 @@ internal fun PhoneWebLoginSheet(vm: AppViewModel) {
                                     }
                                 }
 
+                                override fun onPageFinished(view: WebView, url: String?) {
+                                    loaded = true
+                                }
+
                                 override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) = keepCodecsUnprobed(view, url)
 
                                 override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
@@ -598,6 +610,7 @@ internal fun PhoneWebLoginSheet(vm: AppViewModel) {
                                 }
                             }
                             loadUrl(login.startUrl)
+                            webView = this
                         } ?: View(context)
                     },
                     modifier = Modifier.fillMaxWidth().weight(1f),
@@ -621,9 +634,9 @@ internal fun PhoneWebLoginSheet(vm: AppViewModel) {
                             verifying -> "已完成验证"
                             else -> "已完成登录"
                         },
-                        { vm.finishWebLogin(cookieHeader()) { imported = true } },
+                        { vm.finishWebLogin(onImported = { imported = true }) { readWebLogin(login, webView, currentUrl) } },
                         Modifier.weight(1f),
-                        accent = modeAccentFor(site.mode, null, tokens.isDark),
+                        accent = modeAccentFor(login.mode, null, tokens.isDark),
                     )
                 }
             }

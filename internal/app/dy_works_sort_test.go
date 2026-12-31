@@ -192,3 +192,62 @@ func TestWorksHotLocateAndReturnFromJump(t *testing.T) {
 		t.Fatalf("loaded work was not located in place: %q", tt.Texts())
 	}
 }
+
+// The field on an author's page searches their works alone; cleared, it goes
+// back to all of them (#1834).
+func TestAuthorWorksSearch1834(t *testing.T) {
+	t.Parallel()
+	client, asked := fakeDouyin(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/aweme/v1/web/user/profile/other/":
+			fmt.Fprint(w, `{"status_code":0,"user":{"uid":"77","sec_uid":"au","nickname":"作者"}}`)
+		case "/aweme/v1/web/home/search/item/":
+			q := r.URL.Query()
+			n := q.Get("offset")
+			fmt.Fprintf(w, `{"status_code":0,"has_more":%d,"cursor":10,"aweme_list":[{"item":{"aweme_id":"s%s","desc":"%s结果%s","video":{"play_addr":{"url_list":["https://x/aweme/v1/play/?id=s"]}}}}]}`, onOff(n == "0", 1, 0), n, q.Get("keyword"), n)
+		default:
+			fmt.Fprint(w, awemes("w1", "w2"))
+		}
+	})
+	a := withRoots(&app{c: client, pages: []*page{stub("推荐", 1)}, posted: make(chan func(), 64)})
+	a.openAuthorHandle(a.cur(), "作者", "au", "")
+	works := a.cur()
+	drain(t, a, func() bool { return works.user != nil && !works.fetching })
+	tt := newTester(a)
+	search := func(q string) {
+		t.Helper()
+		if err := tt.Click("搜索 TA 的作品"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Type(q)
+		tt.Key(0, ui.KeyEnter)
+		tt.Frame()
+		for range 3 { // two pages and the end
+			drain(t, a, func() bool { return !a.cur().fetching })
+			tt.Frame()
+		}
+	}
+	search("猫")
+	found := a.cur()
+	if found == works || len(found.list) != 2 || !tt.HasText("猫结果0") || !tt.HasText("猫结果10") || tt.HasText("视频w1") {
+		t.Fatalf("searched: %d found, %q", len(found.list), tt.Texts())
+	}
+	for _, u := range asked() {
+		if q := u.Query(); strings.Contains(u.Path, "home/search") && (q.Get("from_user") != "77" || q.Get("search_channel") != "aweme_personal_home_video") {
+			t.Fatalf("asked %s", u)
+		}
+	}
+	shotTo(t, tt, "works-search-1834")
+	search("狗") // typed on after 猫
+	if a.cur() != found || len(found.list) != 2 || !tt.HasText("猫狗结果0") {
+		t.Fatalf("searched again: %d found, %q", len(found.list), tt.Texts())
+	}
+	if err := tt.Click("清空"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.cur() != works || !tt.HasText("视频w1") {
+		t.Fatalf("cleared: %q", tt.Texts())
+	}
+	shotTo(t, tt, "works-1834")
+}

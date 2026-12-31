@@ -92,4 +92,20 @@ class DouyinAutoplayNext1144Test {
         assertEquals("d0", vm.playback.session?.id)
         assertEquals(0, vm.playbackQueue?.index)
     }
+
+    /** #1820: 播完暂停 turned on while a video loops stops it at its next end, and wins over 自动连播. */
+    @Test fun pauseAtEndStopsALoopingVideoAndDoesNotGoOn() {
+        val vm = recommendFeed(autoplayNext = false)
+        compose.runMain { vm.onPlaybackEnded() }
+        assertEquals(Player.REPEAT_MODE_ONE, vm.playback.player?.repeatMode)
+        compose.runMain { vm.updateSettings { it.copy(autoplayNext = true, douyinPauseAtEnd = true) } }
+        core.await { vm.playback.player?.repeatMode == Player.REPEAT_MODE_OFF }
+        compose.runMain { vm.onPlaybackEnded() }
+        compose.idleMain()
+        assertEquals(false, vm.playback.player?.playWhenReady)
+        assertEquals("d0", vm.playback.session?.id)
+        assertEquals(0, vm.playbackQueue?.index)
+        compose.runMain { vm.playback.togglePlayPause() }
+        assertEquals(true, vm.playback.player?.playWhenReady)
+    }
 }

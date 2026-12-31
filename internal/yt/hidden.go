@@ -94,7 +94,7 @@ func (c *Client) NotInterested(ctx context.Context, v Video, on bool) error {
 			h.Videos = append(h.Videos, v.ID)
 		}
 	})
-	if err == nil && on && v.FeedbackToken != "" && c.HasSession() {
+	if err == nil && on && v.FeedbackToken != "" && c.hasAuth() {
 		_ = c.sendFeedback(ctx, v.FeedbackToken) // hidden here either way
 	}
 	return err
@@ -117,7 +117,7 @@ func (c *Client) BlockChannel(id, name string, on bool) error {
 // RemoveFromHistory takes a video out of the account's watch history by
 // the token its 观看记录 card came with (Video.FeedbackToken).
 func (c *Client) RemoveFromHistory(ctx context.Context, token string) error {
-	if !c.HasSession() {
+	if !c.hasAuth() {
 		return ErrNeedLogin
 	}
 	if token == "" {

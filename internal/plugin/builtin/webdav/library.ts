@@ -1,7 +1,8 @@
 // The library of a server: a scan of its folders, and the films and series
 // their file names tell of.
 
-import { DavError, Entry, listDir, parseJSON, Server } from "./api.ts";
+import { parseJSON } from "mydouyin:kit/text";
+import { DavError, Entry, listDir, Server } from "./api.ts";
 
 declare const host: {
   kvGet(key: string): string | undefined;
@@ -12,6 +13,7 @@ declare const host: {
 };
 
 const VIDEO_EXT = /\.(mp4|m4v|mkv|mov|webm|ts|m2ts|mts|flv|avi)$/i;
+const IMAGE_EXT = /\.(jpe?g|png|webp|gif|heic)$/i;
 const SUBTITLE_EXT = /\.(srt|ass|ssa|vtt)$/i;
 const RESCAN_AFTER_MS = 12 * 3600_000;
 // Few at a time: behind Alist each listing may be a cloud drive's API call,
@@ -20,7 +22,7 @@ const SCAN_PARALLEL = 3;
 const MAX_FOLDERS = 5000;
 const MAX_FILES = 20000;
 
-type FileRow = [name: string, size: number, mtimeSec: number];
+type FileRow = [name: string, size: number, mtimeSec: number, cover?: string];
 
 export interface Index {
   at: number;
@@ -41,6 +43,7 @@ export interface Episode {
   name: string;
   files: string[]; // paths, one per version, the largest first
   sizes: number[];
+  cover?: string; // the path of the picture kept beside one of them
 }
 
 export interface Work {
@@ -60,6 +63,10 @@ export interface Parsed {
 
 export function isVideo(name: string): boolean {
   return VIDEO_EXT.test(name);
+}
+
+export function isImage(name: string): boolean {
+  return IMAGE_EXT.test(name);
 }
 
 export function isSubtitle(name: string): boolean {
@@ -89,6 +96,14 @@ export function naturalCompare(a: string, b: string): number {
     return x[i] < y[i] ? -1 : 1;
   }
   return x.length - y.length;
+}
+
+// coverOf is the picture kept beside a video under its name, as film.jpg or
+// Kodi's film-poster.jpg.
+export function coverOf(video: string, images: string[]): string | undefined {
+  const base = stem(video).toLowerCase();
+  const names = ["", "-thumb", "-poster", "-cover", "-fanart"].map((s) => base + s);
+  return names.map((n) => images.find((i) => stem(i).toLowerCase() === n)).find((i) => i);
 }
 
 // ---- file names ----
@@ -283,6 +298,9 @@ export async function scanStep(srv: Server, deadline: number): Promise<boolean> 
         continue;
       }
       scan.seen++;
+      // As for Android's and a NAS's media scanners, .nomedia keeps a folder
+      // and those in it out of the library; the folders page shows them (#1856).
+      if (list.some((e) => e.name === ".nomedia")) continue;
       const files = videoRows(list);
       if (files.length > 0) scan.dirs.push([path, files]);
       scan.files += files.length;
@@ -302,9 +320,10 @@ export async function scanStep(srv: Server, deadline: number): Promise<boolean> 
 }
 
 function videoRows(entries: Entry[]): FileRow[] {
+  const images = entries.filter((e) => !e.dir && isImage(e.name)).map((e) => e.name);
   return entries
     .filter((e) => !e.dir && isVideo(e.name) && !/(^|[ ._-])(sample|trailer|预告片?)([ ._-]|$)/i.test(stem(e.name)))
-    .map((e) => [e.name, e.size, Math.round(e.mtime / 1000)]);
+    .map((e) => [e.name, e.size, Math.round(e.mtime / 1000), coverOf(e.name, images)]);
 }
 
 // ---- works ----
@@ -320,7 +339,7 @@ export function worksOf(srv: Server): Work[] {
   for (const [dir, files] of index.dirs) {
     const parsed = parseFolder(dir, files.map((f) => f[0]));
     for (let i = 0; i < files.length; i++) {
-      const [name, size, mtime] = files[i];
+      const [name, size, mtime, cover] = files[i];
       const p = parsed[i];
       const key = p.episode ? "s" + titleKey(p.title) : `m${titleKey(p.title)}:${p.year || ""}`;
       let work = works.get(key);
@@ -336,6 +355,7 @@ export function worksOf(srv: Server): Work[] {
         ep = { season, number, name: epName, files: [], sizes: [] };
         work.episodes.push(ep);
       }
+      if (cover) ep.cover ||= `${dir}/${cover}`;
       const at = ep.sizes.findIndex((s) => s < size);
       ep.files.splice(at < 0 ? ep.files.length : at, 0, `${dir}/${name}`);
       ep.sizes.splice(at < 0 ? ep.sizes.length : at, 0, size);

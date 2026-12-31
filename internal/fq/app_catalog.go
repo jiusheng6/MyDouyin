@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -357,6 +358,26 @@ func (c *appClient) Search(ctx context.Context, query string, offset, count int)
 		HasMore:    bool(selected.HasMore),
 		SourceName: SourceApp,
 	}, nil
+}
+
+// FetchBooks returns the books of bookIDs, one page's worth, in their order,
+// from the endpoint FetchBookScores asks.
+func (c *appClient) FetchBooks(ctx context.Context, bookIDs []string) ([]BookSummary, error) {
+	data, err := c.get(ctx, "/reading/bookapi/multi-detail/v", [][2]string{
+		{"book_id", strings.Join(bookIDs, ",")},
+	})
+	if err != nil {
+		return nil, err
+	}
+	var rows []rawRankBook
+	if err := json.Unmarshal(data, &rows); err != nil {
+		return nil, fmt.Errorf("fq: parse multi-detail: %w", err)
+	}
+	items, _ := mapRankBooks(rows, "", "")
+	slices.SortStableFunc(items, func(a, b BookSummary) int {
+		return slices.Index(bookIDs, a.BookID) - slices.Index(bookIDs, b.BookID)
+	})
+	return items, nil
 }
 
 // FetchBookScores batch-fetches normalized Fanqie ratings for built-in numeric

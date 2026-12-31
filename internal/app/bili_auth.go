@@ -23,6 +23,7 @@ import (
 	qrcode "github.com/skip2/go-qrcode"
 
 	"douyin/internal/bili"
+	"douyin/internal/securestore"
 )
 
 const (
@@ -245,7 +246,7 @@ func (a *app) restoreBiliProfile() {
 		b := a.ensureBili()
 		b.signedIn, b.account = b.svc.LoggedIn(), b.svc.CurrentAccount()
 		if !b.signedIn {
-			raw, err := os.ReadFile(filepath.Join(dir, name))
+			raw, err := securestore.ReadFile(filepath.Join(dir, name))
 			log.Printf("bili: startup no active session store=%s readable=%t valid_json=%t saved_accounts=%d", name, err == nil, json.Valid(raw), len(b.savedAccounts()))
 		}
 		return

@@ -713,7 +713,6 @@ type favPage struct {
 		Intro    string    `json:"intro"`
 		Duration flexInt64 `json:"duration"`
 		PubTime  flexInt64 `json:"pubtime"`
-		Attr     flexInt64 `json:"attr"` // non-zero bit 0/9 indicates invalid/deleted video
 		Upper    struct {
 			MID  flexInt64 `json:"mid"`
 			Name string    `json:"name"`
@@ -735,7 +734,9 @@ func (payload favPage) videos() []Video {
 			continue
 		}
 		title := cleanHTMLText(m.Title)
-		invalid := int64(m.Attr) != 0 || title == "已失效视频" || bvid == ""
+		// The server blanks the title of a video that is gone. attr does not tell:
+		// ones with 2, or with 仅自己可见 (128) among other bits, play (#1794).
+		invalid := title == "已失效视频" || bvid == ""
 		if title == "" && invalid {
 			title = "已失效视频"
 		}

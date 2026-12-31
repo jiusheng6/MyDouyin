@@ -1,8 +1,14 @@
 package app
 
 func init() {
-	// Window opacity (#485)
-	enText["调节主窗口与小窗透明度，也可按 %s 或右键置顶按钮"] = "Adjust main and mini window opacity; also available via %s or right-clicking the pin button"
+	// Window opacity (#485, #1725)
+	enText["小窗透明度"] = "Mini player transparency"
+	enText["小窗透明度滑块"] = "Mini player transparency slider"
+	enText["只调小窗，已打开的立即变化。在小窗里也可按 %s 或右键置顶按钮"] = "For the mini player only, and changes one already open. In the mini player, %s or right-clicking its pin button does the same"
+	enText["主窗口透明度"] = "Main window transparency"
+	enText["只调主窗口，也可按 %s 或右键置顶按钮"] = "For the main window only; also available via %s or right-clicking the pin button"
+	enText["窗口置顶，右键调透明度"] = "Always on top; right-click to adjust transparency"
+	enText["取消置顶，右键调透明度"] = "Turn off always on top; right-click to adjust transparency"
 
 	// Douyin/TikTok Ctrl+Wheel / pinch video zoom (#484)
 	enText["画面缩放：%d%%"] = "Video Zoom: %d%%"

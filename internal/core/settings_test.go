@@ -222,6 +222,24 @@ func TestOpenSettingsNewModesDisabledReconcilesUnseenModes(t *testing.T) {
 	}
 }
 
+// A search of all platforms leaves out the hidden ones (#1876).
+func TestSearchAllSkipsHiddenModes(t *testing.T) {
+	c := startCore(t, Config{})
+	for _, m := range AllModes {
+		c.modes[m] = &lazyMode{a: &stubLiveAdapter{}}
+	}
+	call(t, c, "PUT", "/api/v1/settings", map[string]any{"hiddenModes": []string{"youtube"}}, nil)
+	var res struct{ Sections []SearchSection }
+	call(t, c, "GET", "/api/v1/search?mode=all&q=x", nil, &res)
+	var got []Mode
+	for _, s := range res.Sections {
+		got = append(got, s.Source)
+	}
+	if slices.Contains(got, ModeYouTube) || !slices.Contains(got, ModeBili) {
+		t.Fatalf("searched %v, want all but youtube", got)
+	}
+}
+
 func TestSettingsPatchHiddenModesValidationAndDefaultFallback(t *testing.T) {
 	c := startCore(t, Config{})
 

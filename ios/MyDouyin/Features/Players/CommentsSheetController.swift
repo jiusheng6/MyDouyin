@@ -1,5 +1,44 @@
 import UIKit
 
+/// A reply paired with its nesting depth under its root comment's replies.
+internal struct OrderedReplyRow: Sendable {
+    let reply: CommentReplyItem
+    let depth: Int
+}
+
+/// Douyin's reply endpoint returns a root's replies as one flat list, but each
+/// reply names the reply it answered in `replyToReplyId`. Arrange children right
+/// after their parent so the chain reads in order; a reply whose parent is not
+/// in the loaded pages, or sits on a malformed cycle, stays at the top level.
+internal func orderReplyRows(_ replies: [CommentReplyItem]) -> [OrderedReplyRow] {
+    guard !replies.isEmpty else { return [] }
+    var index: [String: Int] = [:]
+    for (i, r) in replies.enumerated() where !r.id.isEmpty {
+        if index[r.id] == nil { index[r.id] = i }
+    }
+    var children = Array(repeating: [Int](), count: replies.count)
+    var roots: [Int] = []
+    for (i, r) in replies.enumerated() {
+        let parent = (!r.replyToReplyId.isEmpty && r.replyToReplyId != r.id) ? index[r.replyToReplyId] : nil
+        if let parent = parent {
+            children[parent].append(i)
+        } else {
+            roots.append(i)
+        }
+    }
+    var out: [OrderedReplyRow] = []
+    out.reserveCapacity(replies.count)
+    var visited = Array(repeating: false, count: replies.count)
+    func walk(_ i: Int, _ depth: Int) {
+        visited[i] = true
+        out.append(OrderedReplyRow(reply: replies[i], depth: depth))
+        for c in children[i] where !visited[c] { walk(c, depth + 1) }
+    }
+    for r in roots where !visited[r] { walk(r, 0) }
+    for i in replies.indices where !visited[i] { walk(i, 0) }
+    return out
+}
+
 @MainActor
 final class CommentsSheetController: UIViewController {
 
@@ -708,6 +747,7 @@ final class CommentsSheetController: UIViewController {
                 avatarURL: posted.avatarURL,
                 avatarMood: posted.avatarMood,
                 replyTo: replyToName,
+                replyToReplyId: posted.replyToReplyId,
                 location: posted.location,
                 likeCount: posted.likeCount
             )
@@ -809,15 +849,7 @@ final class CommentsSheetController: UIViewController {
             presentVerification(card.source, challenge, onPassed)
             return
         }
-        let page: UIViewController
-        if challenge.unsigned, let site = WebLoginSiteSpec.forMode(card.source) {
-            page = WebLoginViewController(mode: card.source, site: site, store: store, onReplaced: onPassed)
-        } else {
-            page = DouyinVerifyViewController(mode: card.source, challenge: challenge, store: store, onPassed: onPassed)
-        }
-        let nav = UINavigationController(rootViewController: page)
-        nav.modalPresentationStyle = .fullScreen
-        present(nav, animated: true)
+        DouyinVerifyViewController.present(challenge, mode: card.source, store: store, from: self, onPassed: onPassed)
     }
 
     private func expandReplies(for commentId: String, allowExpiredRetry: Bool = true) {
@@ -861,6 +893,7 @@ final class CommentsSheetController: UIViewController {
                                 avatarURL: base.avatarURL,
                                 avatarMood: base.avatarMood,
                                 replyTo: base.replyTo,
+                                replyToReplyId: base.replyToReplyId,
                                 location: base.location,
                                 likeCount: base.likeCount,
                                 liked: base.liked,
@@ -1589,10 +1622,10 @@ private final class DouyinCommentCell: UITableViewCell {
         replyImageLoaders.forEach { $0.cancel() }
         replyImageLoaders.removeAll()
         repliesContainerStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        let visibleReplies = isCollapsed ? [] : item.replies
+        let visibleReplies = isCollapsed ? [] : orderReplyRows(item.replies)
         repliesContainerStack.isHidden = visibleReplies.isEmpty
-        for reply in visibleReplies {
-            repliesContainerStack.addArrangedSubview(makeReplyRow(reply, parentId: item.id, canReply: canReply))
+        for row in visibleReplies {
+            repliesContainerStack.addArrangedSubview(makeReplyRow(row.reply, parentId: item.id, canReply: canReply, depth: row.depth))
         }
 
         let showVerify = verifyChallenge != nil && !isLoadingReplies
@@ -1667,7 +1700,7 @@ private final class DouyinCommentCell: UITableViewCell {
         )
     }
 
-    private func makeReplyRow(_ reply: CommentReplyItem, parentId itemId: String, canReply: Bool) -> UIView {
+    private func makeReplyRow(_ reply: CommentReplyItem, parentId itemId: String, canReply: Bool, depth: Int = 0) -> UIView {
         let row = ReplyRowControl()
         row.allowsRowTap = false
         let subAvatar = AvatarBadgeView()
@@ -1818,7 +1851,7 @@ private final class DouyinCommentCell: UITableViewCell {
 
         NSLayoutConstraint.activate([
             subAvatar.topAnchor.constraint(equalTo: row.topAnchor, constant: 1),
-            subAvatar.leadingAnchor.constraint(equalTo: row.leadingAnchor),
+            subAvatar.leadingAnchor.constraint(equalTo: row.leadingAnchor, constant: CGFloat(min(max(depth, 0), 4)) * 12),
             subAvatar.widthAnchor.constraint(equalToConstant: 22),
             subAvatar.heightAnchor.constraint(equalToConstant: 22),
 

@@ -150,7 +150,7 @@ function parseAttrs(s: string): { [name: string]: string } {
 }
 
 // decodeEntities：&amp; &lt; &gt; &quot; &apos; &#xNN; &#NN; &nbsp;，未知实体原样保留。
-function decodeEntities(s: string): string {
+export function decodeEntities(s: string): string {
   return s.replace(/&(#x[0-9a-fA-F]+|#[0-9]+|amp|lt|gt|quot|apos|nbsp);/g, (m, ent: string) => {
     if (ent === "amp") return "&";
     if (ent === "lt") return "<";

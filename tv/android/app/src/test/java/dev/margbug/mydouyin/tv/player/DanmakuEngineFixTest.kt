@@ -91,4 +91,18 @@ class DanmakuEngineFixTest {
         assertEquals(first, s.tick(12_000, paused = true))
         assertTrue(s.tick(12_000).isEmpty())
     }
+
+    @Test
+    fun onlyBulletsNearbyOrASeekAreWork() {
+        val s = DanmakuScheduler(laneCount = 8)
+        s.add(listOf(dm(10.0, "a")))
+        s.tick(0)
+        assertFalse(s.hasWork(9_000, aheadMs = 600))
+        assertTrue(s.hasWork(9_500, aheadMs = 600))
+        s.tick(10_000)
+        assertTrue("on screen", s.hasWork(11_000, aheadMs = 600))
+        assertTrue(s.tick(25_000).isEmpty())
+        assertFalse(s.hasWork(25_000, aheadMs = 600))
+        assertTrue("a seek back", s.hasWork(9_000, aheadMs = 600))
+    }
 }

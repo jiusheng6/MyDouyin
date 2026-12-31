@@ -471,6 +471,53 @@ func (c *Client) HomeFeed(ctx context.Context, pageID, tabID int) (HomeFeed, err
 	if pageID < 0 {
 		pageID = 0
 	}
+	feed, err := c.homeFeedModules(ctx, pageID, tabID)
+	if err != nil {
+		return HomeFeed{}, err
+	}
+
+	// Channels such as 小说 answer a tabless request with only a pageTab module.
+	if tabID <= 0 && len(feed.Tabs) > 0 && len(feed.Shelves) == 0 && len(feed.Items) == 0 {
+		tabs := feed.Tabs
+		tabID = tabs[0].TabID
+		next, nerr := c.homeFeedModules(ctx, pageID, tabID)
+		if nerr != nil {
+			return HomeFeed{}, nerr
+		}
+		if len(next.Tabs) == 0 {
+			next.Tabs = tabs
+		}
+		feed = next
+	}
+	feed.TabID = tabID
+
+	// Responses fetched with tabId omit the pageTab module; keep tabs cached per page.
+	c.mu.Lock()
+	if c.pageTabs == nil {
+		c.pageTabs = map[int][]HomeTab{}
+	}
+	if len(feed.Tabs) > 0 {
+		c.pageTabs[pageID] = append([]HomeTab(nil), feed.Tabs...)
+	} else if cached := c.pageTabs[pageID]; len(cached) > 0 {
+		feed.Tabs = cached
+	}
+	c.mu.Unlock()
+
+	// Fallback fills Items only: Shelves and Items must never hold the same list.
+	if len(feed.Shelves) == 0 && len(feed.Items) == 0 {
+		c.mu.RLock()
+		catID := c.pageCatID[pageID]
+		c.mu.RUnlock()
+		pg, ferr := c.CategoryAlbums(ctx, catID, 1, 1, 30)
+		if ferr != nil {
+			return HomeFeed{}, ferr
+		}
+		feed.Items = pg.Items
+	}
+	return feed, nil
+}
+
+func (c *Client) homeFeedModules(ctx context.Context, pageID, tabID int) (HomeFeed, error) {
 	ts := strconv.FormatInt(c.now().UnixMilli(), 10)
 	q := url.Values{"pageId": {strconv.Itoa(pageID)}}
 	if tabID > 0 {
@@ -481,35 +528,20 @@ func (c *Client) HomeFeed(ctx context.Context, pageID, tabID int) (HomeFeed, err
 		Path:  "/lite-mobile/index/v1/modules/" + ts,
 		Query: q,
 	})
-	var feed HomeFeed
-	if err == nil {
-		feed = parseHomeModules(env.Data)
+	if err != nil {
+		return HomeFeed{}, err
 	}
-	if len(feed.Shelves) == 0 && len(feed.Items) == 0 {
-		c.mu.RLock()
-		catID := c.pageCatID[pageID]
-		c.mu.RUnlock()
-		pg, ferr := c.CategoryAlbums(ctx, catID, 1, 1, 30)
-		if ferr != nil {
-			if err != nil {
-				return HomeFeed{}, err
-			}
-			return HomeFeed{}, ferr
-		}
-		feed.Items = pg.Items
-		if len(pg.Items) > 0 {
-			feed.Shelves = []Shelf{{ID: "recommend", Title: "热门推荐", Items: pg.Items}}
-		}
-	}
-	return feed, nil
+	return parseHomeModules(env.Data)
 }
 
-func parseHomeModules(raw json.RawMessage) HomeFeed {
+func parseHomeModules(raw json.RawMessage) (HomeFeed, error) {
 	var wrapper struct {
 		Modules json.RawMessage `json:"modules"`
 		List    json.RawMessage `json:"list"`
 	}
-	_ = json.Unmarshal(raw, &wrapper)
+	if err := json.Unmarshal(raw, &wrapper); err != nil {
+		return HomeFeed{}, fmt.Errorf("xm: decode home modules wrapper: %w", err)
+	}
 
 	modRaw := unwrapJSON(wrapper.Modules)
 	var listRaw json.RawMessage
@@ -526,6 +558,9 @@ func parseHomeModules(raw json.RawMessage) HomeFeed {
 	if len(listRaw) == 0 {
 		listRaw = unwrapJSON(wrapper.List)
 	}
+	if len(listRaw) == 0 {
+		return HomeFeed{}, nil
+	}
 
 	type rawTab struct {
 		TabID flexInt64 `json:"tabId"`
@@ -534,49 +569,58 @@ func parseHomeModules(raw json.RawMessage) HomeFeed {
 		Name  string    `json:"name"`
 	}
 	type rawRankGroup struct {
-		ID     flexString `json:"id"`
-		Title  string     `json:"title"`
-		Name   string     `json:"name"`
-		Albums []rawAlbum `json:"albums"`
-		Items  []rawAlbum `json:"items"`
-		List   []rawAlbum `json:"list"`
+		ID              flexString `json:"id"`
+		RankingListID   flexString `json:"rankingListId"`
+		Title           string     `json:"title"`
+		Name            string     `json:"name"`
+		RankingListName string     `json:"rankingListName"`
+		Albums          []rawAlbum `json:"albums"`
+		Items           []rawAlbum `json:"items"`
+		List            []rawAlbum `json:"list"`
 	}
 	type rawFeedEntry struct {
 		ItemType string          `json:"itemType"`
 		Data     json.RawMessage `json:"data"`
+		Item     json.RawMessage `json:"item"`
 		rawAlbum
 	}
 	type rawModule struct {
-		ModuleType   string          `json:"moduleType"`
-		ModuleID     flexString      `json:"moduleId"`
-		ID           flexString      `json:"id"`
-		Title        string          `json:"title"`
-		Name         string          `json:"name"`
-		Tabs         []rawTab        `json:"tabs"`
-		TabList      []rawTab        `json:"tabList"`
-		RankingLists []rawRankGroup  `json:"rankingLists"`
-		Albums       []rawAlbum      `json:"albums"`
-		Items        []rawFeedEntry  `json:"items"`
-		List         []rawFeedEntry  `json:"list"`
-		Data         json.RawMessage `json:"data"`
+		ModuleType   flexString        `json:"moduleType"`
+		ModuleCode   string            `json:"moduleCode"`
+		ModuleID     flexString        `json:"moduleId"`
+		ID           flexString        `json:"id"`
+		Title        string            `json:"title"`
+		Name         string            `json:"name"`
+		Tabs         []rawTab          `json:"tabs"`
+		TabList      []rawTab          `json:"tabList"`
+		RankingLists []rawRankGroup    `json:"rankingLists"`
+		Albums       []rawAlbum        `json:"albums"`
+		Items        []json.RawMessage `json:"items"`
+		List         []json.RawMessage `json:"list"`
+		Data         json.RawMessage   `json:"data"`
 	}
 
 	var modules []rawModule
-	if json.Unmarshal(listRaw, &modules) != nil {
-		return HomeFeed{}
+	if err := json.Unmarshal(listRaw, &modules); err != nil {
+		return HomeFeed{}, fmt.Errorf("xm: decode home module list: %w", err)
 	}
 
 	var out HomeFeed
-	extractFeedAlbums := func(entries []rawFeedEntry, filterAlbumType bool) []Album {
+	extractFeedAlbums := func(entries []json.RawMessage, filterAlbumType bool) []Album {
 		var albums []Album
-		for _, e := range entries {
+		for _, rawEntry := range entries {
+			var e rawFeedEntry
+			if json.Unmarshal(rawEntry, &e) != nil {
+				continue
+			}
 			if filterAlbumType && e.ItemType != "" && !strings.EqualFold(e.ItemType, "ALBUM") {
 				continue
 			}
 			a := e.rawAlbum.toAlbum()
-			if (a.ID == "" || a.Title == "") && len(e.Data) > 0 {
+			nested := unwrapJSON(firstNonEmptyRaw(e.Item, e.Data))
+			if len(nested) > 0 && nested[0] == '{' {
 				var inner rawAlbum
-				if json.Unmarshal(unwrapJSON(e.Data), &inner) == nil {
+				if json.Unmarshal(nested, &inner) == nil {
 					a = mergeAlbum(a, inner.toAlbum())
 				}
 			}
@@ -603,10 +647,18 @@ func parseHomeModules(raw json.RawMessage) HomeFeed {
 				if len(m.List) == 0 {
 					m.List = firstSlice(sub.List, sub.Items)
 				}
+				if m.ModuleCode == "" {
+					m.ModuleCode = sub.ModuleCode
+				}
 				if m.Title == "" {
 					m.Title = firstNonEmpty(sub.Title, sub.Name)
 				}
 			}
+		}
+
+		code := strings.ToLower(strings.TrimSpace(m.ModuleCode))
+		if code == "" {
+			code = strings.ToLower(strings.TrimSpace(m.ModuleType.String()))
 		}
 
 		tabs := firstSlice(m.Tabs, m.TabList)
@@ -617,13 +669,35 @@ func parseHomeModules(raw json.RawMessage) HomeFeed {
 				out.Tabs = append(out.Tabs, HomeTab{TabID: tid, Title: title})
 			}
 		}
+		if len(tabs) == 0 {
+			for _, rawEntry := range firstSlice(m.List, m.Items) {
+				var tb struct {
+					TabID flexInt64 `json:"tabId"`
+					Title string    `json:"title"`
+					Name  string    `json:"name"`
+				}
+				if json.Unmarshal(rawEntry, &tb) == nil && tb.TabID > 0 {
+					if title := firstNonEmpty(tb.Title, tb.Name); title != "" {
+						out.Tabs = append(out.Tabs, HomeTab{TabID: int(tb.TabID), Title: title})
+					}
+				}
+			}
+		}
 
-		mtype := strings.ToLower(strings.TrimSpace(m.ModuleType))
-		switch mtype {
+		switch code {
 		case "pagetab":
 			continue
 		case "rankinglists":
-			for rIdx, rg := range m.RankingLists {
+			groups := m.RankingLists
+			if len(groups) == 0 {
+				for _, rawEntry := range firstSlice(m.List, m.Items) {
+					var rg rawRankGroup
+					if json.Unmarshal(rawEntry, &rg) == nil {
+						groups = append(groups, rg)
+					}
+				}
+			}
+			for rIdx, rg := range groups {
 				rawList := firstSlice(rg.Albums, rg.Items, rg.List)
 				var items []Album
 				for _, ra := range rawList {
@@ -633,14 +707,17 @@ func parseHomeModules(raw json.RawMessage) HomeFeed {
 				}
 				items = sanitizeAlbums(items)
 				if len(items) > 0 {
-					sid := firstNonEmpty(rg.ID.String(), fmt.Sprintf("rank-%d-%d", idx, rIdx))
-					stitle := firstNonEmpty(rg.Title, rg.Name, m.Title, "排行榜")
+					sid := firstNonEmpty(rg.ID.String(), rg.RankingListID.String(), fmt.Sprintf("rank-%d-%d", idx, rIdx))
+					stitle := firstNonEmpty(rg.Title, rg.Name, rg.RankingListName, m.Title, "排行榜")
 					out.Shelves = append(out.Shelves, Shelf{ID: sid, Title: stitle, Items: items})
 				}
 			}
 		case "feedstream":
 			items := extractFeedAlbums(firstSlice(m.List, m.Items), true)
 			out.Items = sanitizeAlbums(append(out.Items, items...))
+		case "cloudlabel", "channelstream", "square", "listenradio":
+			// Non-album modules (labels, channels, banners, radio links).
+			continue
 		default:
 			var items []Album
 			for _, ra := range m.Albums {
@@ -659,7 +736,16 @@ func parseHomeModules(raw json.RawMessage) HomeFeed {
 			}
 		}
 	}
-	return out
+	return out, nil
+}
+
+func firstNonEmptyRaw(vals ...json.RawMessage) json.RawMessage {
+	for _, v := range vals {
+		if len(unwrapJSON(v)) > 0 {
+			return v
+		}
+	}
+	return nil
 }
 
 func firstSlice[T any](slices ...[]T) []T {

@@ -55,6 +55,7 @@ import dev.margbug.mydouyin.tv.ui.LocalIsTv
 import dev.margbug.mydouyin.tv.ui.Page
 import dev.margbug.mydouyin.tv.ui.detectIsTvDevice
 import dev.margbug.mydouyin.tv.ui.hasTouchscreen
+import dev.margbug.mydouyin.tv.ui.isWatching
 import dev.margbug.mydouyin.tv.ui.shouldKeepScreenOn
 import kotlinx.coroutines.launch
 
@@ -94,7 +95,6 @@ class AppActivity : ComponentActivity() {
         orientation = resources.configuration.orientation
         syncMultiWindow()
         if (savedInstanceState == null) openDeepLink(intent)
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         if (isTv) {
             requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
         } else {
@@ -102,8 +102,8 @@ class AppActivity : ComponentActivity() {
         }
         setContent {
             val ximalayaSession = vm.playback.session?.source == Mode.XIMALAYA
-            // Phones/tablets let the screen dim and turn off while pure-audio Ximalaya plays (#463).
-            val keepScreenOn = shouldKeepScreenOn(vm.sleepTimer.state) && (isTv || !ximalayaSession)
+            val watching = isTv || isWatching(vm.playback, casting = vm.cast.casting != null)
+            val keepScreenOn = shouldKeepScreenOn(vm.sleepTimer.state, watching)
             LaunchedEffect(keepScreenOn) {
                 if (keepScreenOn) {
                     window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -111,9 +111,9 @@ class AppActivity : ComponentActivity() {
                     window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 }
             }
-            val ximalayaPlaying = ximalayaSession && vm.playback.isPlaying
-            LaunchedEffect(ximalayaPlaying) {
-                if (ximalayaPlaying && !isTv) {
+            val listening = ximalayaSession && vm.playback.isPlaying || vm.readerAudio.playing
+            LaunchedEffect(listening) {
+                if (listening && !isTv) {
                     maybeRequestPostNotifications()
                 }
             }

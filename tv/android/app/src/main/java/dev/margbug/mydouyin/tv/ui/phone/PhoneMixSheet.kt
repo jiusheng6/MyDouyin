@@ -52,9 +52,9 @@ import kotlinx.serialization.json.intOrNull
 
 /** 合集 · 某某某 · 第3集 › under a short video's caption (#1687); a tap lists the episodes. */
 @Composable
-internal fun MixBar(mix: RouteOption, onClick: () -> Unit) {
+internal fun MixBar(mix: RouteOption, modifier: Modifier = Modifier, onClick: () -> Unit) {
     Row(
-        Modifier.clip(RoundedCornerShape(8.dp)).background(Color(0x5C000000)).clickable(role = Role.Button, onClick = onClick)
+        modifier.clip(RoundedCornerShape(8.dp)).background(Color(0x5C000000)).clickable(role = Role.Button, onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),

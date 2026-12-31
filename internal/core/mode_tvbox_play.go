@@ -4,11 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
 	"path"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -321,7 +324,7 @@ func (t *tvboxMode) playVod(ctx context.Context, scope *PlayScope, site tvbox.Si
 		s.ResumePositionSec = int(hist.Position.Seconds())
 	}
 	rule := t.store.GetSkipRule(site.Key, vodID)
-	s.SkipIntroSec, s.SkipOutroSec = rule.IntroSec, rule.OutroSec
+	s.CanSetSkip, s.SkipIntroSec, s.SkipOutroSec = true, rule.IntroSec, rule.OutroSec
 	t.remember(scope, tvboxSession{siteName: site.Name, flag: route.Flag, epName: ep.Name, title: v.Title, cover: v.CoverURL})
 	return s, nil
 }
@@ -331,10 +334,26 @@ func (t *tvboxMode) openStream(ctx context.Context, scope *PlayScope, res *tvbox
 	src, qualities := tvboxStream(res, quality)
 	opts := media.StreamOptions{Headers: res.Headers, Client: t.svc.MediaClient(), FilterAds: t.store.LoadState().AdsFiltered()}
 	u, err := scope.Stream(ctx, src, opts, true)
+	log.Printf("tvbox: stream %s, open error: %v", tvboxStreamNote(src, res.Headers), err)
 	if err != nil {
 		return "", nil, t.streamErr(src, err)
 	}
 	return u, qualities, nil
+}
+
+// tvboxStreamNote tells a bug report where a stream comes from and which
+// headers go with it, without the link or a header's value: a CDN that wants
+// others may answer and then only trickle (#1625).
+func tvboxStreamNote(src string, headers map[string]string) string {
+	host := "?"
+	_, loopback := tvbox.LoopbackPort(src)
+	if u, err := url.Parse(src); err == nil {
+		host = u.Host
+		if do := u.Query().Get("do"); do != "" && loopback {
+			host += " do=" + do
+		}
+	}
+	return fmt.Sprintf("%s with %v", host, slices.Sorted(maps.Keys(headers)))
 }
 
 // nextLine opens the same episode on another route once route ri's stream did
@@ -590,18 +609,18 @@ func (t *tvboxMode) playDisk(ctx context.Context, scope *PlayScope, libID, fileP
 		s.ResumePositionSec = int(h.Position.Seconds())
 	}
 	rule := t.store.GetSkipRule(key, filePath)
-	s.SkipIntroSec, s.SkipOutroSec = rule.IntroSec, rule.OutroSec
+	s.CanSetSkip, s.SkipIntroSec, s.SkipOutroSec = true, rule.IntroSec, rule.OutroSec
 	t.remember(scope, tvboxSession{siteName: lib.Name, flag: lib.Kind.Label(), epName: path.Base(filePath), title: card.Title})
 	return s, nil
 }
 
 // SetSkip keeps the intro and outro to skip in a film's episodes.
-func (t *tvboxMode) SetSkip(in TVSkipRule) error {
-	siteKey, vodID, err := splitTVBoxID(in.ID, "")
+func (t *tvboxMode) SetSkip(id string, rule tvbox.SkipRule) error {
+	siteKey, vodID, err := splitTVBoxID(id, "")
 	if err != nil {
 		return err
 	}
-	_, err = t.store.SetSkipRule(siteKey, vodID, tvbox.SkipRule{IntroSec: in.IntroSec, OutroSec: in.OutroSec})
+	_, err = t.store.SetSkipRule(siteKey, vodID, rule)
 	return err
 }
 

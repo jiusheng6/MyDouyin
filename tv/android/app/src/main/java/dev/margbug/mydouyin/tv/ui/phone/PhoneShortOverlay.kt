@@ -67,7 +67,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
 import dev.margbug.mydouyin.tv.R
 import dev.margbug.mydouyin.tv.core.MediaCard
@@ -77,7 +76,10 @@ import dev.margbug.mydouyin.tv.core.PlaySession
 import dev.margbug.mydouyin.tv.core.QualityOption
 import dev.margbug.mydouyin.tv.core.VideoScaleMode
 import dev.margbug.mydouyin.tv.core.isDouyinShortVideo
+import dev.margbug.mydouyin.tv.core.isShortDrama
 import dev.margbug.mydouyin.tv.player.PlaybackController
+import dev.margbug.mydouyin.tv.player.VideoOrientationChoices
+import dev.margbug.mydouyin.tv.ui.ScaledPopup
 import dev.margbug.mydouyin.tv.ui.designsystem.AvatarBadgeView
 import dev.margbug.mydouyin.tv.ui.designsystem.MyDouyinColors
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneBottomSheet
@@ -89,6 +91,10 @@ import dev.margbug.mydouyin.tv.ui.designsystem.PhoneTypography
 import dev.margbug.mydouyin.tv.ui.designsystem.overVideoSheetColor
 import dev.margbug.mydouyin.tv.ui.formatTime
 import dev.margbug.mydouyin.tv.ui.theme.LocalAccent
+import dev.margbug.mydouyin.tv.ui.theme.TvIcons
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
@@ -104,12 +110,11 @@ internal fun onVideo(style: TextStyle): TextStyle = style.copy(color = Color.Whi
 /** What a short-feed page shows around the video, as the iOS feed's four cell kinds. */
 internal enum class ShortCellMode { SHORT_VIDEO, DRAMA_RECOMMEND, DRAMA_BINGE, LIVE }
 
-/** Live rooms get the live cell; a Hongguo drama embedded in a channel recommends, opened alone it binges. */
+/** Live rooms get the live cell; a short drama embedded in a channel recommends, opened alone it binges. */
 internal fun shortCellMode(session: PlaySession?, card: MediaCard?, embedded: Boolean): ShortCellMode {
-    val source = session?.source ?: card?.source
     return when {
         session?.isLive == true || (session == null && card?.isLive == true) -> ShortCellMode.LIVE
-        source == Mode.HONGGUO -> if (embedded) ShortCellMode.DRAMA_RECOMMEND else ShortCellMode.DRAMA_BINGE
+        session?.isShortDrama ?: card?.isShortDrama ?: false -> if (embedded) ShortCellMode.DRAMA_RECOMMEND else ShortCellMode.DRAMA_BINGE
         else -> ShortCellMode.SHORT_VIDEO
     }
 }
@@ -117,6 +122,18 @@ internal fun shortCellMode(session: PlaySession?, card: MediaCard?, embedded: Bo
 /** When and where a short video was posted, "2026-12-13 · 广东", as iOS shows it after the author; what is unknown is left out. */
 internal fun shortPostedText(session: PlaySession): String =
     listOf(session.pubTime, session.ipLabel).filter { it.isNotBlank() }.joinToString(" · ")
+
+/** 发布时间 to the second and IP 属地, for a look when asked for (#1865); what is unknown is left out. */
+@Composable
+private fun PostedDetails(session: PlaySession, color: Color) {
+    if (session.publishedAt > 0) {
+        val at = remember(session.publishedAt) { SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.ROOT).format(Date(session.publishedAt * 1000)) }
+        PhoneText(stringResource(R.string.dy_posted_at, at), style = PhoneTypography.meta, color = color, maxLines = 1)
+    }
+    if (session.ipLabel.isNotBlank()) {
+        PhoneText(stringResource(R.string.dy_posted_from, session.ipLabel), style = PhoneTypography.meta, color = color, maxLines = 1)
+    }
+}
 
 /** "01:00 / 03:00 +15s" while scrubbing. */
 internal fun scrubClockText(targetMs: Long, durationMs: Long, startMs: Long): String {
@@ -170,8 +187,8 @@ internal fun shortRailMetrics(heightDp: Int): ShortRailMetrics = when {
 }
 
 /**
- * The short feed's right rail: the creator's avatar with a follow dot, then like, comment,
- * collect (or 追剧, 选集 for dramas), share, and the listen badge.
+ * The short feed's right rail: the creator's avatar with a follow dot (a drama's 出品方 where it is known, #1826), then like, comment,
+ * collect (or 追剧, 选集 for dramas), share, and the listen badge. [compact] keeps like, collect and listen behind one key (#1845).
  */
 @Composable
 internal fun PhoneShortRail(
@@ -189,22 +206,25 @@ internal fun PhoneShortRail(
     onListen: (() -> Unit)?,
     modifier: Modifier = Modifier,
     commentCount: Long = session.actions.commentCount,
+    /** 评论, 弹幕 where the site has no comments but this has danmaku to list, null for neither. */
+    commentLabel: String? = "评论",
+    compact: Boolean = false,
 ) {
     val a: PlayActions = session.actions
     val m = shortRailMetrics(LocalConfiguration.current.screenHeightDp)
     Column(modifier, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(m.spacing)) {
         val drama = mode == ShortCellMode.DRAMA_BINGE || mode == ShortCellMode.DRAMA_RECOMMEND
-        if (!drama) {
+        if (!drama || onAvatar != null) {
             Box(Modifier.padding(bottom = 6.dp), contentAlignment = Alignment.BottomCenter) {
                 AvatarBadgeView(
                     authorName,
                     Modifier.border(1.5.dp, Color.White, CircleShape)
-                        .semantics { contentDescription = "作者主页" }
+                        .semantics { contentDescription = if (drama) "出品方主页" else "作者主页" }
                         .then(if (onAvatar != null) Modifier.clickable(role = Role.Button, onClick = onAvatar) else Modifier),
                     url = avatarUrl,
                     size = m.avatar,
                 )
-                if (a.canFollow || session.source == Mode.DOUYIN && session.authorId.isNotEmpty()) {
+                if (!drama && a.canFollow || session.source == Mode.DOUYIN && session.authorId.isNotEmpty()) {
                     Box(
                         Modifier.offset(y = 10.dp).size(20.dp).clip(CircleShape)
                             .background(if (a.followed) FollowGreen else ShortLikeRed)
@@ -234,33 +254,17 @@ internal fun PhoneShortRail(
             )
         }
         // The site's counts show signed out too, as on iOS; a tap then says why it cannot act.
-        if (!drama && (a.canLike || a.likeCount > 0)) {
-            RailButton(
-                PhoneIcons.HeartFilled,
-                if (a.likeCount > 0) compactCount(a.likeCount) else "点赞",
-                if (a.liked) "取消点赞" else "点赞",
-                m,
-                tint = if (a.liked) ShortLikeRed else Color.White,
-                selected = a.liked,
-                onClick = onLike,
-            )
-        }
-        RailButton(PhoneIcons.CommentFilled, if (commentCount > 0) compactCount(commentCount) else "评论", "评论", m, onClick = onComments)
+        if (!drama && !compact) LikeKey(a, m, onLike)
+        if (commentLabel != null) RailButton(PhoneIcons.CommentFilled, if (commentCount > 0) compactCount(commentCount) else commentLabel, commentLabel, m, onClick = onComments)
         if (drama) {
             if (session.episodes.size > 1) RailButton(PhoneIcons.ListFilled, "选集", "选集", m, onClick = onEpisodes)
-        } else if (a.canCollect || a.favoriteCount > 0) {
-            RailButton(
-                PhoneIcons.StarFilled,
-                if (a.favoriteCount > 0) compactCount(a.favoriteCount) else if (a.collected) "已藏" else "收藏",
-                if (a.collected) "取消收藏" else "收藏",
-                m,
-                tint = if (a.collected) CollectAmber else Color.White,
-                selected = a.collected,
-                onClick = onCollect,
-            )
+        } else if (compact) {
+            RailMenu(session, m, onLike, onCollect, onListen)
+        } else {
+            CollectKey(a, m, onCollect)
         }
-        RailButton(PhoneIcons.ShareFilled, if (a.shareCount > 0) compactCount(a.shareCount) else "分享", "分享和更多", m, onClick = onShare)
-        if (onListen != null && !drama) {
+        RailButton(PhoneIcons.ShareFilled, if (a.shareCount > 0) compactCount(a.shareCount) else "分享", if (drama) "分享" else "分享和更多", m, onClick = onShare)
+        if (onListen != null && !drama && !compact) {
             val label = if (session.source == Mode.TIKTOK) "听音频" else "听抖音"
             Box(
                 Modifier.size(m.listen).clip(CircleShape).background(Color(0x66000000)).border(1.dp, Color(0x47FFFFFF), CircleShape)
@@ -274,13 +278,77 @@ internal fun PhoneShortRail(
     }
 }
 
-/** The caption under the author: two lines with 展开 ⌄, the whole text with 收起 ⌃. */
 @Composable
-internal fun ExpandableCaption(text: String, modifier: Modifier = Modifier) {
+private fun LikeKey(a: PlayActions, m: ShortRailMetrics, onLike: () -> Unit) {
+    if (!a.canLike && a.likeCount <= 0) return
+    RailButton(
+        PhoneIcons.HeartFilled,
+        if (a.likeCount > 0) compactCount(a.likeCount) else "点赞",
+        if (a.liked) "取消点赞" else "点赞",
+        m,
+        tint = if (a.liked) ShortLikeRed else Color.White,
+        selected = a.liked,
+        onClick = onLike,
+    )
+}
+
+@Composable
+private fun CollectKey(a: PlayActions, m: ShortRailMetrics, onCollect: () -> Unit) {
+    if (!a.canCollect && a.favoriteCount <= 0) return
+    RailButton(
+        PhoneIcons.StarFilled,
+        if (a.favoriteCount > 0) compactCount(a.favoriteCount) else if (a.collected) "已藏" else "收藏",
+        if (a.collected) "取消收藏" else "收藏",
+        m,
+        tint = if (a.collected) CollectAmber else Color.White,
+        selected = a.collected,
+        onClick = onCollect,
+    )
+}
+
+/** 精简右侧栏's 互动 key (#1845): a heart and a star, lit as liked and collected, that open 点赞, 收藏 and 听抖音 beside it, under when and where the video was posted (#1865). */
+@Composable
+private fun RailMenu(session: PlaySession, m: ShortRailMetrics, onLike: () -> Unit, onCollect: () -> Unit, onListen: (() -> Unit)?) {
+    val a = session.actions
+    var open by remember(session.sessionId) { mutableStateOf(false) }
+    Box {
+        RailButton(
+            PhoneIcons.HeartFilled, stringResource(R.string.dy_rail_menu), stringResource(R.string.dy_rail_menu_open), m,
+            tint = if (a.liked) ShortLikeRed else Color.White,
+            selected = a.liked || a.collected,
+        ) { open = true }
+        // On the heart's lower right, with a dark rim to tell the two apart.
+        Box(Modifier.align(Alignment.TopCenter).offset(x = m.icon * 0.42f, y = m.icon * 0.55f), contentAlignment = Alignment.Center) {
+            PhoneIcon(PhoneIcons.StarFilled, null, Modifier.size(m.icon * 0.66f), tint = Color(0xB3000000))
+            PhoneIcon(PhoneIcons.StarFilled, null, Modifier.size(m.icon * 0.5f), tint = if (a.collected) CollectAmber else Color.White)
+        }
+        if (open) {
+            val aside = with(LocalDensity.current) { 64.dp.roundToPx() }
+            ScaledPopup(Alignment.CenterEnd, IntOffset(-aside, 0), { open = false }, PopupProperties(focusable = true)) {
+                Column(
+                    Modifier.clip(RoundedCornerShape(16.dp)).background(Color(0xF01C1C1E)).padding(horizontal = 12.dp, vertical = 8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    PostedDetails(session, Color(0xB8FFFFFF))
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        LikeKey(a, m) { open = false; onLike() }
+                        CollectKey(a, m) { open = false; onCollect() }
+                        if (onListen != null) RailButton(PhoneIcons.Headphones, "听抖音", "听抖音", m) { open = false; onListen() }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** The caption under the author: two lines with 展开 ⌄, the whole text with 收起 ⌃, whose key takes [swipes] (#1844). */
+@Composable
+internal fun ExpandableCaption(text: String, swipes: Modifier) {
     if (text.isBlank()) return
     var expanded by remember(text) { mutableStateOf(false) }
     var overflows by remember(text) { mutableStateOf(false) }
-    Column(modifier) {
+    Column {
         androidx.compose.foundation.text.BasicText(
             text,
             style = onVideo(PhoneTypography.body.copy(fontSize = 14.5.sp, lineHeight = 20.sp)),
@@ -291,7 +359,7 @@ internal fun ExpandableCaption(text: String, modifier: Modifier = Modifier) {
         if (overflows || expanded) {
             PhoneText(
                 if (expanded) "收起 ⌃" else "展开 ⌄",
-                Modifier.padding(top = 2.dp).clickable(role = Role.Button) { expanded = !expanded },
+                swipes.padding(top = 2.dp).clickable(role = Role.Button) { expanded = !expanded },
                 style = onVideo(PhoneTypography.meta.copy(fontWeight = FontWeight.SemiBold)),
             )
         }
@@ -447,6 +515,7 @@ internal fun DramaBar(
     speed: Float,
     danmakuOn: Boolean,
     onPlayPause: () -> Unit,
+    onLock: () -> Unit,
     onDanmaku: () -> Unit,
     onOptions: () -> Unit,
     onQuality: (String) -> Unit,
@@ -461,11 +530,12 @@ internal fun DramaBar(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         BarKey(if (paused) PhoneIcons.Play else PhoneIcons.Pause, if (paused) "继续播放" else "暂停", onPlayPause)
+        BarKey(TvIcons.LockOpen, "锁定屏幕", onLock)
         Spacer(Modifier.weight(1f))
         if (session.danmaku.supported) {
             Box(
                 Modifier.fillMaxHeight().toggleable(value = danmakuOn, role = Role.Switch, onValueChange = { onDanmaku() })
-                    .semantics { contentDescription = "弹幕" }.padding(horizontal = 9.dp),
+                    .semantics { contentDescription = "弹幕" }.padding(horizontal = 6.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 PhoneText("弹", style = barStyle, color = if (danmakuOn) Color.White else Color(0x73FFFFFF), maxLines = 1)
@@ -504,7 +574,7 @@ private val barStyle = PhoneTypography.label.copy(fontSize = 13.sp, fontWeight =
 @Composable
 private fun BarKey(icon: ImageVector, description: String, onClick: () -> Unit) {
     Box(
-        Modifier.fillMaxHeight().width(36.dp).semantics { contentDescription = description }.clickable(role = Role.Button, onClick = onClick),
+        Modifier.fillMaxHeight().width(32.dp).semantics { contentDescription = description }.clickable(role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         PhoneIcon(icon, null, Modifier.size(17.dp), tint = Color.White)
@@ -513,7 +583,7 @@ private fun BarKey(icon: ImageVector, description: String, onClick: () -> Unit) 
 
 @Composable
 private fun BarText(text: String, onClick: () -> Unit) {
-    Box(Modifier.fillMaxHeight().clickable(role = Role.Button, onClick = onClick).padding(horizontal = 9.dp), contentAlignment = Alignment.Center) {
+    Box(Modifier.fillMaxHeight().clickable(role = Role.Button, onClick = onClick).padding(horizontal = 6.dp), contentAlignment = Alignment.Center) {
         PhoneText(text, style = barStyle, color = Color.White, maxLines = 1)
     }
 }
@@ -526,7 +596,7 @@ private fun BarMenu(label: String, choices: List<Pair<String, () -> Unit>>, chos
         BarText(label) { open = true }
         if (open) {
             val lift = with(LocalDensity.current) { 44.dp.roundToPx() }
-            Popup(Alignment.BottomCenter, IntOffset(0, -lift), { open = false }, PopupProperties(focusable = true)) {
+            ScaledPopup(Alignment.BottomCenter, IntOffset(0, -lift), { open = false }, PopupProperties(focusable = true)) {
                 Column(
                     Modifier.width(IntrinsicSize.Max).heightIn(max = 320.dp).clip(RoundedCornerShape(12.dp)).background(Color(0xF01C1C1E))
                         .verticalScroll(rememberScrollState()).padding(vertical = 4.dp),
@@ -591,6 +661,12 @@ internal class ShortMoreActions(
     val onToggleClean: () -> Unit,
     val autoplayNext: Boolean?,
     val onAutoplayNext: (Boolean) -> Unit,
+    /** 播完暂停 (#1820), null where the setting does not apply. */
+    val pauseAtEnd: Boolean?,
+    val onPauseAtEnd: (Boolean) -> Unit,
+    /** 精简右侧栏 (#1845), null where the setting does not apply. */
+    val compactRail: Boolean?,
+    val onCompactRail: (Boolean) -> Unit,
     /** 隐藏进度条 (#1500), null where the setting does not apply. */
     val progressHidden: Boolean?,
     val onProgressHidden: (Boolean) -> Unit,
@@ -598,7 +674,11 @@ internal class ShortMoreActions(
     val captionHidden: Boolean,
     val onCaptionHidden: (Boolean) -> Unit,
     val onDownload: (() -> Unit)?,
+    /** Saves the post to the album (#1761, #1776). */
+    val onSave: (() -> Unit)?,
     val onDownloadCover: (() -> Unit)?,
+    /** 同音乐作品 (#1886), null where the post's music is not known. */
+    val onMusic: (() -> Unit)?,
     val onShare: () -> Unit,
     val onRefresh: (() -> Unit)?,
     val onDislike: (() -> Unit)?,
@@ -616,7 +696,7 @@ internal class ShortMoreActions(
 private class SheetActionItem(val icon: ImageVector, val label: String, val onClick: () -> Unit)
 
 /**
- * Share / more: quality, speed, danmaku, picture, clean screen, offline download, cover, system share, 不感兴趣.
+ * Share / more: when and where it was posted, quality, speed, danmaku, picture, clean screen, offline download, cover, system share, 不感兴趣.
  * Portrait packs the actions four to a row; a short (landscape) screen puts them all on one smaller row,
  * and the body scrolls so 画质 and 倍速 are never cut off (#882).
  */
@@ -637,7 +717,12 @@ internal fun PhoneShortMoreSheet(
             SheetActionItem(PhoneIcons.Share, "分享", actions.onShare),
             if (session.photos.isEmpty()) SheetActionItem(PhoneIcons.Tv, "投屏", actions.onCast) else null,
             actions.onDownload?.let { SheetActionItem(PhoneIcons.Download, "离线下载", it) },
+            actions.onSave?.let {
+                val what = if (session.photos.isEmpty()) "视频" else if (session.photos.any { p -> p.isLive }) "实况" else "图片"
+                SheetActionItem(PhoneIcons.Download, "保存$what", it)
+            },
             actions.onDownloadCover?.let { SheetActionItem(PhoneIcons.Download, "下载封面", it) },
+            actions.onMusic?.let { SheetActionItem(PhoneIcons.Music, stringResource(R.string.dy_same_music), it) },
             SheetActionItem(PhoneIcons.EyeOff, if (clean) "退出清屏" else "清屏", actions.onToggleClean),
             SheetActionItem(PhoneIcons.Lock, "锁屏", actions.onLock),
             actions.onDislike?.let { SheetActionItem(PhoneIcons.Close, "不感兴趣", it) },
@@ -651,6 +736,9 @@ internal fun PhoneShortMoreSheet(
                 .padding(horizontal = 16.dp).padding(bottom = 12.dp),
             verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 10.dp),
         ) {
+            if (session.publishedAt > 0 || session.ipLabel.isNotBlank()) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(16.dp), itemVerticalAlignment = Alignment.CenterVertically) { PostedDetails(session, tokens.textSecondary) }
+            }
             items.chunked(perRow).forEach { row ->
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                     row.forEach { item -> SheetAction(item.icon, item.label, compact, Modifier.weight(1f)) { sheet.dismiss(item.onClick) } }
@@ -672,6 +760,12 @@ internal fun PhoneShortMoreSheet(
             actions.autoplayNext?.let { enabled ->
                 PhoneChip("自动连播下一集", enabled, { sheet.dismiss { actions.onAutoplayNext(!enabled) } })
             }
+            actions.pauseAtEnd?.let { enabled ->
+                PhoneChip(stringResource(R.string.dy_pause_at_end), enabled, { sheet.dismiss { actions.onPauseAtEnd(!enabled) } })
+            }
+            actions.compactRail?.let { on ->
+                PhoneChip(stringResource(R.string.dy_compact_rail), on, { sheet.dismiss { actions.onCompactRail(!on) } })
+            }
             actions.progressHidden?.let { hidden ->
                 PhoneChip("隐藏进度条", hidden, { sheet.dismiss { actions.onProgressHidden(!hidden) } })
             }
@@ -680,6 +774,12 @@ internal fun PhoneShortMoreSheet(
             SheetSection("画面缩放")
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 VideoScaleMode.entries.forEach { m -> PhoneChip(m.label, m == scale, { sheet.dismiss { actions.onScale(m) } }) }
+            }
+            if (session.photos.isEmpty()) {
+                SheetSection("画面方向")
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    VideoOrientationChoices { label, selected, pick -> PhoneChip(label, selected, { sheet.dismiss(pick) }) }
+                }
             }
             PhoneText(
                 listOf(session.title, session.author).filter { it.isNotBlank() }.joinToString(" · "),

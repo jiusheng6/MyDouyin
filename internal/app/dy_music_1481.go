@@ -150,9 +150,10 @@ func (a *app) sendMusicSaved(m dy.Music, had bool) {
 	st, turned, send := a.dyMusicState(), a.dyMusic.turned, a.setMusicSaved
 	want := turned[m.ID]
 	st.busy[m.ID] = true
+	post := a.accountPost()
 	go func() {
 		err := send(m.ID, want)
-		a.post(func() {
+		post(func() {
 			delete(st.busy, m.ID)
 			switch {
 			case err != nil:
@@ -385,27 +386,29 @@ func (a *app) dyMusicSession() (mediaSession, bool) {
 	return ms, true
 }
 
-// musicChip names s's music at the bottom right of the picture: a press hears
-// it alone, the star saves it. It hides with the caption, and in 清屏.
+// musicChip names s's music at the right end of its author's line: a press
+// hears it alone, the star saves it. It hides with the caption, and in 清屏.
+// Its margins take back what it is taller than the line, so the caption covers
+// no more of the picture for it (#1730).
 func (a *app) musicChip(c *ui.Context, s *slot, hovered *bool) {
 	m := s.v.Music
 	pl := a.dyMusic.now
 	playing := pl != nil && pl.slot == s
 	text := musicLine(m)
-	ui.Row(c.Key("music")).Height(30).Padding(0, 3, 0, 10).Gap(2).Radius(8).AlignItems(ui.Center).
-		Shrink(1).MinWidth(0).MaxWidth(320).Background(ui.RGBA(255, 255, 255, 0.14)).Children(func() {
-		b := ui.ButtonBase(c.Key("music-play")).Height(30).Gap(6).AlignItems(ui.Center).Shrink(1).MinWidth(0).FocusRing(false).
+	ui.Row(c.Key("music")).Height(22).Margin(-2, 0).Padding(0, 2, 0, 8).Gap(1).Radius(11).AlignItems(ui.Center).
+		Shrink(1).MinWidth(onOff[float32](playing, 86, 64)).MaxWidth(320).Background(ui.RGBA(255, 255, 255, 0.14)).Children(func() {
+		b := ui.ButtonBase(c.Key("music-play")).Height(22).Gap(5).AlignItems(ui.Center).Shrink(1).MinWidth(0).FocusRing(false).
 			Label(tl(onOff(playing, "停止听配乐", "听配乐"))).Tooltip(rawStr(text))
 		b.Children(func() {
 			color := onOff(playing, vid.accent, white)
-			ui.Icon(c, onOff(playing, iconPause, iconMusic)).Size(14, 14).TextColor(color).Shrink(0)
-			ui.Text(c, rawStr(text)).FontSize(12.5).FontWeight(500).TextColor(color).SingleLine().Shrink(1).MinWidth(0)
+			ui.Icon(c, onOff(playing, iconPause, iconMusic)).Size(13, 13).TextColor(color).Shrink(0)
+			ui.Text(c, rawStr(text)).FontSize(12).FontWeight(500).TextColor(color).SingleLine().Shrink(1).MinWidth(0)
 		})
 		saved := a.musicSaved(m)
-		star := iconButton(c.Key("music-save"), iconStar, 12, onOff(saved, starColor, white), onOff(saved, "取消收藏音乐", "收藏音乐"))
+		star := iconButton(c.Key("music-save"), iconStar, 12, onOff(saved, starColor, white), onOff(saved, "取消收藏音乐", "收藏音乐")).Size(22, 22)
 		*hovered = *hovered || b.Hovered() || star.Hovered()
 		if playing {
-			loop := iconButton(c.Key("music-loop"), iconRepeatOne, 13, onOff(a.dyMusic.loop, vid.accent, white), "单曲循环")
+			loop := iconButton(c.Key("music-loop"), iconRepeatOne, 13, onOff(a.dyMusic.loop, vid.accent, white), "单曲循环").Size(22, 22)
 			*hovered = *hovered || loop.Hovered()
 			a.dyMusicLoopButton(loop)
 		}

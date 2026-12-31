@@ -112,6 +112,7 @@ internal const val ZHIHU_DETAIL_BODY_TAG = "zhihuDetailBody"
 internal const val ZHIHU_DETAIL_META_TAG = "zhihuDetailMeta"
 internal const val ZHIHU_DETAIL_QDESC_TAG = "zhihuDetailQuestionDesc"
 internal const val ZHIHU_DETAIL_QDESC_TOGGLE_TAG = "zhihuDetailQuestionDescToggle"
+internal const val ZHIHU_ANSWER_ACTIONS_TAG_PREFIX = "zhihuAnswerActions-"
 
 private val CollectAmber = Color(0xFFF59E0B)
 
@@ -978,6 +979,7 @@ internal fun PhoneZhihuDetailScreen(
                     modifier = Modifier
                         .graphicsLayer { translationX = swipeOffset.value }
                         .fillMaxSize()
+                        .navigationBarsPadding()
                         .widthIn(max = 720.dp)
                         .testTag(ZHIHU_DETAIL_BODY_TAG),
                     contentPadding = PaddingValues(bottom = 28.dp),
@@ -1125,7 +1127,7 @@ internal fun PhoneZhihuDetailScreen(
                         val showNotice = noticeText.isNotEmpty() || answer.chapter?.locked == true
 
                         if (at > 0) item(key = AnswerRowKey(answer.index, "gap")) {
-                            Spacer(Modifier.padding(top = 16.dp).fillMaxWidth().height(8.dp).background(chipFill))
+                            Spacer(Modifier.padding(top = 4.dp).fillMaxWidth().height(8.dp).background(chipFill))
                         }
 
                         // Author Header
@@ -1330,6 +1332,54 @@ internal fun PhoneZhihuDetailScreen(
                                 }
                             }
                         }
+
+                        // Per-answer action bar fixed at the bottom of each answer rather than pinned to the viewport (#1909)
+                        item(key = AnswerRowKey(answer.index, "actions")) {
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                PhoneHairlineDivider(modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp))
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("$ZHIHU_ANSWER_ACTIONS_TAG_PREFIX${answer.index}")
+                                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(18.dp),
+                                ) {
+                                    ZhihuBottomAction(
+                                        icon = if (social.liked) PhoneIcons.ArrowUpTriangleFilled else PhoneIcons.ArrowUpTriangle,
+                                        tint = if (social.liked) ZhihuBlue else tokens.textPrimary,
+                                        countText = ZhihuFeedCardModel.formatCount(social.likeCount),
+                                        description = if (social.liked) "取消赞同" else "赞同",
+                                        onClick = { toggleUpvote(answer) },
+                                    )
+                                    ZhihuBottomAction(
+                                        icon = if (social.downvoted) PhoneIcons.ArrowDownTriangleFilled else PhoneIcons.ArrowDownTriangle,
+                                        tint = if (social.downvoted) ZhihuBlue else tokens.textPrimary,
+                                        countText = "",
+                                        description = if (social.downvoted) "取消反对" else "反对",
+                                        onClick = { toggleDownvote(answer) },
+                                    )
+                                    Spacer(Modifier.weight(1f))
+                                    ZhihuBottomAction(
+                                        icon = if (social.collected) PhoneIcons.StarFilled else PhoneIcons.Star,
+                                        tint = if (social.collected) CollectAmber else tokens.textPrimary,
+                                        countText = ZhihuFeedCardModel.formatCount(social.collectCount),
+                                        description = if (social.collected) "取消收藏" else "收藏",
+                                        onClick = { toggleCollect(answer) },
+                                    )
+                                    ZhihuBottomAction(
+                                        icon = PhoneIcons.Comment,
+                                        tint = tokens.textPrimary,
+                                        countText = ZhihuFeedCardModel.formatCount(social.commentCount),
+                                        description = "评论",
+                                        onClick = {
+                                            haptics.tap()
+                                            commentsFor = answer
+                                        },
+                                    )
+                                }
+                            }
+                        }
                     }
 
                     // The end of the answers there are to read on to
@@ -1351,104 +1401,6 @@ internal fun PhoneZhihuDetailScreen(
                             )
                         }
                     }
-                }
-            }
-
-            // 3. Fixed Bottom Action Bar
-            PhoneHairlineDivider()
-            val social = current.social
-            val author = authorCardOf(current)
-            val authorName = authorNameOf(current)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(tokens.surface)
-                    .navigationBarsPadding()
-                    .padding(horizontal = 14.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                if (authorName.isNotEmpty()) {
-                    Row(
-                        modifier = Modifier
-                            .height(34.dp)
-                            .clip(CircleShape)
-                            .background(chipFill)
-                            .padding(start = 5.dp, end = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier.then(
-                                if (canOpenAuthor(author)) {
-                                    Modifier.clickable(role = Role.Button) { vm.openCreator(author) }
-                                } else {
-                                    Modifier
-                                },
-                            ),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        ) {
-                            AvatarBadgeView(name = authorName, url = authorAvatarOf(current), size = 24.dp)
-                            PhoneText(
-                                text = authorName,
-                                modifier = Modifier.widthIn(max = 64.dp),
-                                style = PhoneTypography.caption.copy(fontSize = 12.5.sp, fontWeight = FontWeight.Medium),
-                                color = tokens.textPrimary,
-                                maxLines = 1,
-                            )
-                        }
-                        if (canOpenAuthor(author) || social.followed) {
-                            PhoneText(
-                                text = if (social.followed) "已关注" else "+关注",
-                                modifier = Modifier
-                                    .clickable(role = Role.Button, onClick = { toggleFollow(current) })
-                                    .padding(horizontal = 6.dp, vertical = 4.dp),
-                                style = PhoneTypography.meta.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
-                                color = if (social.followed) tokens.textTertiary else ZhihuBlue,
-                                maxLines = 1,
-                            )
-                        }
-                    }
-                }
-
-                Spacer(Modifier.weight(1f))
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(16.dp),
-                ) {
-                    ZhihuBottomAction(
-                        icon = if (social.liked) PhoneIcons.ArrowUpTriangleFilled else PhoneIcons.ArrowUpTriangle,
-                        tint = if (social.liked) ZhihuBlue else tokens.textPrimary,
-                        countText = ZhihuFeedCardModel.formatCount(social.likeCount),
-                        description = if (social.liked) "取消赞同" else "赞同",
-                        onClick = { toggleUpvote(current) },
-                    )
-                    ZhihuBottomAction(
-                        icon = if (social.downvoted) PhoneIcons.ArrowDownTriangleFilled else PhoneIcons.ArrowDownTriangle,
-                        tint = if (social.downvoted) ZhihuBlue else tokens.textPrimary,
-                        countText = "",
-                        description = if (social.downvoted) "取消反对" else "反对",
-                        onClick = { toggleDownvote(current) },
-                    )
-                    ZhihuBottomAction(
-                        icon = if (social.collected) PhoneIcons.StarFilled else PhoneIcons.Star,
-                        tint = if (social.collected) CollectAmber else tokens.textPrimary,
-                        countText = ZhihuFeedCardModel.formatCount(social.collectCount),
-                        description = if (social.collected) "取消收藏" else "收藏",
-                        onClick = { toggleCollect(current) },
-                    )
-                    ZhihuBottomAction(
-                        icon = PhoneIcons.Comment,
-                        tint = tokens.textPrimary,
-                        countText = ZhihuFeedCardModel.formatCount(social.commentCount),
-                        description = "评论",
-                        onClick = {
-                            haptics.tap()
-                            commentsFor = current
-                        },
-                    )
                 }
             }
         }

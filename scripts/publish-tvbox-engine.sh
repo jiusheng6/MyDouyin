@@ -12,16 +12,18 @@
 #   tvbox-engine-<ver>-source.tar.gz      the matching upstream source
 #   tvbox-engine.json                     per-platform url + sha256 (no-cache)
 #
-# Usage: scripts/publish-tvbox-engine.sh [--version 1.3.3] [--out DIR] [--no-upload]
-#        scripts/publish-tvbox-engine.sh --sync-r2-from-github [--version 1.3.3] [--out DIR] [--no-upload]
+# Usage: scripts/publish-tvbox-engine.sh [--version 1.6.1] [--out DIR] [--no-upload]
+#        scripts/publish-tvbox-engine.sh --sync-r2-from-github [--version 1.6.1] [--out DIR] [--no-upload]
 #        scripts/publish-tvbox-engine.sh --upload-only DIR
 set -euo pipefail
 
 repo=$(cd "$(dirname "$0")/.." && pwd)
 upstream=${TVBOX_ENGINE_UPSTREAM:-margbug01/xiugou-tv}
 win_runtime_repo=${TVBOX_ENGINE_WIN_RUNTIME_REPO:-qfw66/xiugou-tv}
-win_runtime_tag=${TVBOX_ENGINE_WIN_RUNTIME_TAG:-v1.3.0}
-version=1.3.3
+# The fork's releases are upstream's plus our fixes: 1.6.1 is v1.6.0 with them,
+# so its Windows runtime is that of v1.6.0.
+win_runtime_tag=${TVBOX_ENGINE_WIN_RUNTIME_TAG:-v1.6.0}
+version=1.6.1
 upload=1
 out=
 upload_only=

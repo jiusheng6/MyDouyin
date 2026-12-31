@@ -197,12 +197,16 @@ struct CoreStartConfig: Codable, Sendable, Hashable {
     var deviceId: String
     var deviceName: String
     var appVersion: String
+    var platform: String = ""
+    var hostVersion: String = ""
     var systemProxy: String = ""
     var enableRemoteWeb: Bool = false
     var apiPort: Int = 0
     var remotePort: Int = 0
     /// Seconds east of UTC: Go cannot read the device's time zone, and would date everything in UTC (#1467).
     var utcOffsetSec: Int = 0
+    /// What the core seals its login files with (`CoreRuntime.loginKey`), in base64.
+    var secretKey: String = ""
 }
 
 /// What `MyDouyinCoreStart` returns: where the API listens and its token.
@@ -263,6 +267,42 @@ struct CoreModeInfo: Codable, Sendable, Hashable {
     /// A plugin's manifest layout, e.g. "waterfall" for a note community.
     @Lenient var layout: String = ""
     @Lenient var player: CorePluginPlayer = CorePluginPlayer()
+    @Lenient var webLogins: [CoreWebLogin] = []
+    /// A mode's QR logins when it has one per site (MyLive); `CoreAuthState.canQr` tells of the others'.
+    @Lenient var qrLogins: [CoreQRLogin] = []
+}
+
+struct CoreQRLogin: Codable, Sendable, Hashable {
+    @Lenient var id: String = ""
+    @Lenient var title: String = ""
+}
+
+/// A site's own login page the app can show, and what tells that someone signed in there
+/// (Go `WebLogin`): built-in modes' from the core, a plugin's from its manifest.
+struct CoreWebLogin: Codable, Sendable, Hashable {
+    /// What the login methods call it; "" is 内置网页登录.
+    @Lenient var title: String = ""
+    /// Where on the page to sign in, for a site whose login page is its home page, wider than a phone.
+    @Lenient var hint: String = ""
+    @Lenient var url: String = ""
+    /// The site's own, the main one first: only their cookies are read.
+    @Lenient var domains: [String] = []
+    /// Google, QQ and others the page may go to.
+    @Lenient var popupHosts: [String] = []
+    /// Any of them means signed in. Without them and `tokenJs` only 完成 imports.
+    @Lenient var sessionCookies: [String] = []
+    @Lenient var requiredCookies: [String] = []
+    /// Visitors get a session cookie too, which the core turns down.
+    @Lenient var visitorSession: Bool = false
+    /// How long after the session cookie the site goes on writing the others the core needs.
+    @Lenient var settleSec: Int = 0
+    /// Reads the login of a site that keeps a token in the page's storage, not a cookie; "" while signed out.
+    @Lenient var tokenJs: String = ""
+    @Lenient var userAgent: String = ""
+    /// Shows the page as Safari: Google signs no one in on a page whose browser is not the one it says.
+    @Lenient var nativeUserAgent: Bool = false
+    /// Goes through the overseas proxy, where one is set.
+    @Lenient var proxied: Bool = false
 }
 
 struct CoreModesResponse: Codable, Sendable, Hashable {
@@ -406,6 +446,7 @@ struct CoreCommentReply: Codable, Sendable, Hashable {
     @Lenient var author: String = ""
     @Lenient var avatar: String = ""
     @Lenient var replyTo: String = ""
+    @Lenient var replyToReplyId: String = ""
     @Lenient var text: String = ""
     @Lenient var timeText: String = ""
     @Lenient var location: String = ""
@@ -432,6 +473,7 @@ struct CoreComment: Codable, Sendable, Hashable {
     @Lenient var timeText: String = ""
     @Lenient var location: String = ""
     @Lenient var replyTo: String = ""
+    @Lenient var replyToReplyId: String = ""
     @Lenient var score: String = ""
     @Lenient var likeCount: Int64 = 0
     @Lenient var liked: Bool = false
@@ -499,6 +541,8 @@ struct CoreBackupImportResult: Codable, Sendable, Hashable {
 struct CoreHongguoUpdates: Codable, Sendable, Hashable {
     @Lenient var checked: Int = 0
     @Lenient var updated: Int = 0
+    /// The 出品方 followed that put out dramas not seen yet (#1707).
+    @Lenient var producers: Int = 0
 }
 
 /// The room followed; `added` is false when it already was.
@@ -535,7 +579,9 @@ struct CoreSearchSection: Codable, Sendable, Hashable {
     @Lenient var items: [CoreMediaCard] = []
     @Lenient var error: String = ""
     @Lenient var errorCode: String = ""
+    var verify: CoreVerifyChallenge? = nil
     @Lenient var nextCursor: String = ""
+    @Lenient var restCursor: String = ""
     @Lenient var localType3: [String] = []
     @Lenient var skippedType3: [String] = []
 }
@@ -649,6 +695,8 @@ struct CorePlaySession: Codable, Sendable, Hashable {
     @Lenient var resumePositionSec: Int = 0
     @Lenient var skipIntroSec: Int = 0
     @Lenient var skipOutroSec: Int = 0
+    /// The user sets the two for the title, as its site does not say them (`CoreSkipRule`).
+    @Lenient var canSetSkip: Bool = false
     @Lenient var qualities: [CoreQuality] = []
     @Lenient var audioQualities: [CoreQuality] = []
     @Lenient var audioTracks: [CoreQuality] = []
@@ -662,6 +710,16 @@ struct CorePlaySession: Codable, Sendable, Hashable {
     var nextCard: CoreMediaCard? = nil
     /// A 图文 post's pictures; `streamUrl` is the music under them.
     @Lenient var photos: [CoreSessionPhoto] = []
+    @Lenient var skipSegments: [CoreSkipSegment] = []
+}
+
+/// A stretch the SponsorBlock community marked, `category` its type; 空降助手 skips those whose `action` is "skip" (#1716).
+struct CoreSkipSegment: Codable, Sendable, Hashable {
+    @Lenient var id: String = ""
+    @Lenient var category: String = ""
+    @Lenient var action: String = ""
+    @Lenient var startSec: Double = 0
+    @Lenient var endSec: Double = 0
 }
 
 struct CoreSessionPhoto: Codable, Sendable, Hashable {
@@ -1190,6 +1248,7 @@ struct CoreSettings: Codable, Sendable, Hashable {
     @Lenient var skipAds: Bool = false
     @Lenient var douyinFilter = CoreDouyinFilter()
     @Lenient var autoNext: Bool = true
+    @Lenient var autoNextShuffle: Bool = false
     @Lenient var danmaku: Bool = true
     @Lenient var danmakuDensity: Double = 1
     @Lenient var danmakuSize: Double = 1
@@ -1218,6 +1277,8 @@ struct CoreSettings: Codable, Sendable, Hashable {
     /// B站空降助手 (#1140): Core asks `biliSponsorServer`, a SponsorBlock-compatible server, for segments to skip.
     @Lenient var biliSponsor: Bool = false
     @Lenient var biliSponsorServer: String = ""
+    /// What it does with each type of segment the user picked for (#1716).
+    @Lenient var biliSponsorPolicy: [String: String] = [:]
     /// TikTok's and YouTube's captions and comments show in Chinese without a tap on each (#1651).
     @Lenient var autoTranslate: Bool = false
     /// 无痕模式 (#1645): plays leave no record and 继续观看 hides what is there until it is off again.
@@ -1413,6 +1474,13 @@ struct CoreFanqieSources: Codable, Sendable, Hashable {
     @Lenient var added: Int = 0
 }
 
+/// How many seconds are left out at either end of each episode of the title `id`; both 0 for none.
+struct CoreSkipRule: Codable, Sendable, Hashable {
+    @Lenient var id: String = ""
+    @Lenient var introSec: Int = 0
+    @Lenient var outroSec: Int = 0
+}
+
 struct CoreDownloadItem: Codable, Sendable, Hashable {
     @Lenient var jobId: String = ""
     @Lenient var source: ModeID = ModeID()
@@ -1437,6 +1505,9 @@ struct CoreDownloadItem: Codable, Sendable, Hashable {
     @Lenient var bytesTotal: Int64 = 0
     @Lenient var filePath: String = ""
     @Lenient var fileUrl: String = ""
+    @Lenient var skipIntroSec: Int = 0
+    @Lenient var skipOutroSec: Int = 0
+    @Lenient var canSetSkip: Bool = false
     @Lenient var error: String = ""
     @Lenient var createdAt: String = ""
     @Lenient var updatedAt: String = ""

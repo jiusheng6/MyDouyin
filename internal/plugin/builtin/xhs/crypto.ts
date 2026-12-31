@@ -559,7 +559,7 @@ function aesEncryptBlock(block: ArrayLike<number>, w: number[], sbox: number[]):
 }
 
 // AES-128 ECB 加密（输入需为 16 字节倍数；不做 padding）
-export function aes128EcbEncrypt(data: ArrayLike<number>, key: ArrayLike<number>, sbox?: number[]): Bytes {
+export function aes128EcbEncrypt(data: Bytes, key: ArrayLike<number>, sbox?: number[]): Bytes {
   const sb = sbox || AES_SBOX_STD;
   const w = aesExpandKey(key, sb);
   const out: Bytes = [];
@@ -580,7 +580,7 @@ function feMod(x: bigint): bigint {
   return r >= 0n ? r : r + P25519;
 }
 
-export function x25519(scalar: ArrayLike<number>, u: ArrayLike<number>): Bytes {
+export function x25519(scalar: Bytes, u: ArrayLike<number>): Bytes {
   const k = scalar.slice(0, 32);
   k[0] &= 248;
   k[31] &= 127;
@@ -639,7 +639,7 @@ function fePow(b: bigint, e: bigint): bigint {
   return r;
 }
 
-export function x25519PublicKey(priv: ArrayLike<number>): Bytes {
+export function x25519PublicKey(priv: Bytes): Bytes {
   const u = new Array(32).fill(0);
   u[0] = 9;
   return x25519(priv, u);

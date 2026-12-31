@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"strings"
 	"sync"
@@ -53,6 +54,7 @@ func Overseas(p Platform) bool {
 
 // OverseasImageHost tells whether host serves an overseas platform's covers
 // and avatars (Twitch's jtvnw.net), which the overseas proxy fetches too.
+// PandaLive's wants its own Referer, so its callers match it themselves.
 func OverseasImageHost(host string) bool {
 	host = strings.ToLower(host)
 	return host == "jtvnw.net" || strings.HasSuffix(host, ".jtvnw.net") ||
@@ -190,10 +192,9 @@ type RoomStatus struct {
 type FollowSync int
 
 const (
-	FollowSignedOut   FollowSync = iota // no account signed in: nothing asked
-	FollowSynced                        // Rooms are the followed rooms on air now
-	FollowUnsupported                   // signed in, but the follow list can't be read
-	FollowFailed                        // the request failed: Err says why
+	FollowSignedOut FollowSync = iota // no account signed in: nothing asked
+	FollowSynced                      // Rooms are the followed rooms on air now
+	FollowFailed                      // the request failed: Err says why
 )
 
 // AccountFollows is one platform's answer to which followed rooms are live.
@@ -226,6 +227,8 @@ type Line struct {
 
 type StreamPlan struct {
 	PandaReplay bool `json:"pandaReplay,omitempty"`
+	// MediaClient pins playback to the route that obtained the signed URL.
+	MediaClient *http.Client `json:"-"`
 	// DesktopSource carries provider-specific playback state (e.g. a YouTube
 	// adaptive stream session). Never export it to the TV API or persist it.
 	DesktopSource  any               `json:"-"`

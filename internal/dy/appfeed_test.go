@@ -36,6 +36,7 @@ func TestAppVideosMatchTheWebs(t *testing.T) {
 			CoverURL: "http://c", OriginCoverURL: "http://o", PlayAddr: appStream("top", 576, 1024, 300, false),
 			Meta: `{"loudness":"-11.7","peak":"1"}`,
 		},
+		Music:      &omodel.Music{ID: 7332983895517825026, Title: "Monsters", Author: "Katie Sky"},
 		Stats:      omodel.Statistics{DiggCount: 10, CommentCount: 2, CollectCount: 3, ShareCount: 4},
 		Mix:        &omodel.MixInfo{MixID: "mx", MixName: "合集", Episode: 3, UpdatedTo: 11},
 		Chapters:   []omodel.Chapter{{Desc: "开头", Timestamp: 1500}},
@@ -54,6 +55,9 @@ func TestAppVideosMatchTheWebs(t *testing.T) {
 	}
 	if v.PlayURL != appPlay+"top" || !slices.Equal(v.PlayBackupURLs, []string{"https://cdn.example/top"}) || v.W != 576 || v.H != 1024 || v.Duration != 6067*time.Millisecond {
 		t.Errorf("stream: %+v", v)
+	}
+	if v.Music.ID != "7332983895517825026" || v.Music.Title != "Monsters" || v.Music.Author != "Katie Sky" {
+		t.Errorf("music: %+v", v.Music)
 	}
 	if v.Cover != "http://c" || v.Poster != "http://o" || !v.Loudness.Valid {
 		t.Errorf("poster %q loudness %+v", v.Poster, v.Loudness)
@@ -207,8 +211,18 @@ func TestAppRecommendErrorsReadInChinese(t *testing.T) {
 	if _, err := c.AppRecommend()(); err == nil || strings.Contains(err.Error(), "opendy") {
 		t.Errorf("429 = %v", err)
 	}
-	if err := appFeedError(&osdk.APIError{HTTPStatus: 200, StatusCode: 10000}); errors.Is(err, ErrVerify) || strings.Contains(err.Error(), "opendy") {
+	if err := appFeedError("App 推荐", &osdk.APIError{HTTPStatus: 200, StatusCode: 10000}); errors.Is(err, ErrVerify) || strings.Contains(err.Error(), "opendy") {
 		t.Errorf("held for verification = %v: the web's verification does not lift the App's", err)
+	}
+}
+
+// Pages with nothing to show are Douyin holding App 推荐 back, not its end:
+// an empty list read as 这个频道还没有视频 (#1777).
+func TestAppRecommendWithNothingToShowSaysSo1777(t *testing.T) {
+	t.Parallel()
+	c := appClient(t, func(*http.Request, int) (int, []byte) { return 200, appField(5, appField(1, []byte("7"))) })
+	if vs, err := c.AppRecommend()(); err == nil || len(vs) != 0 || !strings.Contains(err.Error(), "App 推荐") {
+		t.Fatalf("%d videos, %v; want the reason", len(vs), err)
 	}
 }
 
@@ -236,5 +250,50 @@ func TestAppRecommendCarriesSeekPreview(t *testing.T) {
 	url, x, y, w, h, ok := vs[0].Thumbs.At(2 * time.Minute)
 	if !ok || url != "https://p26-sign.douyinpic.com/1~tplv-noop.heif" || x != 4*240 || y != 2*136 || w != 240 || h != 136 {
 		t.Fatalf("frame at 2:00 = %q %d,%d %dx%d %v", url, x, y, w, h, ok)
+	}
+}
+
+// A room of the App's may come without web_rid, or name itself by a number
+// alone. Its chat, 弹幕 and address need both IDs.
+func TestAppLiveRoomsCarryTheirAddress(t *testing.T) {
+	t.Parallel()
+	const stream = `"stream_url":{"hls_pull_url":"https://example.com/live.m3u8"}`
+	for name, tc := range map[string]struct {
+		room    string
+		reflow  int
+		wantWeb string
+		asks    int
+	}{
+		"no web_rid":        {`{"id":456,"id_str":"456","status":2,"owner":{"sec_uid":"sec"},` + stream + `}`, 200, "123", 1},
+		"no id_str either":  {`{"id":456,"status":2,"owner":{"sec_uid":"sec"},` + stream + `}`, 200, "123", 1},
+		"has web_rid":       {`{"id":456,"id_str":"456","status":2,"owner":{"web_rid":"789"},` + stream + `}`, 200, "789", 0},
+		"lookup turned off": {`{"id":456,"id_str":"456","status":2,"owner":{"sec_uid":"sec"},` + stream + `}`, 500, "", 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			c := appClient(t, func(*http.Request, int) (int, []byte) {
+				return 200, appField(5, append(appField(1, []byte("7")), appField(126, appField(8, []byte(tc.room)))...))
+			})
+			feed, asks := c.http.Transport, 0
+			c.http.Transport = appServer(func(r *http.Request) (int, []byte) {
+				if strings.HasPrefix(r.URL.String(), liveReflowURL) {
+					asks++
+					if got := r.URL.Query().Get("room_id"); got != "456" {
+						t.Errorf("asked for room %q", got)
+					}
+					return tc.reflow, []byte(`{"data":{"room":{"id_str":"456","status":2,"owner":{"id_str":"9","web_rid":"123"}}}}`)
+				}
+				resp, _ := feed.RoundTrip(r)
+				b, _ := io.ReadAll(resp.Body)
+				return resp.StatusCode, b
+			})
+			vs, err := c.AppRecommend()()
+			if err != nil || len(vs) != 1 || vs[0].Live == nil {
+				t.Fatalf("page: %+v, %v", vs, err)
+			}
+			if v := vs[0]; v.ID != "live:456" || v.Live.RoomID != "456" || v.Live.WebRID != tc.wantWeb || v.Live.HLS == "" || asks != tc.asks {
+				t.Errorf("room %q: %+v after %d lookups, want web_rid %q after %d", v.ID, v.Live, asks, tc.wantWeb, tc.asks)
+			}
+		})
 	}
 }

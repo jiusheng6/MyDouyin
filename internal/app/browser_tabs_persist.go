@@ -303,6 +303,7 @@ func (a *app) browserExportSavedTab(t *browserTab) browserSavedTab {
 		Omnibox:     t.omnibox,
 		Query:       query,
 		TargetID:    targetID,
+		Account:     a.savedTabAccount(t),
 	}
 	if s := browserTabVolumeScale(t); s < 0.999 {
 		saved.VolumeScale = s
@@ -634,6 +635,7 @@ func (a *app) browserRestoreSavedSession(tabs []browserSavedTab, groups []browse
 			customTitle: st.CustomTitle,
 			noAutoSleep: st.NoAutoSleep,
 			omnibox:     st.Omnibox,
+			login:       a.restoredTabLogin(st.Account),
 		}
 		if kind == browserTabMode {
 			browserSetRestoredContext(a, t, st.Query, st.TargetID)

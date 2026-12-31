@@ -20,7 +20,8 @@ import (
 // (media.DASHAccel). Outside mainland China one connection to a B站 node
 // gives a few Mbps, which 1080P+ outruns; several do not.
 
-// biliAccelFile keeps 加速's switches and optional host measurements.
+// biliAccelFile keeps 加速's switches and optional host measurements beside
+// the settings: a.dir, where it was, is emptied at every launch (#1868).
 const biliAccelFile = "bili-accel.json"
 
 type biliAccelPrefs struct {
@@ -61,17 +62,20 @@ func saveBiliAccelPrefs(dir string, p biliAccelPrefs) error {
 	return writeFileAtomicSynced(filepath.Join(dir, biliAccelFile), b, 0o644)
 }
 
+// biliAccelPrefs are the main window's, so that no window saves over what
+// another one switched.
 func (a *app) biliAccelPrefs() biliAccelPrefs {
-	if a.biliCDN.prefs == nil {
-		p := loadBiliAccelPrefs(a.dir)
-		a.biliCDN.prefs = &p
+	h := a.hostApp()
+	if h.biliCDN.prefs == nil {
+		p := loadBiliAccelPrefs(h.biliDir())
+		h.biliCDN.prefs = &p
 	}
-	return *a.biliCDN.prefs
+	return *h.biliCDN.prefs
 }
 
 func (a *app) saveBiliAccel(p biliAccelPrefs) {
-	a.biliCDN.prefs = &p
-	if err := saveBiliAccelPrefs(a.dir, p); err != nil {
+	a.hostApp().biliCDN.prefs = &p
+	if err := saveBiliAccelPrefs(a.biliDir(), p); err != nil {
 		log.Printf("bilibili: save %s: %v", biliAccelFile, err)
 		a.toast = "无法保存 CDN 设置"
 	}

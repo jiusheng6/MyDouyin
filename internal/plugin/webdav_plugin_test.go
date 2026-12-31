@@ -255,6 +255,122 @@ func TestWebDAVLibraryAndPlayback(t *testing.T) {
 	}
 }
 
+// A folder's cards show its pictures, which need the login, a video's own
+// cover, and the thumbnails Alist's API has of the rest. So do the library's
+// cards, asking Alist for a folder once (#1846).
+func TestWebDAVFolderThumbnails(t *testing.T) {
+	t.Parallel()
+	alist, _ := newAlist(t, map[string]string{
+		"/相册/海边 1.jpg":     "JPEG",
+		"/相册/film.mkv":     "v",
+		"/相册/film.jpg":     "COVER",
+		"/相册/holiday.mp4":  "v",
+		"/相册/no thumb.mp4": "v",
+	})
+	dav := alist.Config.Handler
+	var asked atomic.Int32
+	alist.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		r.Body = io.NopCloser(strings.NewReader(string(body)))
+		switch {
+		case r.URL.Path == "/api/auth/login" && strings.Contains(string(body), `"password":"密码 pw"`):
+			_, _ = io.WriteString(w, `{"code":200,"data":{"token":"tk"}}`)
+		case r.URL.Path == "/api/fs/list" && r.Header.Get("Authorization") == "tk" && strings.Contains(string(body), `"path":"/相册"`):
+			asked.Add(1)
+			_, _ = io.WriteString(w, `{"code":200,"data":{"content":[{"name":"holiday.mp4","thumb":"https://thumb.example/h.jpg"},{"name":"no thumb.mp4","thumb":""}]}}`)
+		default:
+			dav.ServeHTTP(w, r)
+		}
+	})
+	inst := openTestWebDAV(t, RegistryOptions{})
+	ctx := context.Background()
+	webdavAction(t, inst, "test_and_save", map[string]string{"server_url": alist.URL, "username": "alice", "password": "密码 pw"})
+	list := func(id string) []CatalogCard {
+		t.Helper()
+		pg, err := inst.BrowseCatalog(ctx, BrowseQuery{Page: 1, Limit: 50, Filters: map[string]string{"list": id}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return pg.Cards
+	}
+	cards := list(list("folders")[0].ID)
+	if cardTitles(cards) != "film|holiday|no thumb|海边 1" {
+		t.Fatalf("cards = %s", cardTitles(cards))
+	}
+	if h, n := cardNamed(t, cards, "holiday"), cardNamed(t, cards, "no thumb"); h.PosterURL != "https://thumb.example/h.jpg" || n.PosterURL != "" {
+		t.Errorf("videos' covers = %q, %q", h.PosterURL, n.PosterURL)
+	}
+	for title, want := range map[string]string{"海边 1": "JPEG", "film": "COVER"} {
+		raw := cardNamed(t, cards, title).PosterURL
+		data, _, handled, err := inst.(ImageFetcher).FetchImage(ctx, raw)
+		if !handled || err != nil || string(data) != want || strings.Contains(raw, "pw") {
+			t.Errorf("%s: %q = %q, %v, %v", title, raw, data, handled, err)
+		}
+	}
+	home, err := inst.HomeFeed(ctx, "")
+	if err != nil || len(home.Sections) != 1 {
+		t.Fatalf("home = %+v, %v", home, err)
+	}
+	for _, films := range [][]CatalogCard{home.Sections[0].Cards, list("movies")} {
+		for _, title := range []string{"film", "holiday", "no thumb"} {
+			if got, want := cardNamed(t, films, title).PosterURL, cardNamed(t, cards, title).PosterURL; got != want {
+				t.Errorf("the library's %s shows %q, its folder %q", title, got, want)
+			}
+		}
+	}
+	if det, err := inst.Detail(ctx, cardNamed(t, home.Sections[0].Cards, "holiday").ID); err != nil || det.Card.PosterURL != "https://thumb.example/h.jpg" {
+		t.Errorf("opened holiday = %+v, %v", det, err)
+	}
+	if n := asked.Load(); n != 1 {
+		t.Errorf("Alist was asked for the folder %d times", n)
+	}
+	if _, _, handled, _ := inst.(ImageFetcher).FetchImage(ctx, "https://thumb.example/h.jpg"); handled {
+		t.Error("a CDN's picture was asked for with the server's login")
+	}
+	photo := cardNamed(t, cards, "海边 1")
+	if det, err := inst.Detail(ctx, photo.ID); err != nil || photo.ContentKind != ContentKindGallery || len(det.Images) != 1 || det.Images[0].URL != photo.PosterURL {
+		t.Errorf("opened picture = %+v, %v", det, err)
+	}
+}
+
+// #1856: a folder with .nomedia, and those in it, stay out of the library and
+// can still be browsed and played from the folders page.
+func TestWebDAVNoMediaFolder(t *testing.T) {
+	t.Parallel()
+	alist, _ := newAlist(t, map[string]string{
+		"/电影/沙丘2.2024.mkv":       "dune",
+		"/课程/.nomedia":           "",
+		"/课程/第1课.mp4":            "v",
+		"/课程/精讲/精讲 S01E01 上.mp4": "v",
+	})
+	inst := openTestWebDAV(t, RegistryOptions{})
+	ctx := context.Background()
+	webdavAction(t, inst, "test_and_save", map[string]string{"server_url": alist.URL, "username": "alice", "password": "密码 pw"})
+	home, err := inst.HomeFeed(ctx, "")
+	if err != nil || len(home.Sections) != 1 || cardTitles(home.Sections[0].Cards) != "沙丘2" {
+		t.Fatalf("home = %+v, %v", home, err)
+	}
+	list := func(id string) []CatalogCard {
+		t.Helper()
+		pg, err := inst.BrowseCatalog(ctx, BrowseQuery{Page: 1, Limit: 50, Filters: map[string]string{"list": id}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return pg.Cards
+	}
+	course := list(cardNamed(t, list("folders"), "课程").ID)
+	if cardTitles(course) != "第1课|精讲" {
+		t.Fatalf("课程 = %s", cardTitles(course))
+	}
+	eps, err := inst.AllEpisodes(ctx, cardNamed(t, course, "第1课").ID)
+	if err != nil || len(eps) != 1 {
+		t.Fatalf("episodes = %+v, %v", eps, err)
+	}
+	if _, err := inst.ResolvePlayable(ctx, eps[0].Token, ""); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // How file names are read, one folder each.
 func TestWebDAVFileNames(t *testing.T) {
 	t.Parallel()

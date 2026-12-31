@@ -38,7 +38,7 @@ func TestIncognitoPerPlatform(t *testing.T) {
 	click := func(label string) {
 		t.Helper()
 		for range 25 {
-			if r, ok := tt.Find(label); ok && r.Y > 80 && r.Y < 760 {
+			if r, ok := tt.Find(label); ok && r.Y > 80 && r.Y < 700 {
 				break
 			}
 			tt.Scroll(800, 450, 0, 120)

@@ -1,10 +1,12 @@
 {
   "id": "acfun",
-  "version": "0.1.1",
+  "version": "0.1.5",
   "name": "MyAcFun",
   "label": "AcFun",
   "aliases": ["acfun", "a站", "A站", "myacfun"],
   "group": "video_community",
+  "layout": "video",
+  "cardAspect": "16:9",
   "accentColor": "#FD4C5D",
   "entry": "plugin.ts",
   "icon": "icon.svg",
@@ -18,14 +20,14 @@
   },
   "capabilities": ["home", "catalog", "detail", "search", "suggest", "danmaku", "comments"],
   "channels": [
-    { "id": "home", "title": "推荐", "kind": "shelves" },
-    { "id": "anime", "title": "番剧动画", "kind": "grid" },
-    { "id": "game", "title": "游戏", "kind": "grid" },
-    { "id": "music", "title": "音乐", "kind": "grid" },
-    { "id": "technology", "title": "科技", "kind": "grid" },
-    { "id": "life", "title": "生活", "kind": "grid" },
-    { "id": "fishpond", "title": "鱼塘", "kind": "grid" },
-    { "id": "live", "title": "直播", "kind": "grid" }
+    { "id": "home", "title": "推荐", "kind": "shelves", "icon": "icons/home.svg" },
+    { "id": "anime", "title": "番剧动画", "kind": "grid", "icon": "icons/anime.svg" },
+    { "id": "game", "title": "游戏", "kind": "grid", "icon": "icons/game.svg" },
+    { "id": "music", "title": "音乐", "kind": "grid", "icon": "icons/music.svg" },
+    { "id": "technology", "title": "科技", "kind": "grid", "icon": "icons/technology.svg" },
+    { "id": "life", "title": "生活", "kind": "grid", "icon": "icons/life.svg" },
+    { "id": "fishpond", "title": "鱼塘", "kind": "grid", "icon": "icons/fishpond.svg" },
+    { "id": "live", "title": "直播", "kind": "grid", "icon": "icons/live.svg" }
   ],
   "catalogFilters": [
     {

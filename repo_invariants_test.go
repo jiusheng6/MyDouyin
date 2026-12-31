@@ -4,6 +4,7 @@ import (
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -1036,6 +1037,249 @@ func TestWebViewsAreMadeInOnePlace(t *testing.T) {
 		}
 		if strings.Contains(string(b), ".NewWebView(") {
 			t.Errorf("%s makes a web view itself; use newWebView", f)
+		}
+	}
+}
+
+// hostPluginIDRefs is how often each host source file still names an official
+// plugin. The numbers only go down: what a plugin needs from the host it
+// declares in its manifest.json.
+var hostPluginIDRefs = map[string]int{
+	"internal/app/browser_tabs_open.go":                                   2,
+	"internal/app/hub_ui.go":                                              3,
+	"internal/app/link_open.go":                                           1,
+	"internal/app/mode.go":                                                2,
+	"internal/app/plugin_cookie_web_login.go":                             4,
+	"internal/app/plugin_qr.go":                                           3,
+	"internal/app/plugin_state.go":                                        7,
+	"internal/app/plugin_tracks.go":                                       3,
+	"internal/app/plugin_ui.go":                                           2,
+	"internal/app/settings.go":                                            3,
+	"internal/app/webdav_sync.go":                                         1,
+	"internal/companiond/accounts.go":                                     2,
+	"internal/core/mode_plugin.go":                                        4,
+	"internal/core/model.go":                                              6,
+	"internal/core/server.go":                                             2,
+	"internal/plugin/cctv_live_bridge.go":                                 1,
+	"internal/plugin/hanime.go":                                           1,
+	"internal/plugin/host_http.go":                                        2,
+	"ios/MyDouyin/Core/MockMediaRepository.swift":                         7,
+	"ios/MyDouyin/Core/ModeRegistry.swift":                                6,
+	"ios/MyDouyin/Features/Browse/BrowseViewController.swift":             2,
+	"ios/MyDouyin/Features/Settings/AuthLoginControllers.swift":           1,
+	"tv/android/app/src/main/java/dev/margbug/mydouyin/tv/core/Models.kt": 3,
+	"tv/android/app/src/main/java/dev/margbug/mydouyin/tv/player/PlaybackController.kt":      1,
+	"tv/android/app/src/main/java/dev/margbug/mydouyin/tv/player/PlayerScreens.kt":           8,
+	"tv/android/app/src/main/java/dev/margbug/mydouyin/tv/ui/AppViewModel.kt":                13,
+	"tv/android/app/src/main/java/dev/margbug/mydouyin/tv/ui/ContextMenu.kt":                 1,
+	"tv/android/app/src/main/java/dev/margbug/mydouyin/tv/ui/ModeGroups.kt":                  1,
+	"tv/android/app/src/main/java/dev/margbug/mydouyin/tv/ui/SleepTimer.kt":                  1,
+	"tv/android/app/src/main/java/dev/margbug/mydouyin/tv/ui/designsystem/MyDouyinTokens.kt": 2,
+	"tv/android/app/src/main/java/dev/margbug/mydouyin/tv/ui/phone/PhoneBrowseScreen.kt":     4,
+	"tv/android/app/src/main/java/dev/margbug/mydouyin/tv/ui/phone/PhoneLongOverviewTab.kt":  2,
+	"tv/android/app/src/main/java/dev/margbug/mydouyin/tv/ui/phone/PhoneLongPlayerScreen.kt": 1,
+	"tv/android/app/src/main/java/dev/margbug/mydouyin/tv/ui/phone/PhoneMediaCards.kt":       3,
+	"tv/android/app/src/main/java/dev/margbug/mydouyin/tv/ui/phone/PhoneModeDeckSheet.kt":    1,
+	"tv/android/app/src/main/java/dev/margbug/mydouyin/tv/ui/phone/PhoneSettingsSubpages.kt": 1,
+}
+
+// hostPluginIDFree are files whose plugin IDs were all replaced by what the
+// manifests declare. They never get an entry in hostPluginIDRefs again.
+var hostPluginIDFree = []string{
+	"internal/app/plugin_ins_ui.go",
+	"internal/app/plugin_people.go",
+	"internal/app/plugin_timeline.go",
+	"internal/companion/plugin_auth.go",
+	"internal/plugin/auth_spec.go",
+	"tv/android/app/src/main/java/dev/margbug/mydouyin/tv/core/NativeReverseBridge.kt",
+}
+
+// pluginIDPattern matches the code that names one of ids: any string that is an
+// ID, and the constants the apps have for some. radio, comic and webdav are
+// everyday words of the host too (a content kind, a route, a disk type), so
+// those count only where an ID or a mode is compared or looked up.
+func pluginIDPattern(ids []string) *regexp.Regexp {
+	var own, words []string
+	for _, id := range ids {
+		switch id {
+		case "radio", "comic", "webdav":
+			words = append(words, id)
+		default:
+			own = append(own, id)
+		}
+	}
+	word := `"(?:` + strings.Join(words, "|") + `)"`
+	idExpr := `(?i:\bid|\w*id|mode|source|rawvalue)\)*`
+	return regexp.MustCompile(strings.Join([]string{
+		`"(?:` + strings.Join(own, "|") + `)"`,
+		idExpr + `\s*[!=]=\s*` + word,
+		word + `\s*[!=]=\s*(?:\w+\.)*` + idExpr + `\b`,
+		`EqualFold\([^"\n]*` + idExpr + `,\s*` + word,
+		`\b(?:Mode\.of|ModeID|ModeID\(rawValue:|Loaded|Manifest|Open|ensurePlugin|pluginMode)\s*\(?\s*` + word,
+		`\bMode(?:Weread|Dongpian)\b|\bhub\.(?:Weread|Dongpian)\b`,               // Go
+		`\bMode\.(?:WEREAD|DONGPIAN)\b`,                                          // Kotlin
+		`(?:[!=]=|\bcase|,)\s*(?:ModeID)?\.(?:` + strings.Join(own, "|") + `)\b`, // Swift
+	}, "|"))
+}
+
+// stripComments blanks the comments and the multi-line strings of Go, Kotlin or
+// Swift source, and keeps its line breaks.
+func stripComments(src string) string {
+	var out strings.Builder
+	blank := func(s string) {
+		for range strings.Count(s, "\n") {
+			out.WriteByte('\n')
+		}
+	}
+	// until is the end of the token at i that end closes, looked for from i+skip.
+	until := func(i, skip int, end string) int {
+		if n := strings.Index(src[i+skip:], end); n >= 0 {
+			return i + skip + n + len(end)
+		}
+		return len(src)
+	}
+	for i := 0; i < len(src); {
+		end := i + 1
+		switch rest := src[i:]; {
+		case strings.HasPrefix(rest, "//"):
+			if end = strings.IndexByte(rest, '\n'); end < 0 {
+				return out.String()
+			}
+			end += i
+			blank(src[i:end])
+		case strings.HasPrefix(rest, "/*"):
+			end = until(i, 2, "*/")
+			blank(src[i:end])
+		case strings.HasPrefix(rest, `"""`):
+			end = until(i, 3, `"""`)
+			blank(src[i:end])
+		case rest[0] == '`':
+			end = until(i, 1, "`")
+			blank(src[i:end])
+		case strings.HasPrefix(rest, `'"'`), strings.HasPrefix(rest, "'`'"):
+			end = i + 3
+		case strings.HasPrefix(rest, `'\`):
+			end = until(i, 3, "'")
+		case rest[0] == '"':
+			for end < len(src) && src[end] != '"' && src[end] != '\n' {
+				if src[end] == '\\' {
+					end++
+				}
+				end++
+			}
+			end = min(end+1, len(src))
+			out.WriteString(src[i:end])
+		default:
+			out.WriteByte(rest[0])
+		}
+		i = end
+	}
+	return out.String()
+}
+
+// TestNoNewHardcodedPluginIDBranches keeps the host from growing new code for
+// one plugin by its ID.
+func TestNoNewHardcodedPluginIDBranches(t *testing.T) {
+	dirs, err := os.ReadDir("internal/plugin/builtin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, d := range dirs {
+		if _, err := os.Stat(filepath.Join("internal/plugin/builtin", d.Name(), "manifest.json")); err == nil {
+			ids = append(ids, d.Name())
+		}
+	}
+	if len(ids) < 14 {
+		t.Fatalf("found only these official plugins: %v", ids)
+	}
+	re := pluginIDPattern(ids)
+
+	// The pattern itself: what counts, and what does not.
+	for code, want := range map[string]int{
+		`if p.id == "twitter" {`:                              1,
+		`case "zhihu", "ins":`:                                2,
+		`strings.EqualFold(strings.TrimSpace(m.ID), "radio")`: 1,
+		`if p.mode == "radio" {`:                              1,
+		`if (mode.id == "comic") {`:                           1,
+		`a.pluginReg.Loaded("comic")`:                         1,
+		`if source == Mode.WEREAD {`:                          1,
+		`guard mode == .xhs else { return }`:                  1,
+		`x := '"' + "ins"`:                                    1,
+		"x := '`' + \"ins\"":                                  1,
+		`// like "twitter"`:                                   0,
+		`/* "ins" */ f()`:                                     0,
+		"js := `id == \"xhs\"`":                               0,
+		`ContentKind: "radio",`:                               0,
+		`v1("modes", mode.id, "comic", "shelf")`:              0,
+		`url := "https://x.com" // "twitter"`:                 0,
+		`mode == .xhsPercent`:                                 0,
+	} {
+		if got := len(re.FindAllString(stripComments(code), -1)); got != want {
+			t.Errorf("%s counts %d plugin IDs, want %d", code, got, want)
+		}
+	}
+
+	// Lists of what the app ships, not branches.
+	skip := map[string]bool{"internal/plugin/market.go": true, "internal/plugin/registry.go": true}
+	seen := map[string]bool{}
+	for _, root := range []string{
+		"internal/plugin", "internal/app", "internal/core", "internal/companion", "internal/companiond",
+		"tv/android/app/src/main", "ios/MyDouyin",
+	} {
+		err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			p = filepath.ToSlash(p)
+			if d.IsDir() {
+				if p == "internal/plugin/builtin" {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if !slices.Contains([]string{".go", ".kt", ".java", ".swift"}, path.Ext(p)) || strings.HasSuffix(p, "_test.go") ||
+				strings.Contains(strings.ToLower(d.Name()), "i18n") || skip[p] {
+				return nil
+			}
+			raw, err := os.ReadFile(p)
+			if err != nil {
+				return err
+			}
+			seen[p] = true
+			code := stripComments(string(raw))
+			found := re.FindAllStringIndex(code, -1)
+			allowed := hostPluginIDRefs[p]
+			if len(found) < allowed {
+				t.Errorf("%s names official plugins %d times, hostPluginIDRefs allows %d: lower it to %d so they cannot come back",
+					p, len(found), allowed, len(found))
+			}
+			if len(found) > allowed {
+				var at []string
+				for _, m := range found {
+					at = append(at, fmt.Sprintf("  %s:%d: %s", p, 1+strings.Count(code[:m[0]], "\n"), strings.TrimSpace(code[m[0]:m[1]])))
+				}
+				t.Errorf("%s names official plugins %d times, %d allowed. 主程序不要按插件 ID 写特判，改用 manifest.json 的声明："+
+					"Manifest 字段、Capabilities、AuthSpec（auth）、TimelineSpec（timeline）、ProfileSpec（profile）或 ui_slots（channels[].view / viewOptions）。\n%s",
+					p, len(found), allowed, strings.Join(at, "\n"))
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for p := range hostPluginIDRefs {
+		if !seen[p] {
+			t.Errorf("hostPluginIDRefs lists %s, which is gone: remove it", p)
+		}
+	}
+	for _, p := range hostPluginIDFree {
+		if !seen[p] {
+			t.Errorf("hostPluginIDFree lists %s, which is gone: point it at the file that replaced it", p)
+		}
+		if n, ok := hostPluginIDRefs[p]; ok {
+			t.Errorf("hostPluginIDRefs allows %s %d plugin IDs, but it must stay free of them", p, n)
 		}
 	}
 }
