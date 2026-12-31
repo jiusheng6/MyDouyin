@@ -2,15 +2,12 @@
 
 package app
 
-import (
-	"errors"
-	"net/http"
-)
+import "douyin/internal/securestore"
 
-func pandaLoginStorageAvailable() bool { return false }
+// The name is on securestore's list of logins, and unlike *-session.json none
+// that companion sync or an account export would take along.
+const pandaLoginFile = "pandalive-login.json"
 
-func savePandaLogin(string, []*http.Cookie) error { return errors.ErrUnsupported }
+func writePandaLoginFile(path string, plain []byte) error { return securestore.WriteFile(path, plain) }
 
-func loadPandaLogin(string) ([]*http.Cookie, error) { return nil, errors.ErrUnsupported }
-
-func removePandaLogin(string) error { return errors.ErrUnsupported }
+func readPandaLoginFile(path string) ([]byte, error) { return securestore.ReadFile(path) }

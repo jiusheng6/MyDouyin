@@ -57,7 +57,7 @@ func (a *app) liveStartPandaLogin() {
 	if l.pandaLogin.restoring {
 		return
 	}
-	l.pandaLogin.retry = false
+	l.pandaLogin.retry, l.pandaLogin.expired = false, false
 	a.liveDestroyAuthWebView()
 	l.auth.errMsg = pandaLoadError
 	if a.win == nil || l.service() == nil {

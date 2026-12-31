@@ -160,6 +160,10 @@ func (s *session) post(ctx context.Context, endpoint, referer string, form url.V
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(result); err != nil {
 		return fmt.Errorf("PandaLive %s: %w", endpoint, err)
 	}
+	// An answer that does not say is neither a login nor a guest.
+	if result.LoginInfo != nil && result.LoginInfo.UserInfo.IsLogin == nil {
+		result.LoginInfo = nil
+	}
 	if !result.Result || resp.StatusCode != http.StatusOK {
 		if result.ErrorData.Code == "castEnd" {
 			return errCastEnd

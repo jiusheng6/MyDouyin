@@ -48,7 +48,6 @@ func TestAdultRoomsVerifyBeforeFetching(t *testing.T) {
 		{signedIn, errUnverified},
 		{guest, errExpired},
 		{strings.Replace(verifiedLogin, `"test"`, `"other"`, 1), errExpired},
-		{`{"result":true}`, errExpired},
 	} {
 		login = verifiedLogin
 		if _, err := p.SignIn(t.Context(), testCookies()); err != nil || !p.Verified() {

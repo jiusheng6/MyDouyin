@@ -82,10 +82,11 @@ func IsLogin(path string) bool {
 	case "cookies.json", // Douyin's, and TikTok's but on Windows
 		"guard.json",                                      // Douyin's signing keys
 		"bilibili-accounts.json", "youtube-accounts.json", // every account kept
-		"tvbox-state.json", // the network drives' cookies and passwords
-		"webdav.json",      // the backup folder's password and the accounts' passphrase
-		"companion.json",   // pairing keys
-		"xtream.json":      // the companion's IPTV password
+		"pandalive-login.json", // PandaLive's, but on Windows
+		"tvbox-state.json",     // the network drives' cookies and passwords
+		"webdav.json",          // the backup folder's password and the accounts' passphrase
+		"companion.json",       // pairing keys
+		"xtream.json":          // the companion's IPTV password
 		return true
 	}
 	for _, suffix := range []string{"-session.json", "-cookies.json", "-secrets.json"} {

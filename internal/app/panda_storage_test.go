@@ -1,5 +1,3 @@
-//go:build windows
-
 package app
 
 import (
@@ -10,16 +8,25 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"testing"
 	"time"
+
+	"douyin/internal/securestore"
 )
 
+// sealPandaLogins stands in for this computer's key, which tests never ask for.
+// Windows seals this login with DPAPI in any case.
+func sealPandaLogins(t *testing.T) {
+	t.Helper()
+	securestore.Use(securestore.NewKey(func() ([]byte, error) { return bytes.Repeat([]byte{7}, securestore.KeySize), nil }))
+	t.Cleanup(func() { securestore.Use(nil) })
+}
+
 func TestPandaLoginStorageRoundTrip(t *testing.T) {
-	if !pandaLoginStorageAvailable() {
-		t.Fatal("Windows login storage unavailable")
-	}
+	sealPandaLogins(t)
 	dir := filepath.Join(t.TempDir(), "account")
-	path := filepath.Join(dir, "panda.bin")
+	path := filepath.Join(dir, pandaLoginFile)
 	if _, err := loadPandaLogin(path); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("missing login: %v", err)
 	}
@@ -38,7 +45,7 @@ func TestPandaLoginStorageRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(data) == 0 || json.Valid(data) || bytes.Contains(data, []byte(session.Value)) || bytes.Contains(data, []byte(api.Value)) {
-		t.Fatal("expected only DPAPI ciphertext on disk")
+		t.Fatal("expected only ciphertext on disk")
 	}
 	got, err := loadPandaLogin(path)
 	if err != nil {
@@ -99,12 +106,8 @@ func TestPandaLoginStorageScopeAndExpiry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sealed, err := pandaLoginDPAPI(plain, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(t.TempDir(), "old.bin")
-	if err := os.WriteFile(path, sealed, 0o600); err != nil {
+	path := filepath.Join(t.TempDir(), pandaLoginFile)
+	if err := writePandaLoginFile(path, plain); err != nil {
 		t.Fatal(err)
 	}
 	if restored, err := loadPandaLogin(path); err != nil || len(restored) != 0 {
@@ -113,7 +116,8 @@ func TestPandaLoginStorageScopeAndExpiry(t *testing.T) {
 }
 
 func TestPandaLoginStorageRejectsCorruption(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "panda.bin")
+	sealPandaLogins(t)
+	path := filepath.Join(t.TempDir(), pandaLoginFile)
 	if err := savePandaLogin(path, []*http.Cookie{{Name: "session", Value: "mock", Domain: ".pandalive.co.kr"}}); err != nil {
 		t.Fatal(err)
 	}
@@ -122,12 +126,30 @@ func TestPandaLoginStorageRejectsCorruption(t *testing.T) {
 		t.Fatal(err)
 	}
 	sealed[len(sealed)-1] ^= 1
-	for _, data := range [][]byte{sealed, nil, []byte("[]"), make([]byte, maxPandaLoginBytes+1)} {
+	for _, data := range [][]byte{sealed, nil, []byte("[]"), make([]byte, 1<<20+1)} {
 		if err := os.WriteFile(path, data, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if cookies, err := loadPandaLogin(path); err == nil || len(cookies) != 0 {
-			t.Fatal("accepted damaged, unencrypted or oversized login file")
+		if cookies, err := loadPandaLogin(path); len(cookies) != 0 || err == nil && string(data) != "[]" {
+			t.Fatal("accepted damaged, empty or oversized login file")
 		}
+	}
+}
+
+// Linux has no key of its own. The login is then kept as every other login
+// there is, readable by this user only.
+func TestPandaLoginStorageWithoutAKey(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("DPAPI is always there")
+	}
+	path := filepath.Join(t.TempDir(), pandaLoginFile)
+	if err := savePandaLogin(path, []*http.Cookie{{Name: "session", Value: "mock", Domain: ".pandalive.co.kr"}}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := loadPandaLogin(path); err != nil || len(got) != 1 {
+		t.Fatalf("login lost: %v", err)
+	}
+	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("mode %v, %v", info.Mode(), err)
 	}
 }

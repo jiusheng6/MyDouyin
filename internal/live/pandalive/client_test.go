@@ -166,10 +166,11 @@ func TestWebSession(t *testing.T) {
 	if err != nil || plan.HlsURL != stream || plan.Headers["Cookie"] != "" {
 		t.Fatalf("signed-in playback: %v", err)
 	}
-	play = guest
+	login, play = guest, guest
 	if _, err := p.ResolveStream(t.Context(), req); err == nil || p.Account() != "" {
 		t.Fatal("expired session retained")
 	}
+	login = signedIn
 	if _, err := p.SignIn(t.Context(), testCookies()); err != nil {
 		t.Fatal(err)
 	}

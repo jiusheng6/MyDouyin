@@ -879,7 +879,7 @@ func (a *app) liveEnsureActiveLoaded() {
 	// even when the sidebar is hidden.
 	if l.pandaSignedIn && (!a.livePlatformLoggedIn(l, livepkg.PlatformPandaLive) || l.pandaSessionVerified && !l.pandaVerified()) {
 		if !l.pandaRemote.enabled && !a.livePlatformLoggedIn(l, livepkg.PlatformPandaLive) {
-			a.liveForgetPandaLogin(l)
+			a.livePandaLoginExpired(l)
 		}
 		a.liveRefreshPandaRooms()
 	}

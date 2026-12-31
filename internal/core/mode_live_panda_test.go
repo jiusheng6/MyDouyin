@@ -39,7 +39,8 @@ func TestLivePandaWebAuth(t *testing.T) {
 		"isLive": true, "type": "free", "userImg": avatar, "thumbUrl": cover, "title": "Music",
 	}
 	list := []any{map[string]any{"userId": "host", "userIdx": 42, "userNick": "Host", "media": room}}
-	var verified, deny, unavailable atomic.Bool
+	var verified, deny, unavailable, silent atomic.Bool
+	var guests atomic.Int32 // answers left that treat the login as a guest
 	var bookmarked atomic.Bool
 	var watches, logins atomic.Int32
 	var funds, sponsors atomic.Int64
@@ -55,8 +56,12 @@ func TestLivePandaWebAuth(t *testing.T) {
 				if unavailable.Load() {
 					return nil, errors.New("sensitive " + secret)
 				}
+				if silent.Load() {
+					return jsonHTTPResp(map[string]any{"result": true}), nil
+				}
+				member := cookie != "" && !deny.Load() && guests.Add(-1) < 0
 				return jsonHTTPResp(map[string]any{"result": true, "loginInfo": map[string]any{
-					"userInfo": map[string]any{"isLogin": cookie != "" && !deny.Load(), "id": "reader", "nick": "Reader", "isAdult": verified.Load(), "coinHave": funds.Load()},
+					"userInfo": map[string]any{"isLogin": member, "id": "reader", "nick": "Reader", "isAdult": verified.Load(), "coinHave": funds.Load()},
 				}}), nil
 			case "/v1/live/index":
 				if r.FormValue("adultType") == "Y" && (cookie == "" || !verified.Load() || r.FormValue("searchVal") != "music" || r.FormValue("offset") != "24") {
@@ -349,23 +354,65 @@ func TestLivePandaWebAuth(t *testing.T) {
 		t.Fatal(err)
 	}
 	reset()
+	stored, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
 	deny.Store(true)
 	if call(t, c, "GET", pandaAuthURL, nil, &st) != 200 || st.SignedIn || st.Verified {
 		t.Fatal("restored expired session")
 	}
-	if _, err := os.Stat(file); !errors.Is(err, os.ErrNotExist) {
-		t.Fatal("expired login retained")
+	kept := func(when string) {
+		t.Helper()
+		now, err := os.ReadFile(file)
+		if err != nil || !bytes.Equal(now, stored) {
+			t.Fatalf("%s: the saved login was removed or rewritten: %v", when, err)
+		}
 	}
+	kept("expired at restore")
+	// Asking for the account again retries the saved login: a guest answer may
+	// have been the site's own trouble.
 	deny.Store(false)
-	if call(t, c, "POST", pandaAuthURL, login, &st) != 200 {
-		t.Fatal("could not authorize before remote logout")
+	if call(t, c, "GET", pandaAuthURL, nil, &st) != 200 || !st.SignedIn {
+		t.Fatal("could not go on with the saved login")
 	}
-	deny.Store(true)
-	if call(t, c, "GET", feed+"following_pandalive", nil, nil) != 401 {
-		t.Fatal("ignored platform sign-out")
+	guests.Store(1)
+	if call(t, c, "GET", feed+"following_pandalive", nil, nil) != 200 {
+		t.Fatal("one guest answer was not checked again")
+	}
+	kept("one guest answer")
+	silent.Store(true)
+	for _, url := range []string{feed + "following_pandalive", pandaAuthURL + "?balance=1"} {
+		if call(t, c, "GET", url, nil, nil) != 502 {
+			t.Fatalf("%s: an answer without a login state is a temporary failure", url)
+		}
+	}
+	kept("answer without a login state")
+	reset()
+	if call(t, c, "GET", pandaAuthURL, nil, nil) != 502 {
+		t.Fatal("restored from an answer without a login state")
+	}
+	kept("restart on an answer without a login state")
+	silent.Store(false)
+	if call(t, c, "GET", pandaAuthURL, nil, &st) != 200 || !st.SignedIn {
+		t.Fatal("not restored once the site answered")
+	}
+	for _, url := range []string{feed + "following_pandalive", pandaAuthURL + "?balance=1"} {
+		deny.Store(true)
+		if call(t, c, "GET", url, nil, nil) != 401 {
+			t.Fatalf("%s: ignored platform sign-out", url)
+		}
+		kept("signed out by the site")
+		deny.Store(false)
+		if call(t, c, "GET", pandaAuthURL, nil, &st) != 200 || !st.SignedIn {
+			t.Fatal("could not go on with the saved login")
+		}
+	}
+	if call(t, c, "DELETE", pandaAuthURL, nil, &st) != 200 || st.SignedIn {
+		t.Fatal("failed to sign out")
 	}
 	if _, err := os.Stat(file); !errors.Is(err, os.ErrNotExist) {
-		t.Fatal("revoked login retained")
+		t.Fatal("sealed login survived the user's sign-out")
 	}
 }
 

@@ -1297,7 +1297,7 @@ func (a *app) liveAuthRightPane(c *ui.Context, l *liveApp, plat livepkg.Platform
 					}
 					ui.Text(c, tl(onOff(verified, "已通过官网年龄验证", "官网尚未确认年龄验证"))).FontSize(12.5).TextColor(pal.text)
 				})
-				desc = onOff(l.pandaLogin.saved, "已在本机加密保存登录，退出登录后清除", "退出登录或关闭应用后，PandaLive 登录状态会清除")
+				desc = onOff(l.pandaLogin.saved, "已在本机保存登录，退出登录后清除", "退出登录或关闭应用后，PandaLive 登录状态会清除")
 			} else if overseas {
 				desc = "使用此账号获取直播流，弹幕只读，关注请在本地添加"
 			}

@@ -1296,7 +1296,7 @@ func (m *liveMode) Detail(ctx context.Context, dq DetailQuery) (Detail, error) {
 		if dq.Extra["pandaProfile"] == true {
 			q, err := m.hub.PandaLiveProfile(ctx, rid)
 			if err != nil {
-				return Detail{}, m.pandaRequestError(err)
+				return Detail{}, pandaWebError(err)
 			}
 			q.Avatar = m.e.ImageURL(ModeLive, normalizeLiveCoverURL(q.Avatar))
 			return Detail{Card: MediaCard{Source: ModeLive, ID: "pandalive:" + rid, Title: q.Nick, Author: q.Nick, Extra: map[string]any{"pandaProfile": q, "pandaLocal": followed}}}, nil
@@ -1305,7 +1305,7 @@ func (m *liveMode) Detail(ctx context.Context, dq DetailQuery) (Detail, error) {
 	st, serr := m.hub.CheckStatus(ctx, p, rid)
 	if serr != nil {
 		if p == live.PlatformPandaLive {
-			return Detail{}, m.pandaRequestError(serr)
+			return Detail{}, pandaWebError(serr)
 		}
 		if !followed {
 			return Detail{}, ErrUpstream(serr)
@@ -1378,7 +1378,7 @@ func (m *liveMode) Interact(ctx context.Context, in Interaction) (PlayActions, e
 		}
 		followed, err := m.hub.PandaLiveBookmark(ctx, rid, in.Action)
 		if err != nil {
-			return PlayActions{}, m.pandaRequestError(err)
+			return PlayActions{}, pandaWebError(err)
 		}
 		return PlayActions{CanFollow: true, Followed: followed}, nil
 	}
@@ -1473,7 +1473,7 @@ func (m *liveMode) Play(ctx context.Context, scope *PlayScope, req PlayRequest) 
 	})
 	if err != nil {
 		if p == live.PlatformPandaLive {
-			return PlaySession{}, m.pandaRequestError(err)
+			return PlaySession{}, pandaWebError(err)
 		}
 		return PlaySession{}, ErrUpstream(err)
 	}
