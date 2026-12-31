@@ -649,6 +649,7 @@ mydouyin plugin verify <dir|.zip|.mdp|id> [--probe]
 - **`official: true` 无效。** 第三方源的条目一律按非官方处理，来源地址由主程序填写。`official` 也不是 `manifest.json` 的字段，写进去 `verify` 会报错。
 - **先到先得。** 几个第三方源有相同 ID 时，排在前面的源生效。
 - **ID 要对得上。** 从市场安装时，下载到的包里的 `id` 必须与条目一致。
+- **用了 `requires` 就写进索引。** 把 `manifest.json` 的 `requires` 原样抄到条目里，再用 `minAppVersion` 写明桌面端从哪个版本起支持（如 `"0.3.46"`，见 `sdk/compat-matrix.json` 的 `since`）。旧版客户端会在下载前提示需要升级；不写的话，要下载后才会提示，而且说不出该升到哪个版本。
 - **建议填写 `sha256`。** 填了就会校验，不匹配则拒绝安装。它按压缩包计算，所以 `downloadUrl` 要指向 `.zip` 或 `.mdp`。
 
 ### 权限披露

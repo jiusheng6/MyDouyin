@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"fmt"
+	"image/png"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -188,5 +189,46 @@ func TestPluginManagePermissionSummaryHasEnglish(t *testing.T) {
 				t.Errorf("%q in English is %q", line, en)
 			}
 		}
+	}
+}
+
+// A plugin that needs what a later MyDouyin brings says so on its card, and is
+// neither downloaded nor offered as an update (#1902).
+func TestPluginMarketSaysWhichVersionAPluginNeeds(t *testing.T) {
+	t.Parallel()
+	const id = "needs_newer"
+	a, tt, base := consentApp(t, id)
+	need := func(id, label, ver string) plugin.MarketItem {
+		return plugin.MarketItem{ID: id, Label: label, Version: ver, Description: "示例简介", Requires: []string{"kit.v99"},
+			MinAppVersion: "99.0.0", Source: base, DownloadURL: base + "/demo.mdp"}
+	}
+	official := need("dongpian", "懂片帝", "99.9.9")
+	official.Official = true
+	noVersion := need("needs_unknown", "没写版本的插件", "1.0.0")
+	noVersion.MinAppVersion = ""
+	a.pluginMarketItems = []plugin.MarketItem{official, need(id, "新能力插件", "1.0.0"), noVersion,
+		{ID: "plain", Label: "普通插件", Version: "1.0.0", Description: "示例简介", Source: base, DownloadURL: base + "/demo.mdp"}}
+	tt.Frame()
+	for _, want := range []string{"需升级", "一键安装", "新版 v99.9.9：需要更高版本客户端（缺少能力 kit.v99，需要 v99.0.0+）", "需要更高版本客户端（缺少能力 kit.v99，需要 v99.0.0+）", "需要更高版本客户端（缺少能力 kit.v99）"} {
+		if !tt.HasText(want) {
+			t.Errorf("no %q in %q", want, tt.Texts())
+		}
+	}
+	if n := a.pluginUpdateCount(); n != 0 || tt.HasText("有更新") {
+		t.Errorf("%d updates offered, one this app cannot run", n)
+	}
+	if name := os.Getenv("DY_SHOT_1902"); name != "" {
+		f, err := os.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		if err := png.Encode(f, tt.Image()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	clickScrolled(t, tt, "需升级")
+	if want := "插件「新能力插件」需要能力 \"kit.v99\"，当前版本的 MyDouyin 不支持，请先升级到 v99.0.0 或更高版本"; !tt.HasText(want) || a.pluginInstalling[id] {
+		t.Errorf("installing %v, want no download and %q in %q", a.pluginInstalling[id], want, tt.Texts())
 	}
 }

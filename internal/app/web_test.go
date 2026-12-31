@@ -170,20 +170,29 @@ func TestWatchedPiggybacksOnWarmWeb(t *testing.T) {
 	}
 }
 
-func TestPageKeptWarmDuringSearchAndComments(t *testing.T) {
+func TestSearchPageDoesNotPinHiddenWebView(t *testing.T) {
 	t.Parallel()
 	c := &dy.Client{}
-	a := &app{c: c, signedIn: true, pages: []*page{{title: "搜索：猫", query: "猫"}}}
-	if a.pageKeptWarm() {
-		t.Fatal("should not keep warm outside RepliesOnPage cooldown")
-	}
 	c.KeepReplyPage()
-	if !a.pageKeptWarm() {
-		t.Fatal("expected search page to stay warm during RepliesOnPage cooldown")
+	a := &app{c: c, signedIn: true, pages: []*page{{title: "搜索：猫", query: "猫"}}}
+	if a.commentsOnPage() {
+		t.Fatal("search page without comment sheet must not pin hidden WebView past webIdle")
 	}
-	a.pages = []*page{{title: "推荐"}}
-	if a.pageKeptWarm() {
-		t.Fatal("should not keep warm after leaving search with no comment sheet")
+}
+
+func TestEvalNeedsFullPageDistinguishesReadsAndWrites(t *testing.T) {
+	t.Parallel()
+	if evalNeedsFullPage(`if (window.__mdSignPage) {}; fetch("/aweme/v1/web/general/search/single/")`) {
+		t.Fatal("read-only pageGet should use lightweight readSignPage")
+	}
+	for _, js := range []string{
+		`window.bdms && window.DTraitSDK`,
+		`localStorage.getItem("security-sdk/s_sdk_crypt_sdk")`,
+		`r.headers.get("x-tt-verify-passport-decision")`,
+	} {
+		if !evalNeedsFullPage(js) {
+			t.Fatalf("write/guard script %q must require full douyinHome", js)
+		}
 	}
 }
 
@@ -477,7 +486,7 @@ func TestPageDoesNotReopenAfterCancel(t *testing.T) {
 
 	done := make(chan error, 1)
 	go func() {
-		_, err := a.web.page(ctx)
+		_, err := a.web.page(ctx, true)
 		done <- err
 	}()
 	// Simulate the UI goroutine cancelling ctx and destroying a.web right before

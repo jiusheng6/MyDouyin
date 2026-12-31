@@ -52,7 +52,7 @@ func (a *app) updatablePluginItems() []plugin.MarketItem {
 		if !ok || strings.TrimSpace(inst.Version) == "" {
 			continue
 		}
-		if plugin.CompareVersions(it.Version, inst.Version) > 0 {
+		if _, lacks := it.HostGap(); !lacks && plugin.CompareVersions(it.Version, inst.Version) > 0 {
 			out = append(out, it)
 		}
 	}
@@ -452,10 +452,15 @@ func (a *app) renderMarketSearchRow(s *settingsUI, it plugin.MarketItem, inst pl
 	pulling := a.pluginInstalling != nil && a.pluginInstalling[it.ID]
 	asking := a.pluginConsentFor(it.ID) != nil
 	hasUpdate := isInstalled && it.Version != "" && inst.Version != "" && plugin.CompareVersions(it.Version, inst.Version) > 0
+	install := "一键安装"
+	if gap, lacks := it.HostGap(); lacks && (!isInstalled || hasUpdate) {
+		install, hasUpdate = marketGapLabel(gap), false
+		desc = tl(marketGapHint(gap, it.Version, isInstalled)) + " · " + desc
+	}
 	s.row(label, desc, func() {
 		ui.Row(c.Key("plg-srch-act-" + it.ID)).Gap(8).AlignItems(ui.Center).Children(func() {
 			if !isInstalled {
-				btnLbl := pluginInstallLabel(pulling, asking, "一键安装")
+				btnLbl := pluginInstallLabel(pulling, asking, install)
 				if ui.Button(c.Key("plg-srch-inst-"+it.ID), tl(btnLbl)).Disabled(pulling || asking).Clicked() {
 					a.pullAndInstallMarketItem(it)
 				}
@@ -498,6 +503,10 @@ func (a *app) renderMarketCard(c *ui.Context, it plugin.MarketItem, inst plugin.
 		verText = "v" + verText
 	}
 	hasUpdate := isInstalled && it.Version != "" && inst.Version != "" && plugin.CompareVersions(it.Version, inst.Version) > 0
+	install, gapHint := "一键安装", ""
+	if gap, lacks := it.HostGap(); lacks && (!isInstalled || hasUpdate) {
+		install, gapHint, hasUpdate = marketGapLabel(gap), marketGapHint(gap, it.Version, isInstalled), false
+	}
 
 	ui.Row(c.Key("plg-card-"+it.ID)).Padding(12, 14, 12, 16).Gap(12).AlignItems(ui.Center).Children(func() {
 		iconBytes := it.IconPNG
@@ -535,6 +544,9 @@ func (a *app) renderMarketCard(c *ui.Context, it plugin.MarketItem, inst plugin.
 					ui.Text(c, tl("校验中…")).FontSize(11.5).TextColor(pal.muted).SingleLine()
 				}
 			})
+			if gapHint != "" {
+				ui.Text(c, tl(gapHint)).FontSize(12).TextColor(pal.accent)
+			}
 			if isInstalled {
 				rawText(c, desc).FontSize(12).TextColor(pal.muted).SingleLine().Tooltip(rawStr(desc))
 				return
@@ -550,7 +562,7 @@ func (a *app) renderMarketCard(c *ui.Context, it plugin.MarketItem, inst plugin.
 
 		ui.Row(c.Key("plg-act-" + it.ID)).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
 			if !isInstalled {
-				if pluginActionButton(c, "plg-install-"+it.ID, pluginInstallLabel(pulling, asking, "一键安装"), label, false, !pulling && !asking) {
+				if pluginActionButton(c, "plg-install-"+it.ID, pluginInstallLabel(pulling, asking, install), label, false, !pulling && !asking) {
 					a.pullAndInstallMarketItem(it)
 				}
 				return
@@ -653,6 +665,28 @@ func marketSourceHost(it plugin.MarketItem) string {
 		return ""
 	}
 	return u.Host
+}
+
+// marketGapLabel is on the button of a plugin this app cannot run, in place
+// of 一键安装: a click tells why (pullAndInstallMarketItem).
+func marketGapLabel(gap plugin.HostGap) string {
+	return onOff(len(gap.Platforms) > 0, "不支持", "需升级")
+}
+
+// marketGapHint is why this app cannot run version of a plugin. Of an update,
+// it says so: the version installed goes on working.
+func marketGapHint(gap plugin.HostGap, version string, update bool) string {
+	hint := fmt.Sprintf("需要更高版本客户端（缺少能力 %s）", gap.Feature)
+	switch {
+	case len(gap.Platforms) > 0:
+		hint = fmt.Sprintf("当前设备不支持（缺少能力 %s）", gap.Feature)
+	case gap.MinVersion != "":
+		hint = fmt.Sprintf("需要更高版本客户端（缺少能力 %s，需要 v%s+）", gap.Feature, gap.MinVersion)
+	}
+	if update {
+		return fmt.Sprintf("新版 v%s：%s", strings.TrimPrefix(version, "v"), hint)
+	}
+	return hint
 }
 
 func pluginInstallLabel(pulling, asking bool, idle string) string {
@@ -798,6 +832,10 @@ func (a *app) installPulledItem(it plugin.MarketItem, bundle plugin.Bundle, sile
 func (a *app) pullAndInstallMarketItem(it plugin.MarketItem) {
 	id := strings.TrimSpace(it.ID)
 	if id == "" || a.pluginConsentFor(id) != nil {
+		return
+	}
+	if err := it.CheckHost(); err != nil {
+		a.toast = err.Error()
 		return
 	}
 	if a.pluginInstalling == nil {

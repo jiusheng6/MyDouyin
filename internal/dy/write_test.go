@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
+	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
@@ -11,6 +14,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"douyin/internal/sign"
 )
 
 type loadCall struct {
@@ -615,5 +620,38 @@ func TestLiveRoomShareThroughWeb(t *testing.T) {
 	}
 	if err := c.ShareTo(room, Sharee{ID: "u1", Name: "甲"}, false); err == nil || !strings.Contains(err.Error(), "私信发送受限（8610）") {
 		t.Fatalf("restricted share = %v", err)
+	}
+}
+
+func TestWatchedPureGoGuardedSkipsWebView(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	testGuard(t)
+	var seen []string
+	c := &Client{
+		http: &http.Client{Transport: funcRT(func(r *http.Request) (*http.Response, error) {
+			seen = append(seen, r.URL.Host+r.URL.Path)
+			if r.URL.Path == "/aweme/v1/web/history/write/" {
+				if r.Header.Get("Bd-Ticket-Guard-Client-Data") == "" || r.Header.Get("Origin") != "https://www.douyin.com" {
+					t.Errorf("history/write missing guard or Origin header: %v", r.Header)
+				}
+			}
+			return &http.Response{StatusCode: 200, Status: "200 OK", Body: io.NopCloser(strings.NewReader(`{"status_code":0}`))}, nil
+		})},
+		signer: sign.New(ua),
+	}
+	c.login.Store(&login{cookie: "sessionid=s", signedIn: true})
+	w := &fakeWeb{}
+	c.SetWeb(w)
+
+	if err := c.Watched("7724249972380690555", "68160279436", 0); err != nil {
+		t.Fatalf("Watched pure Go: %v", err)
+	}
+	if len(w.scripts) != 0 {
+		t.Fatalf("expected 0 WebView calls when pure-Go Watched succeeds, got %d", len(w.scripts))
+	}
+	want := []string{"www-hj.douyin.com/aweme/v1/web/history/write/", "www.douyin.com/aweme/v2/web/aweme/stats/"}
+	if fmt.Sprint(seen) != fmt.Sprint(want) {
+		t.Fatalf("requests = %v, want %v", seen, want)
 	}
 }

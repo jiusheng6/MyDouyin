@@ -116,9 +116,16 @@ internal class PhoneAudioManager(
     private val listener = object : Player.Listener {
         override fun onIsPlayingChanged(playing: Boolean) {
             isPlaying = playing
-            if (playing) onStartedPlaying()
-            syncService()
+            if (playing) {
+                onStartedPlaying()
+                startProgressLoop()
+            } else {
+                progressJob?.cancel()
+            }
         }
+
+        // Not onIsPlayingChanged: a pause while it still buffers changes only this.
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) = syncService()
 
         override fun onPlaybackStateChanged(state: Int) {
             buffering = state == Player.STATE_BUFFERING
@@ -269,7 +276,6 @@ internal class PhoneAudioManager(
         p.setMediaSource(coreMediaSource(core, s, track.metadata(s)), startAtMs)
         p.playWhenReady = playWhenResolved
         p.prepare()
-        startProgressLoop()
         syncService()
     }
 
@@ -313,10 +319,9 @@ internal class PhoneAudioManager(
     private fun startProgressLoop() {
         progressJob?.cancel()
         progressJob = scope.launch {
-            var ticks = 0
             while (isActive) {
-                delay(1_000)
-                if (++ticks % 15 == 0 && isPlaying) reportProgress()
+                delay(15_000)
+                reportProgress()
             }
         }
     }
@@ -353,7 +358,7 @@ internal class PhoneAudioManager(
         progressReports.send(core, report)
     }
 
-    /** The foreground service (and its MediaSession) runs while a track is loaded. */
+    /** The service (and its MediaSession) runs while a track is loaded, in the foreground only while it plays (#1899). */
     private fun syncService() {
         val q = queue ?: return
         if (session == null) return

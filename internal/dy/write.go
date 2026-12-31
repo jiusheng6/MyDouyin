@@ -7,7 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
+	"net/http"
 	"net/url"
 	"os"
 	"slices"
@@ -713,6 +715,61 @@ func (c *Client) SetCommentLiked(videoID, cid string, reply, on bool) error {
 	return c.post("/aweme/v1/web/comment/digg", q.Encode(), "", form)
 }
 
+// postWriteHostGuarded sends a form POST directly to www-hj.douyin.com signed
+// with local bd-ticket-guard material (guard.json) and a_bogus so background
+// watch-history writes do not spawn a WebView on every window blur (#38).
+func (c *Client) postWriteHostGuarded(path, body string) error {
+	h, err := c.guardHeaders(path, c.now())
+	if err != nil {
+		return err
+	}
+	l := c.requestCookies()
+	q := baseQuery
+	ms := l.msToken
+	if ms == "" {
+		ms = randString(107, token)
+	}
+	q += "&msToken=" + url.QueryEscape(ms)
+	q += "&a_bogus=" + url.QueryEscape(c.signer.Sign(q, body))
+	req, err := http.NewRequest("POST", writeHost+path+"?"+q, strings.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", form)
+	req.Header.Set("User-Agent", ua)
+	req.Header.Set("Origin", "https://www.douyin.com")
+	req.Header.Set("Referer", "https://www.douyin.com/")
+	req.Header.Set("Accept", "application/json, text/plain, */*")
+	req.Header.Set("Cookie", l.cookie)
+	if l.uifid != "" {
+		req.Header.Set("uifid", l.uifid)
+		req.Header.Set("x-tt-argus", "1")
+	}
+	for k, v := range h {
+		req.Header[k] = v
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	b, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode != http.StatusOK || len(b) == 0 {
+		return fmt.Errorf("dy: %s HTTP %d", path, resp.StatusCode)
+	}
+	var r status
+	if err := json.Unmarshal(b, &r); err != nil {
+		return err
+	}
+	if r.Code != 0 {
+		return fmt.Errorf("dy: %s: status %d", path, r.Code)
+	}
+	return nil
+}
+
 // Watched tells Douyin the user watched the video with the given ID, as its
 // page does as one plays: into 观看历史, and a play counted. Without it the
 // recommend feed brings back what was watched here (2026-11-19).
@@ -720,13 +777,19 @@ func (c *Client) SetCommentLiked(videoID, cid string, reply, on bool) error {
 // Video.AwemeType.
 func (c *Client) Watched(id, authorUID string, awemeType int) error {
 	q := url.Values{"author_id": {authorUID}, "aweme_id": {id}}
+	statsQ := url.Values{"aweme_type": {strconv.Itoa(awemeType)}, "item_id": {id}, "play_delta": {"1"}, "source": {"0"}}
+	if c.http != nil && c.signer != nil {
+		if err := c.postWriteHostGuarded("/aweme/v1/web/history/write/", q.Encode()); err == nil {
+			_, _ = c.call("POST", "/aweme/v2/web/aweme/stats/", "", statsQ.Encode())
+			return nil
+		}
+	}
 	if err := c.sendOpt("/aweme/v1/web/history/write/", "", q.Encode(), form, 3, false, false); err != nil {
 		return err
 	}
 	// Best effort, once: Douyin answers most videos' play with nothing, its
 	// own page's too (2026-11-19, 3 of 4 from www.douyin.com, fetch and XHR).
-	q = url.Values{"aweme_type": {strconv.Itoa(awemeType)}, "item_id": {id}, "play_delta": {"1"}, "source": {"0"}}
-	c.sendOpt("/aweme/v2/web/aweme/stats/", "", q.Encode(), form, 1, false, false)
+	c.sendOpt("/aweme/v2/web/aweme/stats/", "", statsQ.Encode(), form, 1, false, false)
 	return nil
 }
 

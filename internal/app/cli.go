@@ -332,6 +332,10 @@ func runCLIPluginInstall(reg *plugin.Registry, target string, stdout, stderr io.
 			fmt.Fprintf(stderr, "mydouyin plugin install: 未在插件市场或本地路径找到 %q\n", trimmed)
 			return 1
 		}
+		if err := matched.CheckHost(); err != nil {
+			fmt.Fprintf(stderr, "mydouyin plugin install: %v\n", err)
+			return 1
+		}
 		bundle, err = plugin.PullMarketItem(ctx, hc, *matched)
 	}
 	if err != nil {

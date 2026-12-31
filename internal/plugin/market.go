@@ -2,6 +2,7 @@ package plugin
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -50,13 +51,31 @@ type MarketItem struct {
 	IconURL       string   `json:"iconUrl,omitempty"`
 	DownloadURL   string   `json:"downloadUrl"`
 	SHA256        string   `json:"sha256,omitempty"`
-	Official      bool     `json:"official,omitempty"`
-	IconPNG       []byte   `json:"-"`
+	// Requires is the manifest's, so that a host lacking one of them says so
+	// before the download, and MinAppVersion the desktop version with them all.
+	Requires      []string `json:"requires,omitempty"`
+	MinAppVersion string   `json:"minAppVersion,omitempty"`
+
+	Official bool   `json:"official,omitempty"`
+	IconPNG  []byte `json:"-"`
 	// Source is the user's subscription the item came from, "" for the
 	// official market. ReplacesOfficial marks one that takes the place of an
 	// official plugin of the same id.
 	Source           string `json:"-"`
 	ReplacesOfficial bool   `json:"-"`
+}
+
+// HostGap is what this host lacks to run the item's plugin, if anything.
+func (it MarketItem) HostGap() (HostGap, bool) { return hostGap(it.Requires, it.MinAppVersion) }
+
+// CheckHost is Manifest.CheckHost before the download, as far as the index
+// tells: an index without requires leaves it to Install.
+func (it MarketItem) CheckHost() error {
+	gap, lacks := it.HostGap()
+	if !lacks {
+		return nil
+	}
+	return gap.err(cmp.Or(strings.TrimSpace(it.Label), strings.TrimSpace(it.Name), it.ID))
 }
 
 // MarketIndex is the JSON payload served by a Plugin Market subscription URL.
@@ -241,7 +260,7 @@ func SeedMarketItems() []MarketItem {
 		}
 	}
 	kj, _, _ := embeddedSeedPlugin("kanju", "")
-	return []MarketItem{
+	items := []MarketItem{
 		{
 			ID:            "dongpian",
 			Name:          "MyDongpian",
@@ -520,6 +539,12 @@ func SeedMarketItems() []MarketItem {
 			IconPNG:       acfunPNG,
 		},
 	}
+	for i := range items {
+		if m, _, ok := embeddedSeedPlugin(items[i].ID, ""); ok {
+			items[i].Requires = m.Requires
+		}
+	}
+	return items
 }
 
 // NewMarketHTTPClient builds an HTTP client for market index and bundle pulls,

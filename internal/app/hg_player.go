@@ -213,6 +213,11 @@ type hgPlayer struct {
 	prefetchGen   int
 	frozenAt      time.Time // when an episode was last opened again for a frozen picture
 
+	// Where the picture was, and when, as its watch time was last counted
+	// (#1903); countedAt is zero while it does not play.
+	countedPos time.Duration
+	countedAt  time.Time
+
 	// Danmaku playback state.
 	danmaku   []hg.Danmaku
 	dm        dmField // where they fly
@@ -1872,6 +1877,28 @@ func hgSameLocalEpisode(local hg.WatchEntry, ep hg.Episode) bool {
 	return local.EpisodeIndex > 0 && local.EpisodeIndex == ep.Index
 }
 
+// hgCountWatch adds what hp played since it last counted to the watch time
+// 我的追剧 and 最近观看 show (#1903), once a second, or now as playback stops.
+// Only a picture that moves counts, and no more than it moved: not a stall,
+// the computer's sleep or a seek.
+func (a *app) hgCountWatch(hp *hgPlayer, at time.Duration, now time.Time, stop bool) {
+	if !hp.countedAt.IsZero() {
+		wall := now.Sub(hp.countedAt)
+		if !stop && wall >= 0 && wall < time.Second {
+			return
+		}
+		if moved := at - hp.countedPos; moved > 0 && a.hg.hist != nil && !a.incognitoFor(hub.Hongguo) {
+			// The position steps by frames, so it may be a little behind.
+			played := time.Duration(float64(moved)/a.rateOf(modeHongguo)) + 100*time.Millisecond
+			a.hg.hist.AddWatchTime(min(wall, played))
+		}
+	}
+	hp.countedPos, hp.countedAt = at, now
+	if stop {
+		hp.countedAt = time.Time{}
+	}
+}
+
 // hgCheckpoint saves the current episode playback position to HistoryStore.
 func (a *app) hgCheckpoint(force bool) {
 	h := a.hg
@@ -1887,6 +1914,9 @@ func (a *app) hgCheckpoint(force bool) {
 		return
 	}
 	now := time.Now()
+	if force { // paused, left, or on to another episode
+		a.hgCountWatch(hp, hp.currentPos(), now, true)
+	}
 	if !force && !hp.savedAt.IsZero() && now.Sub(hp.savedAt) < hgCheckpointInterval {
 		return
 	}
@@ -2319,6 +2349,7 @@ func (a *app) hgTickAt(hp *hgPlayer, at, dur time.Duration, now time.Time) {
 	}
 	if hp.seeking {
 		hp.endStallSince = time.Time{}
+		hp.countedAt = time.Time{}
 		if hp.isSeeking() {
 			return
 		}
@@ -2327,21 +2358,25 @@ func (a *app) hgTickAt(hp *hgPlayer, at, dur time.Duration, now time.Time) {
 		return
 	}
 	if hp.settleResume(at, now) {
+		hp.countedAt = time.Time{}
 		return
 	}
 	if hp.paused {
 		hp.endStallSince = time.Time{}
+		a.hgCountWatch(hp, at, now, true)
 		return
 	}
 
 	// EOF / episode completion detection.
 	if hp.endedAt(at, dur, now) {
+		a.hgCountWatch(hp, at, now, true)
 		a.hgFinish(hp, at, dur)
 		return
 	}
 
 	hp.lastAt = at
 	hp.resume = at
+	a.hgCountWatch(hp, at, now, false)
 
 	// Periodic progress checkpointing every 2s.
 	a.hgCheckpoint(false)
@@ -2674,7 +2709,8 @@ func (a *app) hgStage(c *ui.Context, h *hgApp, hp *hgPlayer) {
 		pinned := hp.paused || hp.dragging ||
 			(len(hp.episodes) == 0 && (hp.series.IsUpcoming() || hp.listLoaded)) ||
 			hp.errInfo.Kind != hg.ErrKindNone || hp.listErr.Kind != hg.ErrKindNone ||
-			hp.qualityOpen || hp.speedOpen || hp.volumeOpen || hp.subtitleOpen || hp.dmSettingsOpen || overBar || overOverlay
+			hp.qualityOpen || hp.speedOpen || hp.volumeOpen || hp.subtitleOpen || hp.dmSettingsOpen ||
+			c.Focused(hp.dmBox) || overBar || overOverlay // hidden, the bar would take the box and its focus away (#1905)
 		epKey := hp.epKey(hp.epIdx)
 		wantControls, hideIn := hp.hud.want(now, px, py, over, pinned)
 		a.clearStage = true

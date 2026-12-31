@@ -1186,8 +1186,13 @@ class PlaybackController(
     }
 
     fun togglePlayPause() {
-        val p = player ?: return
         val s = session
+        val p = player
+        if (p == null) {
+            // Freed in the background and left shut on return, for the feed being listened to (#1899).
+            if (s != null && !s.isLive && !switching) resolveVodAgain(resumeAtMs)
+            return
+        }
         // Play on a failed or stalled on-demand stream starts it again instead of toggling a dead
         // player (#735). A switch that failed to resolve leaves the old player stopped: not that one.
         val playerFailed = p.playerError != null || p.playbackState != Player.STATE_IDLE

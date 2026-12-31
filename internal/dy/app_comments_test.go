@@ -176,6 +176,9 @@ func TestAppRepliesFallbackAfterPageAlsoVerify(t *testing.T) {
 	if err != nil || len(rs) != 1 || rs[0].ID != "r-app" {
 		t.Fatalf("app fallback after page verify: rs=%+v err=%v", rs, err)
 	}
+	if len(w.scripts) != 0 {
+		t.Fatalf("expected anonymous App replies to avoid spawning WebView pageGet, got %d WebView calls", len(w.scripts))
+	}
 }
 
 func TestAppCommentFallbackErrorPassthroughAndOptOut(t *testing.T) {

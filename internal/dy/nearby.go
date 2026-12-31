@@ -44,7 +44,7 @@ func (c *Client) Nearby(city string) Pager[Video] {
 				return nil, appFeedError("同城", err)
 			}
 			pull, more = 2, p.HasMore
-			if vs := appVideos(p.Items); len(vs) > 0 {
+			if vs := f.videos(p.Items); len(vs) > 0 {
 				return vs, nil
 			}
 		}

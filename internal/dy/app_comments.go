@@ -36,6 +36,12 @@ func (c *Client) EnableAppCommentFallback() {
 	c.appCommentFallback.Store(true)
 }
 
+// AppCommentFallbackEnabled reports whether anonymous App comment/reply reads
+// are enabled so desktop UI avoids warming or pinning a WebView for comments.
+func (c *Client) AppCommentFallbackEnabled() bool {
+	return c != nil && c.appCommentFallback.Load()
+}
+
 func (c *Client) appCommentFallbackOn(target string) bool {
 	return c != nil && c.appCommentFallback.Load() && target == ""
 }

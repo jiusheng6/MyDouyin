@@ -12,6 +12,8 @@ import android.os.Build
 import android.os.IBinder
 import androidx.annotation.OptIn
 import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
@@ -85,6 +87,9 @@ class AudioPlaybackService : Service() {
                     stopWhenStarted = false
                     if (foreground) stopForegroundCompat()
                     stopSelf(startId)
+                } else if (!isPlaying) {
+                    // In the foreground, a paused app is kept awake off screen for as long as it is left (#1899).
+                    ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_DETACH)
                 }
                 return START_NOT_STICKY
             }
@@ -159,7 +164,7 @@ class AudioPlaybackService : Service() {
             .setContentTitle(title)
             .setContentText(subtitle)
             .setContentIntent(contentIntent())
-            .setOngoing(true)
+            .setOngoing(isPlaying)
             .setOnlyAlertOnce(true)
             .setSilent(true)
             .setCategory(NotificationCompat.CATEGORY_TRANSPORT)
@@ -205,6 +210,8 @@ class AudioPlaybackService : Service() {
             @Suppress("DEPRECATION")
             stopForeground(true)
         }
+        // One left behind by a pause is no longer the service's to remove.
+        NotificationManagerCompat.from(this).cancel(NOTIFICATION_ID)
     }
 
     companion object {

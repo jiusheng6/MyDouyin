@@ -252,3 +252,48 @@ func TestAppRecommendCarriesSeekPreview(t *testing.T) {
 		t.Fatalf("frame at 2:00 = %q %d,%d %dx%d %v", url, x, y, w, h, ok)
 	}
 }
+
+// A room of the App's may come without web_rid, or name itself by a number
+// alone. Its chat, 弹幕 and address need both IDs.
+func TestAppLiveRoomsCarryTheirAddress(t *testing.T) {
+	t.Parallel()
+	const stream = `"stream_url":{"hls_pull_url":"https://example.com/live.m3u8"}`
+	for name, tc := range map[string]struct {
+		room    string
+		reflow  int
+		wantWeb string
+		asks    int
+	}{
+		"no web_rid":        {`{"id":456,"id_str":"456","status":2,"owner":{"sec_uid":"sec"},` + stream + `}`, 200, "123", 1},
+		"no id_str either":  {`{"id":456,"status":2,"owner":{"sec_uid":"sec"},` + stream + `}`, 200, "123", 1},
+		"has web_rid":       {`{"id":456,"id_str":"456","status":2,"owner":{"web_rid":"789"},` + stream + `}`, 200, "789", 0},
+		"lookup turned off": {`{"id":456,"id_str":"456","status":2,"owner":{"sec_uid":"sec"},` + stream + `}`, 500, "", 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			c := appClient(t, func(*http.Request, int) (int, []byte) {
+				return 200, appField(5, append(appField(1, []byte("7")), appField(126, appField(8, []byte(tc.room)))...))
+			})
+			feed, asks := c.http.Transport, 0
+			c.http.Transport = appServer(func(r *http.Request) (int, []byte) {
+				if strings.HasPrefix(r.URL.String(), liveReflowURL) {
+					asks++
+					if got := r.URL.Query().Get("room_id"); got != "456" {
+						t.Errorf("asked for room %q", got)
+					}
+					return tc.reflow, []byte(`{"data":{"room":{"id_str":"456","status":2,"owner":{"id_str":"9","web_rid":"123"}}}}`)
+				}
+				resp, _ := feed.RoundTrip(r)
+				b, _ := io.ReadAll(resp.Body)
+				return resp.StatusCode, b
+			})
+			vs, err := c.AppRecommend()()
+			if err != nil || len(vs) != 1 || vs[0].Live == nil {
+				t.Fatalf("page: %+v, %v", vs, err)
+			}
+			if v := vs[0]; v.ID != "live:456" || v.Live.RoomID != "456" || v.Live.WebRID != tc.wantWeb || v.Live.HLS == "" || asks != tc.asks {
+				t.Errorf("room %q: %+v after %d lookups, want web_rid %q after %d", v.ID, v.Live, asks, tc.wantWeb, tc.asks)
+			}
+		})
+	}
+}

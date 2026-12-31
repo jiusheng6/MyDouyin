@@ -19,11 +19,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -37,7 +39,6 @@ import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -78,16 +79,24 @@ fun Rail(vm: AppViewModel, requester: FocusRequester, content: FocusRequester, m
     val inDrawer = LocalRailDrawerDismiss.current != null
     var expanded by rememberSaveable { mutableStateOf(inDrawer) }
     val width by animateDpAsState(if (expanded) TvDims.railExpanded else TvDims.railCollapsed, tween(TvDims.FOCUS_ANIM_MS), label = "rail")
+    /** On the item of the page showing: the channel, or 搜索, 设置 and the like. */
+    val current = remember { FocusRequester() }
     val interaction = if (isTv) Modifier
         .focusRequester(requester)
-        .focusRestorer()
         .onFocusChanged {
             expanded = it.hasFocus
             if (it.hasFocus) vm.intent(UiIntent.FocusedRail)
         }
         .focusProperties {
+            // Not focusRestorer: its own onEnter would run in place of this one.
+            onExit = { requester.saveFocusedChild() }
             onEnter = {
-                if (requestedFocusDirection == FocusDirection.Up || requestedFocusDirection == FocusDirection.Down) cancelFocusChange()
+                when (requestedFocusDirection) {
+                    FocusDirection.Up, FocusDirection.Down -> cancelFocusChange()
+                    // Else ← finds the item level with the card, or the one the rail was last left from (#1897).
+                    FocusDirection.Left -> runCatching { current.requestFocus() }
+                    else -> requester.restoreFocusedChild()
+                }
             }
         }
         .onKeyEvent {
@@ -135,10 +144,10 @@ fun Rail(vm: AppViewModel, requester: FocusRequester, content: FocusRequester, m
                     if (!inDrawer) expanded = !expanded
                 }
             }
-            RailItem(TvIcons.Search, "搜索", expanded, selected = vm.page == Page.SEARCH,
+            RailItem(TvIcons.Search, "搜索", expanded, selected = vm.page == Page.SEARCH, current = current,
                 onFocus = { if (it) vm.onRailItemFocused(RailFocusItem.SEARCH) },
                 afterPointerClick = ::leaveRailAfterPointerClick) { vm.openGlobalSearch(); enterContent() }
-            RailItem(TvIcons.History, "继续观看", expanded, selected = vm.page == Page.HISTORY,
+            RailItem(TvIcons.History, "继续观看", expanded, selected = vm.page == Page.HISTORY, current = current,
                 onFocus = { if (it) vm.onRailItemFocused(RailFocusItem.HISTORY) },
                 afterPointerClick = ::leaveRailAfterPointerClick) { openPage(Page.HISTORY) }
             ModeCapsule(
@@ -155,6 +164,7 @@ fun Rail(vm: AppViewModel, requester: FocusRequester, content: FocusRequester, m
                     label = tab.title,
                     expanded = expanded,
                     selected = vm.page == Page.FEED && vm.channelId == tab.id,
+                    current = current,
                     selectedHint = "按 OK 刷新",
                     glyph = tab.title.take(1),
                     onFocus = { if (it) vm.onRailItemFocused(RailFocusItem.CHANNEL) },
@@ -168,7 +178,13 @@ fun Rail(vm: AppViewModel, requester: FocusRequester, content: FocusRequester, m
                 channels.forEach { channelItem(it) }
                 Spacer(Modifier.weight(1f))
             } else {
-                LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                val list = rememberLazyListState()
+                // A channel scrolled away is not composed, and ← could not find it.
+                if (isTv) LaunchedEffect(expanded, vm.channelId, channels) {
+                    val at = channels.indexOfFirst { it.id == vm.channelId }
+                    if (!expanded && at >= 0 && list.layoutInfo.visibleItemsInfo.none { it.index == at }) list.scrollToItem(at)
+                }
+                LazyColumn(Modifier.weight(1f), list, verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     itemsIndexed(channels, key = { i, tab -> "${tab.id}:$i" }) { _, tab -> channelItem(tab) }
                 }
             }
@@ -201,6 +217,7 @@ fun Rail(vm: AppViewModel, requester: FocusRequester, content: FocusRequester, m
                 },
                 expanded,
                 selected = vm.page == Page.COMPANION,
+                current = current,
                 onFocus = { if (it) vm.onRailItemFocused(RailFocusItem.COMPANION) },
                 afterPointerClick = ::leaveRailAfterPointerClick,
                 dot = when {
@@ -209,7 +226,7 @@ fun Rail(vm: AppViewModel, requester: FocusRequester, content: FocusRequester, m
                     else -> null
                 },
             ) { openPage(Page.COMPANION) }
-            RailItem(TvIcons.Settings, "设置", expanded, selected = vm.page == Page.SETTINGS,
+            RailItem(TvIcons.Settings, "设置", expanded, selected = vm.page == Page.SETTINGS, current = current,
                 onFocus = { if (it) vm.onRailItemFocused(RailFocusItem.SETTINGS) },
                 afterPointerClick = ::leaveRailAfterPointerClick) { openPage(Page.SETTINGS) }
         }
@@ -256,6 +273,8 @@ private fun RailItem(
     label: String,
     expanded: Boolean,
     selected: Boolean = false,
+    /** Finds this item while it is [selected]. */
+    current: FocusRequester? = null,
     /** Follows [label] while the selected item has the focus: what OK does there. */
     selectedHint: String? = null,
     dot: Color? = null,
@@ -293,7 +312,8 @@ private fun RailItem(
                 afterClick()
             }
         },
-        modifier = Modifier.fillMaxWidth().height(if (isTv) 38.dp else 46.dp).then(touchLabel),
+        modifier = Modifier.fillMaxWidth().height(if (isTv) 38.dp else 46.dp).then(touchLabel)
+            .then(if (selected && current != null) Modifier.focusRequester(current) else Modifier),
         shape = RoundedCornerShape(12.dp),
         container = if (selected) accent.copy(alpha = 0.22f) else Color.Transparent,
         focusedContainer = if (selected) accent.copy(alpha = 0.5f) else TvColors.focusFill,

@@ -183,6 +183,7 @@ import dev.margbug.mydouyin.tv.ui.phone.skipSummary
 import dev.margbug.mydouyin.tv.ui.phone.pendingEpisode
 import dev.margbug.mydouyin.tv.ui.phone.PhoneNavStack
 import dev.margbug.mydouyin.tv.ui.phone.PhoneRoute
+import dev.margbug.mydouyin.tv.ui.phone.SettingsSubpage
 import dev.margbug.mydouyin.tv.ui.theme.AppThemeMode
 import java.io.File
 import java.util.Calendar
@@ -1791,6 +1792,8 @@ class AppViewModel internal constructor(
 
     internal var settingsCategory by mutableStateOf(SettingsCategory.GENERAL)
     internal var pendingSettingsCategoryFocus by mutableStateOf<SettingsCategory?>(null)
+    /** The page the touch settings open on next. */
+    internal var pendingSettingsSubpage by mutableStateOf<SettingsSubpage?>(null)
     internal var focusedTarget by mutableStateOf<FocusedTarget>(FocusedTarget.Rail())
         private set
     var history by mutableStateOf<Load<List<MediaCard>>>(Load.Loading)
@@ -2341,6 +2344,20 @@ class AppViewModel internal constructor(
         }
     }
 
+    /** Uninstalls [m]'s plugin from 切换平台 (#1908); it goes through even if the sheet closes meanwhile. */
+    internal fun uninstallPlugin(m: Mode) {
+        val c = client ?: return
+        val label = modeInfo(m).label
+        viewModelScope.launch {
+            runCatching { c.uninstallPlugin(m.id) }
+                .onSuccess {
+                    showToast("已卸载「$label」")
+                    reloadModes()
+                }
+                .onFailure { showError(it, "卸载失败：") }
+        }
+    }
+
     val hiddenModes: Set<Mode> get() = settings.hiddenModes.toSet()
 
     fun modeInfo(m: Mode = mode): ModeInfo = modes.firstOrNull { it.id == m } ?: ModeInfo(m)
@@ -2498,6 +2515,12 @@ class AppViewModel internal constructor(
             leaveOverlays()
         }
         remote = RemoteState.BrowseContent
+    }
+
+    /** 切换平台 → 安装插件 (#1908). */
+    internal fun openPluginMarket() {
+        pendingSettingsSubpage = SettingsSubpage.PLUGINS
+        showPage(Page.SETTINGS)
     }
 
     fun feedKey(m: Mode, channel: String) = "${m.id}/$channel"
@@ -7595,7 +7618,9 @@ class AppViewModel internal constructor(
         scheduleDailySleep()
         val reopen = playback.reopenRequestAfterSuspend()
         if (reopen != null) {
-            if (!sleepTimer.state.isExpired) resolve(reopen.first, reopen.second)
+            // Opened again the video plays, over the feed being listened to (#1899): 返回看视频 opens it.
+            val listening = audio.queue?.kind == AudioLaneKind.FEED
+            if (!sleepTimer.state.isExpired && !listening) resolve(reopen.first, reopen.second)
         } else {
             playback.resume()
         }

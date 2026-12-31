@@ -858,6 +858,21 @@ func hgWatchedSummaryText(done []hgTrackEntry) string {
 	return fmt.Sprintf("已看完：%d 部，共 %d 集", dramas, episodes)
 }
 
+// hgWatchTimeText is how long dramas played here today and in all (#1903).
+func hgWatchTimeText(hist *hg.HistoryStore) string {
+	hms := func(d time.Duration) string {
+		s := int(d / time.Second)
+		return fmt.Sprintf("%02d:%02d:%02d", s/3600, s/60%60, s%60)
+	}
+	today, total := hist.WatchTime()
+	return fmt.Sprintf("今日观看 %s · 累计 %s", hms(today), hms(total))
+}
+
+func hgWatchTimeLabel(c *ui.Context, text string) {
+	ui.Text(c, tl(text)).FontSize(12.5).FontFeatures(digitFeatures(c)).TextColor(pal.muted).SingleLine().Shrink(0).
+		Tooltip(tl("按红果剧集在本机的实际播放时间统计，暂停不计"))
+}
+
 // hgSplitPills draws the available filters with their counts.
 func hgSplitPills[T any](a *app, c *ui.Context, key string, names []string, split [][]T, picked int) int {
 	for i, items := range split {
@@ -1057,6 +1072,7 @@ func (a *app) hgTrackView(c *ui.Context, h *hgApp) {
 			filter = 0
 		}
 	}
+	watchTime, watchTimeBelow := "", false
 	ui.Row(c.Key("hg-track-filter")).Height(36).Padding(2, 24+barGutter, 2, 24).Gap(8).AlignItems(ui.Center).Children(func() {
 		if len(split[0]) > 0 || tab == 0 && len(cache.favs[hgTrackUpdated]) > 0 {
 			if f := hgSplitPills(a, c, "hg-track-filter", pills, split, filter); f != filter {
@@ -1066,10 +1082,30 @@ func (a *app) hgTrackView(c *ui.Context, h *hgApp) {
 			}
 		}
 		if !watch.paused && (favTotal > 0 || len(recent) > 0) {
-			ui.Row(c.Key("hg-watch-summary")).Gap(4).AlignItems(ui.Center).Grow(1).Shrink(1).MinWidth(0).
-				Tooltip(tl("按最近观看统计，包含未追剧的作品，每季单独计数")).Children(func() {
-				ui.Text(c, tl("观看记录")).FontSize(12).TextColor(pal.muted).SingleLine()
-				ui.Text(c, tl(cache.watchedSummary)).FontSize(12.5).TextColor(pal.muted).SingleLine().Shrink(1).MinWidth(0)
+			if h.hist != nil {
+				watchTime = hgWatchTimeText(h.hist)
+			}
+			row := ui.Row(c.Key("hg-watch-summary")).Gap(4).AlignItems(ui.Center).Grow(1).Shrink(1).MinWidth(0)
+			// The row is as wide as the pills and buttons leave it. Too narrow
+			// for both texts, the watch time has a line of its own.
+			if b := row.Bounds(); b.H > 0 { // laid out; W may be 0
+				need := float32(4 + 12 + 4) // the gaps
+				for _, s := range []ui.Span{{Text: tl("观看记录"), Size: 12}, {Text: tl(cache.watchedSummary), Size: 12.5}, {Text: tl(watchTime), Size: 12.5}} {
+					tw, _ := c.MeasureText(0, s)
+					need += tw
+				}
+				watchTimeBelow = need > b.W
+			}
+			row.Children(func() {
+				ui.Row(c.Key("hg-watch-count")).Gap(4).AlignItems(ui.Center).Shrink(1).MinWidth(0).
+					Tooltip(tl("按最近观看统计，包含未追剧的作品，每季单独计数")).Children(func() {
+					ui.Text(c, tl("观看记录")).FontSize(12).TextColor(pal.muted).SingleLine()
+					ui.Text(c, tl(cache.watchedSummary)).FontSize(12.5).TextColor(pal.muted).SingleLine().Shrink(1).MinWidth(0)
+				})
+				if watchTime != "" && !watchTimeBelow {
+					ui.Box(c).Width(8)
+					hgWatchTimeLabel(c, watchTime)
+				}
 			})
 		} else {
 			ui.Spacer(c)
@@ -1081,6 +1117,11 @@ func (a *app) hgTrackView(c *ui.Context, h *hgApp) {
 		}
 		a.hgTrackLayoutToggle(c, h)
 	})
+	if watchTime != "" && watchTimeBelow {
+		ui.Row(c.Key("hg-watch-time")).Height(22).Padding(0, 24+barGutter, 4, 24).AlignItems(ui.Center).Children(func() {
+			hgWatchTimeLabel(c, watchTime)
+		})
+	}
 	if showSource {
 		ui.Row(c.Key("hg-track-source-filter")).Height(34).Padding(0, 24+barGutter, 4, 24).Gap(8).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, tl("来源")).FontSize(12).TextColor(pal.muted).SingleLine()

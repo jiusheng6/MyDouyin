@@ -212,29 +212,41 @@ internal fun PhonePluginMarketScreen(vm: AppViewModel, onBack: () -> Unit) {
     if (confirmUninstall.isNotEmpty()) {
         val items = confirmUninstall
         PhoneRootSheet {
-            PhoneBottomSheet(onDismiss = { confirmUninstall = emptyList() }) {
-                val sheet = this
-                Column(
-                    Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 20.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    PhoneText(if (items.size == 1) "卸载「${items[0].label}」？" else "卸载这 ${items.size} 个插件？", style = PhoneTypography.sheetTitle)
-                    PhoneText(
-                        (if (items.size == 1) "" else items.joinToString("、") { it.label } + "。") + "对应的模式会从切换面板消失。市场里的插件可以随时重装，本地插件要重新导入。",
-                        style = PhoneTypography.caption,
-                        color = tokens.textSecondary,
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        PhoneSecondaryButton(label = "取消", onClick = { sheet.dismiss() }, modifier = Modifier.weight(1f), height = 44.dp)
-                        PhonePrimaryButton(
-                            label = "卸载",
-                            onClick = { sheet.dismiss { if (items.size == 1) store.uninstall(items[0]) else store.uninstallAll(items) } },
-                            modifier = Modifier.weight(1f),
-                            accent = tokens.danger,
-                            onAccent = Color.White,
-                        )
-                    }
-                }
+            UninstallSheet(
+                title = if (items.size == 1) "卸载「${items[0].label}」？" else "卸载这 ${items.size} 个插件？",
+                detail = if (items.size == 1) "" else items.joinToString("、") { it.label } + "。",
+                onDismiss = { confirmUninstall = emptyList() },
+                onConfirm = { if (items.size == 1) store.uninstall(items[0]) else store.uninstallAll(items) },
+            )
+        }
+    }
+}
+
+/** Asks before plugins are uninstalled, from the market or 切换平台's trash (#1908). */
+@Composable
+internal fun UninstallSheet(title: String, detail: String, onDismiss: () -> Unit, onConfirm: () -> Unit) {
+    val tokens = MyDouyinColors.current
+    PhoneBottomSheet(onDismiss = onDismiss) {
+        val sheet = this
+        Column(
+            Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            PhoneText(title, style = PhoneTypography.sheetTitle)
+            PhoneText(
+                detail + "对应的模式会从切换面板消失。市场里的插件可以随时重装，本地插件要重新导入。",
+                style = PhoneTypography.caption,
+                color = tokens.textSecondary,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                PhoneSecondaryButton(label = "取消", onClick = { sheet.dismiss() }, modifier = Modifier.weight(1f), height = 44.dp)
+                PhonePrimaryButton(
+                    label = "卸载",
+                    onClick = { sheet.dismiss(onConfirm) },
+                    modifier = Modifier.weight(1f),
+                    accent = tokens.danger,
+                    onAccent = Color.White,
+                )
             }
         }
     }

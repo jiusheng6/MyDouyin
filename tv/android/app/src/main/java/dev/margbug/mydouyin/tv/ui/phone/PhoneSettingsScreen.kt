@@ -229,7 +229,7 @@ private fun settingsSubpageFor(category: SettingsCategory): SettingsSubpage? = w
 @Composable
 internal fun PhoneSettingsScreen(vm: AppViewModel) {
     val context = LocalContext.current
-    var subpage by rememberSaveable { mutableStateOf(settingsSubpageFor(vm.settingsCategory)) }
+    var subpage by rememberSaveable { mutableStateOf(vm.pendingSettingsSubpage ?: settingsSubpageFor(vm.settingsCategory)) }
     var picker by remember { mutableStateOf<SettingsPicker?>(null) }
     val listState = rememberLazyListState()
     val maintenance = remember { SettingsMaintenance(context.applicationContext) }
@@ -239,6 +239,10 @@ internal fun PhoneSettingsScreen(vm: AppViewModel) {
         val target = vm.pendingSettingsCategoryFocus ?: return@LaunchedEffect
         subpage = settingsSubpageFor(target)
         vm.pendingSettingsCategoryFocus = null
+    }
+    LaunchedEffect(vm.pendingSettingsSubpage) {
+        subpage = vm.pendingSettingsSubpage ?: return@LaunchedEffect
+        vm.pendingSettingsSubpage = null
     }
 
     LaunchedEffect(vm.client) {

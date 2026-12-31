@@ -198,6 +198,48 @@ const (
 	PlayerTitleHidden  = "hidden"
 )
 
+// HostGap is a feature a plugin requires and this host lacks.
+type HostGap struct {
+	Feature string
+	// MinVersion is the app version to upgrade to, "" where it is not known
+	// or upgrading does not help.
+	MinVersion string
+	// Platforms are where the feature works, when this version of the app
+	// knows it and only the device lacks it.
+	Platforms []string
+}
+
+// hostGap is the first of requires this host lacks. minVersion is the app
+// version the market says they need: a host older than a feature cannot tell.
+func hostGap(requires []string, minVersion string) (HostGap, bool) {
+	for _, want := range requires {
+		want = strings.TrimSpace(want)
+		if want == "" || hostSupports(want, buildPlatform()) {
+			continue
+		}
+		if f, ok := findHostFeature(want); ok {
+			return HostGap{Feature: want, Platforms: f.platforms}, true
+		}
+		minVersion = strings.TrimLeft(strings.TrimSpace(minVersion), "vV")
+		// The mobile apps count their versions apart from the desktop's.
+		if cur := currentHostVersion(); cur != "" && CompareVersions(minVersion, cur) <= 0 {
+			minVersion = ""
+		}
+		return HostGap{Feature: want, MinVersion: minVersion}, true
+	}
+	return HostGap{}, false
+}
+
+func (g HostGap) err(name string) error {
+	switch {
+	case len(g.Platforms) > 0:
+		return fmt.Errorf("插件「%s」需要能力 %s，当前运行的 MyDouyin 没有启用（支持：%s），请升级 MyDouyin 或换到支持的设备上使用", name, g.Feature, platformLabels(g.Platforms))
+	case g.MinVersion != "":
+		return fmt.Errorf("插件「%s」需要能力 %q，当前版本的 MyDouyin 不支持，请先升级到 v%s 或更高版本", name, g.Feature, g.MinVersion)
+	}
+	return fmt.Errorf("插件「%s」需要能力 %q，当前版本的 MyDouyin 不支持，请先升级 MyDouyin", name, g.Feature)
+}
+
 // CheckHost tells why this host cannot run the plugin, in words for its user.
 func (m Manifest) CheckHost() error {
 	name := strings.TrimSpace(m.Label)
@@ -207,14 +249,8 @@ func (m Manifest) CheckHost() error {
 	if m.APIVersion > APIVersion {
 		return fmt.Errorf("插件「%s」需要插件接口 v%d，当前版本的 MyDouyin 只支持到 v%d，请先升级 MyDouyin", name, m.APIVersion, APIVersion)
 	}
-	for _, want := range m.Requires {
-		if hostSupports(strings.TrimSpace(want), buildPlatform()) {
-			continue
-		}
-		if f, ok := findHostFeature(strings.TrimSpace(want)); ok {
-			return fmt.Errorf("插件「%s」需要能力 %s，当前运行的 MyDouyin 没有启用（支持：%s），请升级 MyDouyin 或换到支持的设备上使用", name, f.name, platformLabels(f.platforms))
-		}
-		return fmt.Errorf("插件「%s」需要能力 %q，当前版本的 MyDouyin 不支持，请先升级 MyDouyin", name, want)
+	if gap, lacks := hostGap(m.Requires, ""); lacks {
+		return gap.err(name)
 	}
 	for _, f := range []struct {
 		key, value string

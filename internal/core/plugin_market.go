@@ -43,6 +43,10 @@ type MarketPlugin struct {
 	// Source is the subscription (Settings.PluginMarketURLs) that carries it.
 	Source           string `json:"source,omitempty"`
 	ReplacesOfficial bool   `json:"replacesOfficial,omitempty"`
+	// Requires is what the market's version needs of the app, Unsupported why
+	// this one cannot run it, "" when it can. Installing it answers the same.
+	Requires    []string `json:"requires,omitempty"`
+	Unsupported string   `json:"unsupported,omitempty"`
 }
 
 func (c *Core) marketClient() *http.Client {
@@ -127,27 +131,32 @@ func marketPlugins(items []plugin.MarketItem, installed []plugin.Manifest) []Mar
 
 func toMarketPlugin(it plugin.MarketItem, inst plugin.Manifest, installed bool) MarketPlugin {
 	p := MarketPlugin{
-		ID:           it.ID,
-		Label:        adaptFirst(strings.TrimSpace(it.Label), strings.TrimSpace(it.Name), it.ID),
-		Description:  it.Description,
-		Author:       it.Author,
-		Version:      it.Version,
-		State:        MarketNotInstalled,
-		Group:        it.Group,
-		AccentColor:  it.AccentColor,
-		Capabilities: append([]string{}, it.Capabilities...),
-		Tags:         append([]string{}, it.Tags...),
+		ID:               it.ID,
+		Label:            adaptFirst(strings.TrimSpace(it.Label), strings.TrimSpace(it.Name), it.ID),
+		Description:      it.Description,
+		Author:           it.Author,
+		Version:          it.Version,
+		State:            MarketNotInstalled,
+		Group:            it.Group,
+		AccentColor:      it.AccentColor,
+		Capabilities:     append([]string{}, it.Capabilities...),
+		Tags:             append([]string{}, it.Tags...),
 		Official:         it.Official,
 		IconURL:          it.IconURL,
 		Source:           it.Source,
 		ReplacesOfficial: it.ReplacesOfficial,
+		Requires:         it.Requires,
+	}
+	if err := it.CheckHost(); err != nil {
+		p.Unsupported = err.Error()
 	}
 	if !installed {
 		return p
 	}
 	p.InstalledVersion = inst.Version
 	p.State = MarketInstalled
-	if it.Version != "" && inst.Version != "" && plugin.CompareVersions(it.Version, inst.Version) > 0 {
+	// An update this app cannot run is not offered: the installed one goes on.
+	if p.Unsupported == "" && it.Version != "" && inst.Version != "" && plugin.CompareVersions(it.Version, inst.Version) > 0 {
 		p.State = MarketUpdateAvailable
 	}
 	if len(inst.PNGBytes) > 0 || len(inst.IconBytes) > 0 {
@@ -163,6 +172,9 @@ func (c *Core) installMarketPlugin(r *http.Request) (any, error) {
 	item, ok := c.marketItem(r.Context(), id)
 	if !ok {
 		return nil, errNotFound("插件市场里没有：" + id)
+	}
+	if err := item.CheckHost(); err != nil {
+		return nil, errBadRequest(err.Error())
 	}
 	bundle, err := plugin.PullMarketItem(r.Context(), c.marketClient(), item)
 	if err != nil {
