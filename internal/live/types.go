@@ -363,6 +363,7 @@ type SearchRoom struct {
 	IsAdult          bool          `json:"isAdult,omitempty"` // 19+, as South Korea rates it
 	Locked           bool          `json:"locked,omitempty"`
 	State            LiveState     `json:"state"`
+	StartedAt        time.Time     `json:"startedAt,omitzero"` // as RoomStatus.StartedAt
 }
 
 var legacyCipherSuites = sync.OnceValue(func() []uint16 {

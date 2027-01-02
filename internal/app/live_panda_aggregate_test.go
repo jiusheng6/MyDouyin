@@ -34,7 +34,7 @@ func TestMyLivePandaAggregateFollows(t *testing.T) {
 		}
 		return []livepkg.SearchRoom{
 			{Platform: p, RoomID: "stage", Anchor: "Stage", State: livepkg.StateLive},
-			{Platform: p, RoomID: "encore", Anchor: "Encore", State: livepkg.StateLive, IsAdult: true},
+			{Platform: p, RoomID: "encore", Anchor: "Encore", State: livepkg.StateLive, IsAdult: true, StartedAt: env.clock.Add(-135 * time.Minute)},
 		}, false, nil
 	}
 	a.switchMode(modeLive)
@@ -50,7 +50,7 @@ func TestMyLivePandaAggregateFollows(t *testing.T) {
 	if len(local) != 0 || !slices.Equal(account, []string{"pandalive:stage", "pandalive:encore"}) {
 		t.Fatalf("initial aggregate: local=%v account=%v", local, account)
 	}
-	for _, text := range []string{"Stage", "Encore", "19+", "账号关注", "开播 2/2"} {
+	for _, text := range []string{"Stage", "Encore", "2h15m", "19+", "账号关注", "开播 2/2"} {
 		if !env.tt.HasText(text) {
 			t.Fatalf("aggregate sidebar lacks %q", text)
 		}

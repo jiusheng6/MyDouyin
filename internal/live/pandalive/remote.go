@@ -201,6 +201,7 @@ type remoteCard struct {
 		IsAdult, Locked, PasswordRequired bool
 		PandaRoomType                     live.PandaRoomType
 		PandaReplay                       bool
+		StartedAt                         time.Time
 	}
 }
 
@@ -222,6 +223,7 @@ func (p *Remote) room(c remoteCard) (live.SearchRoom, bool) {
 		r.Cover = p.image(c.Cover)
 		r.Category = c.Subtitle
 		r.Online = x.Online
+		r.StartedAt = x.StartedAt
 	}
 	return r, true
 }
@@ -316,7 +318,7 @@ func (p *Remote) CheckStatus(ctx context.Context, id string) (live.RoomStatus, e
 	}
 	return live.RoomStatus{Platform: r.Platform, RoomID: r.RoomID, State: r.State, Title: r.Title, PandaRoomType: r.PandaRoomType,
 		PandaReplay: r.PandaReplay,
-		Category:    r.Category, Anchor: r.Anchor, Avatar: r.Avatar, Cover: r.Cover, IsAdult: r.IsAdult, PasswordRequired: r.PasswordRequired, CheckedAt: time.Now()}, nil
+		Category:    r.Category, Anchor: r.Anchor, Avatar: r.Avatar, Cover: r.Cover, IsAdult: r.IsAdult, PasswordRequired: r.PasswordRequired, StartedAt: r.StartedAt, CheckedAt: time.Now()}, nil
 }
 
 // The stream outlives the short resolution context. Both the cell and a

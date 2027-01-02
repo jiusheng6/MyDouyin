@@ -145,3 +145,55 @@ func TestLiveHistoryTab1923(t *testing.T) {
 		t.Fatal("clearing the live history took a Bilibili video's record")
 	}
 }
+
+// Clearing asks for the rooms listed then: another platform or list on the way
+// to the second click asks again, and never clears more than was asked for.
+func TestLiveHistoryClearAsksPerList(t *testing.T) {
+	env := newMyLiveTestEnv(t)
+	a := env.a
+	a.switchMode(modeLive)
+	env.settle()
+	a.liveOpenRoomInSlot(0, livepkg.PlatformHuya, "1001", "", "虎牙主播", "", "")
+	env.settle()
+	a.liveOpenRoomInSlot(0, livepkg.PlatformDouyin, "2002", "", "抖音主播", "", "")
+	env.settle()
+	a.liveCloseCell(0)
+	click := func(label string) {
+		t.Helper()
+		if err := env.tt.Click(label); err != nil {
+			t.Fatalf("%s: %v in %q", label, err, env.tt.Texts())
+		}
+		env.settle()
+	}
+	for _, away := range [][]string{
+		{"全平台"},
+		{"抖音"},
+		{"全平台", "虎牙"},
+		{"我的订阅", "历史记录"},
+		{"热门直播", "历史记录"},
+	} {
+		click("历史记录")
+		click("虎牙")
+		click("清空历史记录")
+		if !env.tt.HasText("确认") {
+			t.Fatalf("%v: the first click did not ask", away)
+		}
+		for _, label := range away {
+			click(label)
+		}
+		if env.tt.HasText("确认") {
+			t.Fatalf("%v: still armed", away)
+		}
+		click("清空历史记录") // asks again
+		if got := a.liveHistory(""); len(got) != 2 {
+			t.Fatalf("%v: %d rooms left of 2", away, len(got))
+		}
+		env.advance(2 * liveConfirmFor)
+	}
+	click("虎牙")
+	click("清空历史记录")
+	click("确认删除")
+	if got := a.liveHistory(""); len(got) != 1 || got[0].room.Platform != livepkg.PlatformDouyin {
+		t.Fatalf("clearing 虎牙 left %+v", got)
+	}
+}

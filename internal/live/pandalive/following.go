@@ -145,6 +145,7 @@ func (s *session) profileRoom(row listing) (live.SearchRoom, bool) {
 		room.PandaRoomType = kind
 		room.PandaReplay = b.replay()
 		room.IsAdult, room.Online = b.IsAdult, b.User
+		room.StartedAt = live.StartClock(b.StartTime, 9)
 		room.Anchor = cmp.Or(room.Anchor, b.UserNick)
 		room.Avatar = cmp.Or(room.Avatar, mediaURL(b.UserImg))
 		room.Cover = cmp.Or(room.Cover, b.cover())

@@ -69,15 +69,17 @@ func (a *app) liveForget(w liveWatched) {
 func (a *app) liveHistoryBar(c *ui.Context, l *liveApp) {
 	ui.Row(c.Key("live-history-bar")).Height(24).AlignItems(ui.Center).Children(func() {
 		ui.Text(c, tl("最近看过的直播间，点击即看")).FontSize(11.5).TextColor(pal.muted).SingleLine().Grow(1).Shrink(1).MinWidth(0)
-		if len(a.liveHistory(l.platformFilter)) == 0 {
+		p := l.platformFilter
+		if len(a.liveHistory(p)) == 0 {
 			return
 		}
-		a.liveConfirmBtn(c, l, "live-history-clear", iconLiveTrash, 24, "清空历史记录", func() {
-			if l.platformFilter == "" {
+		// The key names the platform: a click that asked about one never clears another.
+		a.liveConfirmBtn(c, l, "live-history-clear:"+string(p), iconLiveTrash, 24, "清空历史记录", func() {
+			if p == "" {
 				a.clearHubHistory(hub.Live)
 				return
 			}
-			for _, w := range a.liveHistory(l.platformFilter) {
+			for _, w := range a.liveHistory(p) {
 				a.liveForget(w)
 			}
 		})

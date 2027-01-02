@@ -309,3 +309,42 @@ func TestMyLivePandaLiveFollowingDiscardsStaleResults(t *testing.T) {
 		t.Fatal("a previous account replaced the new results")
 	}
 }
+
+// PandaLive has its own tabs in place of 订阅, 热门 and 历史: 本地订阅 lists the
+// subscriptions whichever of those was open before, and leaves it open.
+func TestMyLivePandaLocalFollowsOverOtherLists(t *testing.T) {
+	const p = livepkg.PlatformPandaLive
+	env := newMyLiveTestEnv(t)
+	a := env.a
+	env.backend.pandaNick = "Viewer"
+	a.switchMode(modeLive)
+	a.liveSubscribeSearchRoom(livepkg.SearchRoom{Platform: p, RoomID: "local", Anchor: "Local", State: livepkg.StateOffline})
+	a.liveOpenRoomInSlot(0, livepkg.PlatformHuya, "1", "", "", "", "")
+	env.settle()
+	click := func(label string) {
+		t.Helper()
+		if err := env.tt.Click(label); err != nil {
+			t.Fatalf("%s: %v in %q", label, err, env.tt.Texts())
+		}
+		env.settle()
+	}
+	for _, list := range []struct {
+		tab   string
+		shelf int
+	}{{"历史记录", liveDockHistory}, {"热门直播", liveDockHot}} {
+		click(list.tab)
+		click("PandaLive")
+		click("我的关注")
+		click("本地订阅")
+		if !env.tt.HasText("Local") || env.tt.HasText("还没有观看记录") {
+			t.Fatalf("本地订阅 after %s lists %q", list.tab, env.tt.Texts())
+		}
+		if name, _, _ := a.livePageRefresh(); name != "刷新开播状态" {
+			t.Fatalf("本地订阅 after %s offers %s", list.tab, name)
+		}
+		click("全平台")
+		if a.ml.shelf != list.shelf {
+			t.Fatalf("%s is no longer open", list.tab)
+		}
+	}
+}

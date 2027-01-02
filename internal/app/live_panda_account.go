@@ -52,7 +52,7 @@ func livePandaAccountFollows(ctx context.Context, svc liveService, verified bool
 				PandaRoomType: row.PandaRoomType, PasswordRequired: row.PasswordRequired,
 				Platform: platform, RoomID: row.RoomID, State: row.State, CheckedAt: now,
 				Title: row.Title, Anchor: row.Anchor, Category: row.Category,
-				Cover: row.Cover, Avatar: row.Avatar, IsAdult: row.IsAdult,
+				Cover: row.Cover, Avatar: row.Avatar, IsAdult: row.IsAdult, StartedAt: row.StartedAt,
 			})
 		}
 		// Access checks can remove a whole page even when more remain.

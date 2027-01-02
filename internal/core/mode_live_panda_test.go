@@ -36,7 +36,7 @@ func TestLivePandaWebAuth(t *testing.T) {
 	t.Setenv("MYDOUYIN_WEB_PASSWORD", "test-only")
 	room := map[string]any{
 		"userId": "host", "userIdx": 42, "userNick": "Host", "isAdult": true, "user": 101,
-		"isLive": true, "type": "free", "userImg": avatar, "thumbUrl": cover, "title": "Music",
+		"isLive": true, "type": "free", "userImg": avatar, "thumbUrl": cover, "title": "Music", "startTime": "2027-01-02 20:30:00",
 	}
 	list := []any{map[string]any{"userId": "host", "userIdx": 42, "userNick": "Host", "media": room}}
 	var verified, deny, unavailable, silent atomic.Bool
@@ -219,6 +219,16 @@ func TestLivePandaWebAuth(t *testing.T) {
 		}
 		if card.ID != "pandalive:host" || card.Extra["isAdult"] != true || card.Extra["locked"] == true || card.Extra["online"] != float64(101) || !strings.Contains(card.Extra["avatar"].(string), "avatar.jpg") {
 			t.Fatalf("missing account metadata: %+v", card)
+		}
+	}
+	// The sidebar says how long a followed room has been on air, and the desktop asks here.
+	var one struct{ Card MediaCard }
+	if call(t, c, "GET", "/api/v1/modes/live/detail?id=pandalive:host", nil, &one) != 200 {
+		t.Fatal("missing detail")
+	}
+	for _, card := range []MediaCard{card, one.Card} {
+		if card.Extra["startedAt"] != "2027-01-02T20:30:00+09:00" {
+			t.Fatalf("on air since %v", card.Extra["startedAt"])
 		}
 	}
 	for _, op := range []string{"status", "add", "add", "status", "remove", "remove"} {

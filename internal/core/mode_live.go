@@ -896,6 +896,9 @@ func (m *liveMode) statusCard(p live.Platform, roomID string, st live.RoomStatus
 		} else if state == live.StateLive && pandalive.ReplayHint(st.Title) != "" {
 			extra["pandaReplayHint"] = true
 		}
+		if !st.StartedAt.IsZero() {
+			extra["startedAt"] = st.StartedAt
+		}
 		if st.PandaRoomType != "" {
 			extra["pandaRoomType"] = string(st.PandaRoomType)
 		}
@@ -926,7 +929,7 @@ func (m *liveMode) pandaSearchCard(r live.SearchRoom) MediaCard {
 		PandaRoomType: r.PandaRoomType,
 		PandaReplay:   r.PandaReplay,
 		Title:         r.Title, Anchor: r.Anchor, Category: r.Category,
-		Cover: r.Cover, Avatar: r.Avatar, State: r.State, IsAdult: r.IsAdult, PasswordRequired: r.PasswordRequired,
+		Cover: r.Cover, Avatar: r.Avatar, State: r.State, IsAdult: r.IsAdult, PasswordRequired: r.PasswordRequired, StartedAt: r.StartedAt,
 	}, nil)
 	if r.Platform == live.PlatformPandaLive {
 		card.Extra["pandaLocal"], _ = m.findFollowed(r.Platform, r.RoomID)

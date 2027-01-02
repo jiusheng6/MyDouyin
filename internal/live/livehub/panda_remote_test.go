@@ -31,7 +31,7 @@ type fakePandaServer struct {
 
 const remotePandaCard = `{"source":"live","id":"pandalive:host123","author":"Reader","title":"Live",
 	"cover":"/api/v1/image?source=live&url=cover","extra":{"avatar":"/api/v1/image?source=live&url=avatar",
-	"roomId":"host123","state":"live","platform":"pandalive","online":42,"isAdult":true,"rawCover":"https://unused.invalid/image"}}`
+	"roomId":"host123","state":"live","platform":"pandalive","online":42,"isAdult":true,"startedAt":"2027-01-02T20:30:00+09:00","rawCover":"https://unused.invalid/image"}}`
 
 func (f *fakePandaServer) JSON(ctx context.Context, method, path string, body, out any) error {
 	u, err := url.Parse(path)
@@ -150,6 +150,7 @@ func TestPandaRemoteHub(t *testing.T) {
 	if name, verified, err := pandalive.RemoteAccount(ctx, f); err != nil || name != "Remote Reader" || !verified || h.PandaLiveVerified() || h.PandaLiveAccount() != "Local Reader" {
 		t.Fatal("server and desktop accounts not isolated")
 	}
+	since := time.Date(2027, 1, 2, 11, 30, 0, 0, time.UTC)
 	checkFeed := func(channel, keyword, cursor string, rooms []live.SearchRoom, more bool, err error) {
 		t.Helper()
 		q, _ := url.ParseQuery(f.feed)
@@ -158,7 +159,7 @@ func TestPandaRemoteHub(t *testing.T) {
 			t.Fatalf("feed %s %q: %d rooms, err %v", channel, f.feed, len(rooms), err)
 		}
 		r := rooms[0]
-		if r.RoomID != "host123" || r.State != live.StateLive || !r.IsAdult || r.Online != 42 || !strings.Contains(r.Avatar, "/relay/") || !strings.Contains(r.Cover, "/relay/") || !rooms[1].Locked || rooms[1].Avatar != "" {
+		if r.RoomID != "host123" || r.State != live.StateLive || !r.IsAdult || r.Online != 42 || !r.StartedAt.Equal(since) || !strings.Contains(r.Avatar, "/relay/") || !strings.Contains(r.Cover, "/relay/") || !rooms[1].Locked || rooms[1].Avatar != "" {
 			t.Fatal("room metadata or locked preview")
 		}
 	}
@@ -173,7 +174,7 @@ func TestPandaRemoteHub(t *testing.T) {
 	rs, err = h.Search(ctx, "主播 & +", platform)
 	checkFeed("rec_pandalive", "主播 & +", "", rs, true, err)
 	sts := h.CheckStatuses(ctx, []live.Channel{{Platform: platform, RoomID: "host123", ID: "saved"}})
-	if st := sts["saved"]; st.Anchor != "Reader" || !st.IsAdult || st.State != live.StateLive || st.Avatar == "" {
+	if st := sts["saved"]; st.Anchor != "Reader" || !st.IsAdult || st.State != live.StateLive || !st.StartedAt.Equal(since) || st.Avatar == "" {
 		t.Fatalf("remote status %+v", st)
 	}
 	req := live.StreamRequest{Platform: platform, RoomID: "host123", QualityID: "1080"}

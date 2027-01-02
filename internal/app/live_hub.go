@@ -1144,7 +1144,7 @@ func (a *app) livePageRefresh() (string, bool, func()) {
 	if l.hall.open {
 		return "刷新直播大厅", l.hall.rooms.busy, func() { a.liveReloadHall(l) }
 	}
-	if l.shelf == liveDockHot {
+	if l.shelf == liveDockHot && !l.pandaFollowsOpen() {
 		return "刷新热门直播", l.hot.busy, func() { a.liveReloadHot(l) }
 	}
 	return "刷新开播状态", l.checking, a.liveRefreshStatuses
@@ -1406,6 +1406,7 @@ func (a *app) liveFilterPlatform(p livepkg.Platform) {
 	l := a.ml
 	l.bookmarks.menu = nil
 	l.cancelGroupEdit()
+	l.confirmKey = ""
 	l.pandaFollowing = false
 	l.platformFilter = p
 	if p == livepkg.PlatformPandaLive {
@@ -1467,6 +1468,7 @@ func (a *app) liveLoadDiscover(keyword string, pandaPage int) {
 	l := a.ensureLive()
 	l.bookmarks.menu = nil
 	l.cancelGroupEdit()
+	l.confirmKey = ""
 	kw := strings.TrimSpace(keyword)
 	l.cancelPandaFollowing()
 	following := l.pandaFollowing && kw == "" && pandaPage > 0
@@ -2319,14 +2321,14 @@ func (a *app) liveSidebar(c *ui.Context, l *liveApp) {
 			a.liveAllPlatformsOff(c, "live-side")
 		} else if l.discoverOpen {
 			a.liveDiscoverShelf(c, l)
+		} else if l.pandaFollowsOpen() {
+			a.liveGroupedChannels(c, l)
 		} else if l.shelf == liveDockHot {
 			a.liveHotShelf(c, l)
 		} else if l.shelf == liveDockHistory {
 			a.liveHistoryShelf(c, l)
 		} else {
-			if !l.pandaFollowsOpen() {
-				a.liveAccountNotices(c, l)
-			}
+			a.liveAccountNotices(c, l)
 			a.liveGroupedChannels(c, l)
 		}
 

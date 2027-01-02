@@ -39,7 +39,7 @@ func (a *app) liveOpenHot() {
 	}
 	l.leaveDiscover()
 	h := &l.hot
-	l.shelf = liveDockHot
+	l.shelf, l.confirmKey = liveDockHot, ""
 	if h.platform != l.platformFilter || h.next == nil || !h.busy && a.clockNow().Sub(h.at) > liveHotFresh {
 		a.liveReloadHot(l)
 	}
@@ -91,7 +91,7 @@ func (a *app) liveDockState(l *liveApp) func(dockSpec) dockState {
 		if sp.root == liveDockHot {
 			return dockState{on: l.shelf == liveDockHot, click: a.liveOpenHot}
 		}
-		return dockState{on: l.shelf == sp.root, click: func() { l.shelf = sp.root }}
+		return dockState{on: l.shelf == sp.root, click: func() { l.shelf, l.confirmKey = sp.root, "" }}
 	}
 }
 
