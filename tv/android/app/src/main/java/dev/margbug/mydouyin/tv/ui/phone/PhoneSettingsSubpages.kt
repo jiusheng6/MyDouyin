@@ -133,6 +133,7 @@ internal const val TVBOX_DISK_TAB_SETTING = "MyTV（影视）显示网盘页"
 internal enum class SettingsSubpage(val title: String) {
     DANMAKU("弹幕与双语字幕"),
     PLATFORMS("平台显隐与分组"),
+    SHORTCUTS("桌面快捷方式"),
     TABS("顶栏标签排序与显隐"),
     ACCOUNTS("平台账号与代理"),
     PLUGINS("插件市场"),
@@ -239,6 +240,14 @@ internal fun uiScalePicker(vm: AppViewModel, smallestWidthDp: Int): SettingsPick
     options = uiScalesFor(smallestWidthDp).map { PickerOption(it.toString(), uiScaleLabel(it), if (it == 1f) "默认大小" else null) },
     selected = fittingUiScale(vm.uiScale, smallestWidthDp).toString(),
     onSelect = { vm.chooseUiScale(it.toFloat()) },
+)
+
+internal fun searchScopePicker(vm: AppViewModel): SettingsPicker = SettingsPicker(
+    title = "搜索默认范围",
+    message = "从其他页面点底部「搜索」时先搜哪里。进去后可以在搜索框下面随时切换",
+    options = listOf(PickerOption("all", "全局搜索"), PickerOption("mode", "当前所在平台")),
+    selected = if (vm.searchTabInMode) "mode" else "all",
+    onSelect = { vm.updateSearchTabInMode(it == "mode") },
 )
 
 internal fun orientationPicker(vm: AppViewModel): SettingsPicker = SettingsPicker(
@@ -627,7 +636,7 @@ internal fun LocalT3SwitchRow(vm: AppViewModel) {
         PhoneIcons.ShieldCheck,
         "本机 T3 DEX 引擎（实验）",
         on,
-        subtitle = if (on) "仅支持含 classes.dex 的 JAR，请只用可信订阅；要扫码登录的网盘源仍需桌面伴侣" else "桌面伴侣未配对或断开时，由本机在独立进程运行 TVBox 的 JAR 源",
+        subtitle = if (on) "伴侣在线时优先用伴侣；本机仅支持含 classes.dex 的 JAR，请只用可信订阅；网盘源要登录时会弹出二维码" else "桌面伴侣未配对或断开时，由本机在独立进程运行 TVBox 的 JAR 源",
     ) { enabled -> vm.updateSettings { it.copy(tvboxLocalT3 = enabled) } }
 }
 
@@ -1033,6 +1042,22 @@ internal fun PhoneAccountsProxyPage(vm: AppViewModel, onBack: () -> Unit, openPi
                     ) { show -> set { it.copy(hideTvboxDisk = !show) } }
                 }
                 if (Mode.BILI !in hidden) add {
+                    SettingsSwitchRow(
+                        PhoneIcons.EyeOff,
+                        "B 站隐藏顶部推荐",
+                        vm.biliHidesBanner,
+                        subtitle = "首页不再轮播大图，视频回到下方列表",
+                    ) { on -> vm.updateBiliHidesBanner(on) }
+                }
+                if (Mode.BILI !in hidden) add {
+                    SettingsSwitchRow(
+                        PhoneIcons.EyeOff,
+                        "B 站隐藏继续观看",
+                        vm.biliHidesResume,
+                        subtitle = "只隐藏首页提示，记录仍在「片库」",
+                    ) { on -> vm.updateBiliHidesResume(on) }
+                }
+                if (Mode.BILI !in hidden) add {
                     SettingsValueRow(PhoneIcons.Headphones, "B 站默认最高音质", biliAudioTierLabel(s.biliAudioQuality)) { openPicker(biliAudioPicker(vm)) }
                 }
                 if (Mode.BILI !in hidden) add {
@@ -1112,7 +1137,7 @@ internal fun PhoneAccountsProxyPage(vm: AppViewModel, onBack: () -> Unit, openPi
                 if (vis.showDouyinOptions) {
                     add {
                         LaunchedEffect(Unit) { vm.loadDouyinChannelCatalog() }
-                        SettingsSwitchRow(PhoneIcons.Search, "隐藏抖音热搜", s.hideDouyinHot) { hide -> set { it.copy(hideDouyinHot = hide) } }
+                        SettingsSwitchRow(PhoneIcons.Search, "隐藏抖音热搜", s.hideDouyinHot || vm.hidesHotSearch, enabled = !vm.hidesHotSearch) { hide -> set { it.copy(hideDouyinHot = hide) } }
                     }
                     add {
                         SettingsSwitchRow(

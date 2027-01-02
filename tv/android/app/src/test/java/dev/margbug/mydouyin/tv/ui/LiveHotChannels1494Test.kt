@@ -49,12 +49,14 @@ class LiveHotChannels1494Test {
                 val ok = MockResponse().addHeader("Connection", "close")
                 return when (url.encodedPath) {
                     "/api/v1/modes/live/channels" -> ok.setBody(
-                        """{"channels":[{"id":"live","title":"开播中","kind":"live"},{"id":"twitch","title":"Twitch","kind":"live"},
-                        {"id":"rec_huya","title":"虎牙热门","kind":"live"},{"id":"rec_douyu","title":"斗鱼热门","kind":"live"},
-                        {"id":"rec_twitch","title":"Twitch热门","kind":"live"}]}""",
+                        """{"channels":[{"id":"live","title":"关注","kind":"live"},
+                        {"id":"rec_huya","title":"虎牙","kind":"live"},{"id":"rec_douyu","title":"斗鱼","kind":"live"},
+                        {"id":"rec_twitch","title":"Twitch","kind":"live"}]}""",
                     )
                     "/api/v1/modes/live/feed" -> when (url.queryParameter("channel") + "/" + url.queryParameter("cursor").orEmpty()) {
-                        "rec_huya/" -> ok.setBody("""{"items":[${room("huya:998", "新主播", "楚河", "[虎牙] 直播中")}],"nextCursor":"p2","hasMore":true}""")
+                        "rec_huya/" -> if (url.queryParameter("filter") == "area0=game") {
+                            ok.setBody("""{"items":[${room("huya:8", "游戏赛事", "解说", "直播中")}]}""")
+                        } else ok.setBody("""{"items":[${room("huya:998", "新主播", "楚河", "[虎牙] 直播中")}],"filters":[{"key":"area0","label":"分类","options":[{"value":"","label":"推荐"},{"value":"game","label":"网游竞技"}]}],"nextCursor":"p2","hasMore":true}""")
                         "rec_huya/p2" -> ok.setBody("""{"items":[${room("huya:7", "第二页", "七", "[虎牙] 直播中")}],"nextCursor":"p3","hasMore":true}""")
                         "rec_twitch/" -> if (twitchDown) {
                             ok.setResponseCode(502).setBody("""{"error":{"code":"need_proxy","message":"连不上 Twitch，请检查设置里的海外代理","action":"proxy"}}""")
@@ -96,7 +98,7 @@ class LiveHotChannels1494Test {
         fun open(id: String) = compose.runMain { vm.selectChannel(vm.channels.valueOrNull!!.first { it.id == id }) }
 
         // Nobody followed: the page says where rooms are.
-        compose.awaitMain { shown("还没有开播的关注主播") && shown("Twitch热门") }
+        compose.awaitMain { shown("还没有开播的关注主播") && shown("虎牙") }
 
         open("rec_huya")
         compose.awaitMain { shown("新主播") && shown("第二页") }
@@ -104,6 +106,8 @@ class LiveHotChannels1494Test {
         compose.awaitMain { vm.feeds[key]?.load?.valueOrNull?.hasMore == false }
         assertEquals(listOf("huya:998", "huya:7"), vm.feeds[key]!!.load.valueOrNull!!.items.map { it.id })
 
+        compose.onNode(hasClickAction() and hasText("网游竞技")).performClick()
+        compose.awaitMain { shown("游戏赛事") || shown("解说") }
         open("rec_douyu")
         compose.awaitMain { shown("暂时没有热门直播") }
 

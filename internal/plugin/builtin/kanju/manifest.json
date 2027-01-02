@@ -1,6 +1,6 @@
 {
   "id": "kanju",
-  "version": "0.1.0",
+  "version": "0.1.3",
   "requires": ["kit.v1"],
   "name": "MyKanju",
   "label": "看剧AI",
@@ -13,11 +13,17 @@
   "searchHint": "搜索电影、剧集、动漫、综艺和短剧…",
   "network": {
     "baseUrl": "https://kanju.ai",
+    "loginUrl": "https://kanju.ai/",
     "proxyPolicy": "system",
     "forbidsRegions": true,
     "allowedHosts": ["kanju.ai", "*.kanju.ai", "kanju43.com", "kanju93.com", "kanju1.com", "kanju42.com", "kanju45.com", "kanju50.com", "kanju90.com", "*.wikjdd.cn"]
   },
-  "capabilities": ["home", "catalog", "short_drama", "calendar", "detail", "search", "suggest", "danmaku"],
+  "auth": {
+    "sessionCookies": ["ai_movie_session"],
+    "visitorSession": true,
+    "cookieDomains": ["kanju43.com", "kanju93.com", "kanju1.com", "kanju42.com", "kanju45.com", "kanju50.com", "kanju90.com"]
+  },
+  "capabilities": ["cookie_auth", "play_progress", "home", "catalog", "short_drama", "calendar", "detail", "search", "suggest", "danmaku"],
   "channels": [
     { "id": "home", "title": "推荐", "kind": "shelves" },
     { "id": "calendar", "title": "追剧表", "kind": "calendar" },

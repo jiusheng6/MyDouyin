@@ -103,6 +103,9 @@ final class CoreClient: Sendable {
         let configuration = base
         configuration.connectionProxyDictionary = [:]
         configuration.timeoutIntervalForRequest = 45
+        // By default six at a time, and the rest wait with their timeout running: a few slow sites held up
+        // every tap, 抖音's friends to share with among them (#1962). The core itself takes them all.
+        configuration.httpMaximumConnectionsPerHost = 32
         configuration.waitsForConnectivity = false
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
         configuration.urlCache = nil
@@ -215,9 +218,9 @@ final class CoreClient: Sendable {
     }
 
     /// Likes or unlikes comment `commentId` under `id`.
-    func likeComment(mode: ModeID, id: String, commentId: String, like: Bool) async throws -> CoreCommentLikeResult {
+    func likeComment(mode: ModeID, id: String, commentId: String, like: Bool, reply: Bool = false) async throws -> CoreCommentLikeResult {
         try await send("POST", ["modes", mode.rawValue, "comments", "like"], body: CoreCommentLikeRequest(
-            id: id, commentId: commentId, like: like
+            id: id, commentId: commentId, like: like, reply: reply
         ))
     }
 
@@ -346,6 +349,12 @@ final class CoreClient: Sendable {
         }
         let page: CoreDanmakuPage = try decode(try await execute(request(url, method: "GET")))
         return page.items
+    }
+
+    /// Who is on mic in a live room, from its session's `liveGuestsEndpoint` (#1973).
+    func liveGuests(endpoint: String) async throws -> [CoreLiveGuest] {
+        let page: CoreLiveGuestsResponse = try decode(try await execute(request(try resolve(endpoint), method: "GET")))
+        return page.guests
     }
 
     func subtitleText(url: String) async throws -> String {
@@ -678,6 +687,10 @@ final class CoreClient: Sendable {
     }
 
     // MARK: - Accounts
+
+    func me(mode: ModeID) async throws -> CoreMyProfile {
+        try await get(["modes", mode.rawValue, "me"])
+    }
 
     func authStatus() async throws -> CoreAuthStatus {
         try await get(["auth", "status"])

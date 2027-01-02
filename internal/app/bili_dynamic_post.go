@@ -22,7 +22,8 @@ type biliPostState struct {
 func newBiliPostPanel(v bili.Video) biliCommentPanel {
 	f := newBiliCommentFeed(v.Dynamic.CommentOID)
 	f.commentType = v.Dynamic.CommentType
-	return biliCommentPanel{biliCommentComposer: &biliCommentComposer{}, comments: f, ownerMID: v.Owner.MID}
+	return biliCommentPanel{biliCommentComposer: &biliCommentComposer{}, comments: f, ownerMID: v.Owner.MID,
+		title: biliFirstNonEmpty(v.Dynamic.Title, v.Title, v.Dynamic.Text, v.Dynamic.ForwardText)}
 }
 
 func (b *biliApp) hasCommentPanel(panel biliCommentPanel) bool {

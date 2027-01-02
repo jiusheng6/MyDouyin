@@ -29,6 +29,7 @@ func TestBrowserTabsDouyinAdvancesInBackground(t *testing.T) {
 			a.now = func() time.Time { return now }
 			a.autoNext, a.volume = tc.next, 0.8
 			a.setBrowserMode(true)
+			a.browser.playBehind = true
 			first, second := &fakeHGVideoPlayer{playing: !tc.paused}, &fakeHGVideoPlayer{}
 			p := a.feed
 			p.done = true

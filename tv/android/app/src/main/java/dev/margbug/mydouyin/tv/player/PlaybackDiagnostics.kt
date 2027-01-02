@@ -32,7 +32,8 @@ import kotlinx.coroutines.withContext
 internal class PlaybackDiagnostics(private val currentSession: () -> PlaySession?) : AnalyticsListener {
     private var sessionId: String? = null
     private var summary = "暂无播放记录"
-    private var videoDecoder = "—"
+    var videoDecoder = "—"
+        private set
     private var audioDecoder = "—"
     /** The sound tracks, and whether this device takes them: one it does not plays in silence, without an error (#1703). */
     private var audioTracks = "—"

@@ -72,6 +72,10 @@ function signedHeaders(method: string, url: URL, secret: string): Record<string,
   return {
     "User-Agent": USER_AGENT,
     Accept: "application/json",
+    Referer: url.origin + "/",
+    "Sec-Fetch-Site": "same-origin",
+    "Sec-Fetch-Mode": "cors",
+    "Sec-Fetch-Dest": "empty",
     "X-AI-Movie-Site-Host": url.host,
     "x-ai-movie-timestamp": timestamp,
     "x-ai-movie-nonce": nonce,
@@ -100,6 +104,12 @@ async function send(origin: string, method: string, path: string, body: string |
   const url = new URL(origin + path);
   const secret = await signingSecret(origin, signal);
   const headers = signedHeaders(method, url, secret);
+  // The host cookie jar is domain-scoped. Only forward the session to a selected
+  // mirror, never to parallel probes or to danmaku/media hosts.
+  if (origin !== entryOrigin() && LINES.includes(url.hostname) && path !== "/v1/sites/home-address") {
+    const session = host.getCookieHeader(entryOrigin() + "/v1/").split(/;\s*/).find((c) => c.startsWith("ai_movie_session="));
+    if (session) headers.Cookie = session;
+  }
   if (body !== undefined) headers["Content-Type"] = "application/json";
   const resp = await fetch(url.href, { method, headers, body, signal });
   const data = parseJSON(await resp.text());
@@ -130,8 +140,11 @@ async function findLine(dead: string): Promise<string> {
   }
 }
 
-async function sendAnyLine(method: string, path: string, body?: string): Promise<Reply> {
+async function sendAnyLine(method: string, path: string, body: string | undefined, quick: boolean): Promise<Reply> {
   const origin = currentOrigin();
+  if (quick) {
+    return send(origin, method, path, body, AbortSignal.timeout(1500));
+  }
   let cause: any;
   try {
     return await send(origin, method, path, body, AbortSignal.timeout(REQUEST_TIMEOUT_MS));
@@ -173,14 +186,18 @@ function siteError(reply: Reply): SiteError {
   return new SiteError(reply.status, code, `看剧AI：${trimStr(err?.message) || code || `HTTP ${reply.status}`}`);
 }
 
-/** The site's JSON answer to path, from whichever line works. */
-export async function api(method: "GET" | "POST", path: string, payload?: unknown): Promise<any> {
+/**
+ * The site's JSON answer to path, from whichever line works. quick is for what
+ * only enriches a login or playback that already succeeded: it gives up early
+ * and looks for no other line.
+ */
+export async function api(method: "GET" | "POST", path: string, payload?: unknown, quick = false): Promise<any> {
   const body = payload === undefined ? undefined : JSON.stringify(payload);
   const secret = currentSecret();
-  let reply = await sendAnyLine(method, path, body);
+  let reply = await sendAnyLine(method, path, body, quick);
   if (reply.status === 401 && siteError(reply).code === "invalid_request_signature") {
     if (currentSecret() === secret) host.kvSet(KV_SECRET, null);
-    reply = await sendAnyLine(method, path, body);
+    reply = await sendAnyLine(method, path, body, quick);
   }
   if (reply.status < 200 || reply.status >= 300) throw siteError(reply);
   useOrigin(reply.origin);

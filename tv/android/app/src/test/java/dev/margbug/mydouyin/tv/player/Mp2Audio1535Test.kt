@@ -88,7 +88,7 @@ class Mp2Audio1535Test {
         player.play()
         val deadline = System.nanoTime() + 20_000_000_000
         while (heard.size() < SECOND / 5 && error == null && System.nanoTime() < deadline) {
-            shadowOf(Looper.getMainLooper()).idle()
+            shadowOf(Looper.getMainLooper()).idleFor(5, java.util.concurrent.TimeUnit.MILLISECONDS)
             Thread.sleep(5)
         }
         val audio = player.currentTracks.groups.single { it.type == C.TRACK_TYPE_AUDIO }

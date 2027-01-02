@@ -82,7 +82,7 @@ func TestHGStepEpisodeSlides(t *testing.T) {
 	tt.Frame()
 	at := func(y int) color.RGBA { return tt.Image().RGBAAt(300, y) } // the stage's left, over the cover
 
-	tt.Key(0, ui.KeyDown)
+	tt.Key(0, ui.KeyS)
 	tt.Frame()
 	tt.Advance(slideTime / 3)
 	if top, bottom := at(150), at(500); !isRed(top) || !isBlue(bottom) {

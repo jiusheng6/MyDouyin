@@ -439,7 +439,9 @@ func (c *Client) postTVWithToken(ctx context.Context, path string, body map[stri
 		for k, v := range body {
 			payload[k] = v
 		}
-		payload["context"] = c.tvContext()
+		tvCtx := c.tvContext()
+		c.setLocale(asMap(tvCtx["client"]), path, true)
+		payload["context"] = tvCtx
 		raw, err := json.Marshal(payload)
 		if err != nil {
 			return 0, nil, err

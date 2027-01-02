@@ -65,6 +65,8 @@ final class DouyinShareSheetController: UIViewController {
 
     /// Plain-text payload used for clipboard fallback and system share (`UIActivityViewController`).
     nonisolated static func systemShareText(for card: MediaCard) -> String {
+        // A live room's address alone, which opens as it is where it is pasted (#1944).
+        if card.isLive, let url = shareURL(for: card) { return url }
         let base: String
         if card.author.isEmpty {
             base = "\(card.title) (\(card.source.label))"
@@ -102,6 +104,7 @@ final class DouyinShareSheetController: UIViewController {
     private var isLoadingFriends = false
     private var loadErrorMessage: String?
     private var loadTask: Task<Void, Never>?
+    private var slowTask: Task<Void, Never>?
     private var sendTasks: [String: Task<Void, Never>] = [:]
     private var utilityActions: [DouyinShareUtilityAction] = []
     private var utilityButtonsById: [String: UIButton] = [:]
@@ -126,6 +129,7 @@ final class DouyinShareSheetController: UIViewController {
     private let loadingView = UIStackView()
     private let loadingSpinner = UIActivityIndicatorView(style: .medium)
     private let loadingLabel = UILabel()
+    private let reloadButton = UIButton(type: .system)
 
     private let signInCard = UIView()
     private let signInIconView = UIImageView()
@@ -164,6 +168,7 @@ final class DouyinShareSheetController: UIViewController {
         isSignedIn: Bool,
         interfaceStyle: UIUserInterfaceStyle = .unspecified,
         extraActions: [DouyinShareUtilityAction] = [],
+        knownFriends: [DouyinShareFriendItem] = [],
         loadFriends: @escaping @MainActor () async throws -> [DouyinShareFriendItem],
         sendShare: @escaping @MainActor (DouyinShareFriendItem, String) async throws -> DouyinShareSendResult,
         onSystemShare: @escaping @MainActor () -> Void,
@@ -173,6 +178,7 @@ final class DouyinShareSheetController: UIViewController {
         self.card = card
         self.isSignedIn = isSignedIn
         self.extraActions = extraActions
+        self.allFriends = knownFriends
         self.loadFriends = loadFriends
         self.sendShare = sendShare
         self.onSystemShare = onSystemShare
@@ -188,6 +194,7 @@ final class DouyinShareSheetController: UIViewController {
 
     deinit {
         loadTask?.cancel()
+        slowTask?.cancel()
         sendTasks.values.forEach { $0.cancel() }
     }
 
@@ -399,6 +406,11 @@ final class DouyinShareSheetController: UIViewController {
         loadingView.alignment = .center
         loadingView.addArrangedSubview(loadingSpinner)
         loadingView.addArrangedSubview(loadingLabel)
+        reloadButton.setTitle("重试", for: .normal)
+        reloadButton.titleLabel?.font = .systemFont(ofSize: 13, weight: .semibold)
+        reloadButton.setTitleColor(Theme.accent(for: .douyin), for: .normal)
+        reloadButton.addTarget(self, action: #selector(didTapRetryLoad), for: .touchUpInside)
+        loadingView.addArrangedSubview(reloadButton)
         loadingView.isHidden = true
         loadingView.translatesAutoresizingMaskIntoConstraints = false
         friendsAreaContainer.addSubview(loadingView)
@@ -656,9 +668,19 @@ final class DouyinShareSheetController: UIViewController {
 
     private func beginLoadingFriends() {
         loadTask?.cancel()
-        isLoadingFriends = true
+        slowTask?.cancel()
         loadErrorMessage = nil
-        updateFriendsSectionVisibility()
+        loadingLabel.text = "正在加载抖音好友…"
+        reloadButton.isHidden = true
+        // Friends known from last time stay to be tapped while the list is read again (#1962).
+        isLoadingFriends = allFriends.isEmpty
+        applySearchFilter()
+        slowTask = Task { [weak self] in
+            try? await Task.sleepCompat(seconds: 5)
+            guard !Task.isCancelled, let self else { return }
+            self.loadingLabel.text = "抖音响应较慢，仍在加载…"
+            self.reloadButton.isHidden = false
+        }
 
         let loader = loadFriends
         loadTask = Task { [weak self] in
@@ -676,7 +698,7 @@ final class DouyinShareSheetController: UIViewController {
                     self.allFriends = []
                     self.visibleFriends = []
                     self.loadErrorMessage = nil
-                } else {
+                } else if self.allFriends.isEmpty {
                     self.loadErrorMessage = "好友列表加载失败：\(PlaybackEngine.message(for: error))"
                 }
                 self.updateFriendsSectionVisibility()

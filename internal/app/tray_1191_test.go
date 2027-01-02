@@ -90,6 +90,7 @@ func TestTrayHushesBackgroundLiveTab1191(t *testing.T) {
 		factory, _ := fakeTrayFactory()
 		a.newTray, a.volume = factory, 0.8
 		a.setBrowserMode(true)
+		a.browser.playBehind = true
 		liveTab := a.openModeBrowserTab(modeLive, false)
 		vp := &fakeHGVideoPlayer{playing: true}
 		cell := newLiveCell(0)

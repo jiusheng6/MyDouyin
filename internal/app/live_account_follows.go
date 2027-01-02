@@ -103,6 +103,9 @@ func (l *liveApp) accountChannels() []livepkg.Channel {
 func (l *liveApp) accountNotes() []liveAccountNote {
 	var notes []liveAccountNote
 	for _, f := range l.account.results {
+		if l.platformOff(f.Platform) {
+			continue
+		}
 		if l.platformFilter != "" && f.Platform != l.platformFilter {
 			continue
 		}
@@ -213,8 +216,6 @@ func (a *app) liveEmptyFollowsText(l *liveApp) (title, sub string) {
 		return "还没有关注主播", "匿名观看中，可搜索主播或粘贴直播间链接添加本地关注"
 	case a.liveLoggedInCount(l) == 0:
 		return "还没有关注主播", "登录平台账号后，账号里关注的开播主播会自动显示在这里；也可以在上方输入主播/游戏名搜索全网直播，或粘贴直播间链接"
-	case !a.liveHasFollowAccount(l):
-		return "还没有关注主播", "Twitch 和 SOOP 请搜索主播或粘贴直播间链接添加本地关注"
 	case !l.account.synced:
 		return "正在读取账号关注的主播…", "已登录的平台账号里关注的开播主播会自动显示在这里"
 	case synced:

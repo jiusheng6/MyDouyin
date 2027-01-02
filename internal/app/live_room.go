@@ -139,11 +139,13 @@ func (a *app) syncLiveRoom(p *page) {
 	}
 	var room *dy.Live
 	if !a.loginOpen && p.plays() && p.idx < len(p.list) {
-		room = p.list[p.idx].v.Live
+		if s := p.list[p.idx]; !a.livePreviews(p, s) {
+			room = s.v.Live
+		}
 	}
 	private := a.signedIn && a.hub.Pause().For(hub.Douyin)
 	if a.liveChat != nil && a.liveChat.room == room && a.liveChat.signedIn == a.signedIn && a.liveChat.private == private {
-		if chat := a.liveChat; chat != nil && chat.presence == liveOut && (p.isLiveOnly() || p.liveStrip) {
+		if chat := a.liveChat; chat != nil && chat.presence == liveOut && (p.isLiveOnly() || p.liveStrip || a.enteredLiveRoom(p) != nil) {
 			a.joinLiveRoom(chat, liveJoinDelay)
 		}
 		return
@@ -207,14 +209,17 @@ func (a *app) syncLiveRoom(p *page) {
 	} else if a.c != nil {
 		go a.readLiveRoom(ctx, chat, a.c.LivePoll(*room))
 	}
-	if p.isLiveOnly() || p.liveStrip {
+	switch {
+	case p.isLiveOnly() || p.liveStrip:
 		a.joinLiveRoom(chat, liveJoinDelay)
+	case a.enteredLiveRoom(p) != nil:
+		a.joinLiveRoom(chat, 0)
 	}
 }
 
 // joinLiveRoom has the signed-in account enter chat's room. A room met in a
-// feed is only previewed until the viewer asks, by 进入直播间 or by writing in
-// it; 直播 tabs and 直播中 strips ask for their rooms (#1622).
+// feed is only previewed until the viewer asks, by going into it
+// (enterLiveRoom), by 进入直播间 or by writing in it; 直播 tabs and 直播中 strips ask for their rooms (#1622).
 func (a *app) joinLiveRoom(chat *liveRoomView, delay time.Duration) {
 	if a.win != nil && chat.signedIn && !chat.private {
 		a.joinLivePage(chat.ctx, &chat.liveWebPage, delay)

@@ -133,7 +133,7 @@ internal object CompanionPairQRParser {
             if (eq <= 0) continue
             val key = decode(part.substring(0, eq)) ?: continue
             val value = decode(part.substring(eq + 1)) ?: continue
-            out.putIfAbsent(key, value)
+            out.getOrPut(key) { value }
         }
         return out
     }

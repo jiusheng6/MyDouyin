@@ -86,6 +86,7 @@ type channel struct {
 	Livestream *struct {
 		SessionTitle string `json:"session_title"`
 		IsLive       bool   `json:"is_live"`
+		StartTime    string `json:"start_time"` // UTC
 		ViewerCount  int64  `json:"viewer_count"`
 		Thumbnail    struct {
 			URL string `json:"url"`
@@ -102,9 +103,11 @@ type channel struct {
 func (ch channel) roomStatus(roomID string) live.RoomStatus {
 	state := live.StateOffline
 	var title, category, cover string
+	var started time.Time
 	if ch.Livestream != nil && ch.Livestream.IsLive {
 		state = live.StateLive
 		title = ch.Livestream.SessionTitle
+		started = live.StartClock(ch.Livestream.StartTime, 0)
 		cover = ch.Livestream.Thumbnail.URL
 		if len(ch.Livestream.Categories) > 0 {
 			category = ch.Livestream.Categories[0].Name
@@ -120,6 +123,7 @@ func (ch channel) roomStatus(roomID string) live.RoomStatus {
 		Cover:      cover,
 		Avatar:     ch.User.ProfilePic,
 		State:      state,
+		StartedAt:  started,
 		CheckedAt:  time.Now(),
 	}
 }
@@ -336,6 +340,58 @@ func (c *Client) HotRooms(ctx context.Context, page int) ([]live.SearchRoom, boo
 		})
 	}
 	return rooms, false, nil
+}
+
+func (c *Client) Areas(ctx context.Context) ([]live.Area, error) {
+	var reply struct{ Data []struct{ Slug, Name string } }
+	if err := c.getJSON(ctx, strings.TrimRight(c.BaseURL, "/")+"/api/v1/subcategories?limit=50", &reply); err != nil {
+		return nil, err
+	}
+	var areas []live.Area
+	for _, item := range reply.Data {
+		if item.Slug != "" && item.Name != "" {
+			areas = append(areas, live.Area{ID: item.Slug, Name: item.Name})
+		}
+	}
+	return areas, nil
+}
+
+func (c *Client) AreaRooms(ctx context.Context, area string, page int) ([]live.SearchRoom, bool, error) {
+	var reply struct {
+		Next string `json:"next_page_url"`
+		Data []struct {
+			Title     string `json:"session_title"`
+			Live      bool   `json:"is_live"`
+			Viewers   int64  `json:"viewer_count"`
+			Thumbnail struct{ Src string }
+			Channel   struct {
+				Slug string
+				User struct{ Username, ProfilePic string }
+			}
+			Categories []struct{ Slug, Name string }
+		}
+	}
+	u := fmt.Sprintf("%s/stream/livestreams/en?page=%d&limit=30&subcategory=%s", strings.TrimRight(c.BaseURL, "/"), page, url.QueryEscape(area))
+	if err := c.getJSON(ctx, u, &reply); err != nil {
+		return nil, false, err
+	}
+	var rooms []live.SearchRoom
+	for _, r := range reply.Data {
+		if !r.Live || r.Channel.Slug == "" {
+			continue
+		}
+		// An unknown subcategory can return the unfiltered directory.
+		for _, category := range r.Categories {
+			if category.Slug != area {
+				continue
+			}
+			rooms = append(rooms, live.SearchRoom{Platform: live.PlatformKick, RoomID: strings.ToLower(r.Channel.Slug),
+				Anchor: firstNonEmpty(r.Channel.User.Username, r.Channel.Slug), Title: r.Title, Category: category.Name,
+				Cover: r.Thumbnail.Src, Avatar: r.Channel.User.ProfilePic, Online: r.Viewers, State: live.StateLive})
+			break
+		}
+	}
+	return rooms, reply.Next != "", nil
 }
 
 func onAir(on bool) live.LiveState {

@@ -170,7 +170,9 @@ func mergeBackupEntry(local, in WatchEntry) WatchEntry {
 	out.WatchedThrough = max(out.WatchedThrough, imp.WatchedThrough)
 	out.Done = unionMarks(out.Done, imp.Done)
 	out.Watched = unionMarks(out.Watched, imp.Watched)
-	out.FinishedEpisodes = max(out.FinishedEpisodes, imp.FinishedEpisodes)
+	if n := imp.FinishedEpisodes; n > out.FinishedEpisodes || n == out.FinishedEpisodes && out.CompletedAt.IsZero() {
+		out.FinishedEpisodes, out.CompletedAt = n, imp.CompletedAt
+	}
 	out.noteFinished()
 	return out
 }

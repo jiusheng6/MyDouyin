@@ -100,7 +100,7 @@ internal fun TvAppIconSetting(vm: AppViewModel) {
                         ) {
                             AppIconTile(icon, 48.dp)
                             Text(
-                                if (chosen) "${icon.label} ✓" else icon.label,
+                                if (chosen) "${icon.label} · 已选" else icon.label,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = if (chosen) LocalAccent.current else TvColors.text,
                             )

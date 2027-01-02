@@ -1289,6 +1289,9 @@ func (a *app) biliSpaceView(c *ui.Context, b *biliApp, p *biliPage) {
 					}
 				})
 			})
+			if b.ownSpace(sp) { // nobody follows themselves
+				return
+			}
 			label := "+ 关注"
 			if prof.IsFollowing {
 				label = "已关注"

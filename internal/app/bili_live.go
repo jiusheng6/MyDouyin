@@ -1118,12 +1118,13 @@ func (a *app) biliLiveStage(c *ui.Context, b *biliApp, lp *biliLivePlayer, attac
 
 		// 网页全屏 draws no top bar: the stage's top edge moves the window,
 		// over an error too, as the top HUD does when it shows (#31).
-		if a.theater && !a.fullScreen() {
+		barKept := a.biliKeepsTopBar() // it does both
+		if a.theater && !a.fullScreen() && !barKept {
 			ui.Box(c.Key("bili-live-theater-drag")).Absolute().Top(0).Left(0).Right(0).Height(theaterDragH).DragWindow()
 		}
 
 		// Top HUD (only in theater / fullscreen; normal mode shows Anchor Header Bar above video)
-		if !a.clear && a.enlarged() && (alpha > 0.01 || wantControls) {
+		if !a.clear && a.enlarged() && !barKept && (alpha > 0.01 || wantControls) {
 			padL, padR := a.windowButtonsInset(c, 16)
 			topHUD := ui.Row(c.Key("bili-live-top")).Absolute().Top(0).Left(0).Right(0).Padding(14, padR, 28, padL).Gap(10).
 				AlignItems(ui.Center).Opacity(alpha).Gradient(ui.RGBA(0, 0, 0, 0.56), ui.RGBA(0, 0, 0, 0), 180)

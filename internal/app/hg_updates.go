@@ -30,6 +30,7 @@ type hgTrackSnapshot struct {
 	LatestEpisodes int       `json:"latestEpisodes"`
 	NewSeasonID    string    `json:"newSeasonID,omitempty"`
 	NewSeasonTitle string    `json:"newSeasonTitle,omitempty"`
+	NewSeasonLabel string    `json:"newSeasonLabel,omitempty"` // as Hongguo numbers it, 第21季
 	SeenSeasonID   string    `json:"seenSeasonID,omitempty"`
 	Finished       bool      `json:"finished,omitempty"`
 	CheckedAt      time.Time `json:"checkedAt"`
@@ -295,7 +296,7 @@ func (h *hgApp) applyTrackUpdate(s hg.Series, seasons []hg.Season, favs []hgTrac
 		snap.Drama = hgDramaSizeOf(seasons)
 	}
 	if next, ok := hgLaterSeason(seasons, s.ID); ok {
-		snap.NewSeasonID, snap.NewSeasonTitle = next.SeriesID, next.Title
+		snap.NewSeasonID, snap.NewSeasonTitle, snap.NewSeasonLabel = next.SeriesID, next.Title, next.Label
 		progress, _ := hgMergedProgress(h, next.SeriesID)
 		if firstUnknown || progress.EpisodeIndex > 0 || slices.ContainsFunc(favs, func(e hgTrackEntry) bool { return e.SeriesID == next.SeriesID }) {
 			snap.SeenSeasonID = next.SeriesID
@@ -320,19 +321,34 @@ func hgUpdateBadge(c *ui.Context, e hgTrackEntry) {
 	})
 }
 
-// Seasons is ordered by the server's season index. Only consider released
-// successors after finding the current season, never a same-title search hit.
+// Only consider released successors of the current season, never a same-title
+// search hit.
 func hgLaterSeason(seasons []hg.Season, id string) (hg.Season, bool) {
-	var next hg.Season
-	current := false
-	for _, s := range seasons {
-		if s.SeriesID == id {
-			current = true
+	return hg.NewestSeasonAfter(seasons, id, func(s hg.Season) bool { return !s.IsUpcoming() && s.EpisodeCount > 0 })
+}
+
+// laterSeason is the newest season out of g's drama, 第20季, when that is after
+// every one followed or watched, else "". Unlike 有新季 it stays once the user
+// has opened the drama (#1920).
+func (h *hgApp) laterSeason(g hgSeasonGroup[hgTrackEntry]) string {
+	have, label := 0, ""
+	known := map[string]bool{}
+	for _, m := range g.All {
+		next := m.Item.next
+		known[m.Item.SeriesID], known[next.SeriesID] = true, true
+		have = max(have, m.SeasonNum, hgParseSeasonInfo(next.Title, "", next.AlbumID).seasonNum)
+	}
+	for _, m := range g.All {
+		s := h.updates.byID[m.Item.SeriesID]
+		if s.NewSeasonID == "" || known[s.NewSeasonID] {
 			continue
 		}
-		if current && s.SeriesID != "" && !s.IsUpcoming() && s.EpisodeCount > 0 {
-			next = s
+		if watched, _ := hgMergedProgress(h, s.NewSeasonID); watched.EpisodeIndex > 0 {
+			continue
+		}
+		if p := hgParseSeasonInfo(s.NewSeasonTitle, s.NewSeasonLabel, ""); p.seasonNum > have {
+			have, label = p.seasonNum, hgFormatSeasonLabel(p.seasonNum, p.seasonUnit)
 		}
 	}
-	return next, next.SeriesID != ""
+	return label
 }

@@ -54,7 +54,7 @@ func TestAppFeedLiveHasDanmakuAndLiveChat(t *testing.T) {
 	if err != nil || len(vs) != 1 {
 		t.Fatalf("page: %+v, %v", vs, err)
 	}
-	p.list, p.done = []*slot{{v: vs[0], loading: true}}, true
+	p.list, p.done = []*slot{{v: vs[0], loading: true, liveEntry: livePicked}}, true
 	a := withRoots(&app{pages: []*page{stub("推荐", 1)}, posted: make(chan func(), 64), signedIn: true, c: c})
 	a.appFeed, a.pages = p, []*page{p}
 	t.Cleanup(a.closeLiveRoom)

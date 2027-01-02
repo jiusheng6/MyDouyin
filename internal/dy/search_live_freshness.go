@@ -157,7 +157,7 @@ func (c *Client) liveRoomReflowPreview(ctx context.Context, roomID, secUID strin
 	}
 	v, ok := decodeRoom(r.Data.Room, false)
 	if !ok {
-		return Video{}, errors.New("reflow: room not live")
+		return Video{}, fmt.Errorf("reflow: %w", ErrLiveEnded)
 	}
 	if v.Live.RoomID == "" {
 		v.Live.RoomID = roomID

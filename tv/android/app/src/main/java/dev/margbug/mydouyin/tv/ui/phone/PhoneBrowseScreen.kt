@@ -154,6 +154,9 @@ internal fun phoneBrowseSections(
     page: FeedPage,
     firstPageCount: Int,
     hongguoList: Boolean,
+    /** What the user hid of B 站's home (#1956). */
+    biliHidesBanner: Boolean = false,
+    biliHidesResume: Boolean = false,
 ): List<PhoneBrowseSection> {
     val result = mutableListOf<PhoneBrowseSection>()
     // 抖音 我的 → 关注的人 (#1658) and 红果 追剧 → 出品方 list those followed; elsewhere an account is no work.
@@ -207,8 +210,14 @@ internal fun phoneBrowseSections(
         grid(null, if (landscape) PhoneCardStyle.LANDSCAPE else phoneCardStyleFor(mode, hongguoList, items.firstOrNull()))
         return result
     }
-    if (tab.kind == ChannelKind.LIVE || mode == Mode.LIVE) {
-        hero(if (tab.kind == ChannelKind.LIVE) 3 else 4)
+    // MyLive is its rooms, two across from the top: a banner and a callout over them hid most of the list (#1958).
+    if (mode == Mode.LIVE) {
+        shelves()
+        grid(null, PhoneCardStyle.LIVE_ROOM)
+        return result
+    }
+    if (tab.kind == ChannelKind.LIVE) {
+        hero(3)
         if (items.isNotEmpty()) result += PhoneBrowseSection.MultiLive(items)
         shelves()
         grid("全部直播间", PhoneCardStyle.LIVE_ROOM)
@@ -229,7 +238,9 @@ internal fun phoneBrowseSections(
             grid(title, if (hongguoList) PhoneCardStyle.HONGGUO_ROW else PhoneCardStyle.DRAMA_POSTER)
         }
         Mode.BILI -> {
-            hero(4); resume(); shelves()
+            if (!biliHidesBanner) hero(4)
+            if (!biliHidesResume) resume()
+            shelves()
             grid(null, PhoneCardStyle.LANDSCAPE)
         }
         Mode.YOUTUBE -> {
@@ -402,7 +413,7 @@ private fun EditorialFeed(vm: AppViewModel, tab: ChannelTab) {
         null, Load.Loading -> return StatusMessage("加载中…")
         is Load.Failed -> {
             val prevFilters = state.previous?.filters.orEmpty()
-            if (vm.isComicMode(vm.mode) && prevFilters.isNotEmpty()) {
+            if ((vm.mode == Mode.LIVE || vm.isComicMode(vm.mode)) && prevFilters.isNotEmpty()) {
                 Column(Modifier.fillMaxSize().padding(top = 10.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     FilterChipBar(prevFilters, state.filter, filtersExpanded, { filtersExpanded = !filtersExpanded }, collapsible = false, onSelect = vm::setFilter)
                     Box(Modifier.weight(1f).fillMaxWidth()) { ErrorPane(vm, load.error) { vm.reloadFeed() } }
@@ -417,8 +428,8 @@ private fun EditorialFeed(vm: AppViewModel, tab: ChannelTab) {
     if (firstPageCount == 0) firstPageCount = page.items.size
     val mode = vm.mode
     val channels = vm.channelsInCoreOrder
-    val sections = remember(page, firstPageCount, vm.hongguoList, mode, tab, channels) {
-        phoneBrowseSections(mode, tab, channels, page, firstPageCount, vm.hongguoList)
+    val sections = remember(page, firstPageCount, vm.hongguoList, mode, tab, channels, vm.biliHidesBanner, vm.biliHidesResume) {
+        phoneBrowseSections(mode, tab, channels, page, firstPageCount, vm.hongguoList, vm.biliHidesBanner, vm.biliHidesResume)
     }
     val gridItems = sections.filterIsInstance<PhoneBrowseSection.Grid>().flatMap { it.items }
     val playlist = page.items
@@ -426,8 +437,9 @@ private fun EditorialFeed(vm: AppViewModel, tab: ChannelTab) {
         if (page.items.size < 6) LaunchedEffect(key, page.nextCursor) { vm.loadMore(mode, tab.id) }
         LoadMoreNearEnd(listState, key, page.nextCursor) { vm.loadMore(mode, tab.id) }
     }
-    val open: (MediaCard) -> Unit = { vm.openCard(it, playlist, key) }
     val longPress: (MediaCard) -> Unit = { menu = CardMenuTarget(it, playlist, key) }
+    // A followed room off the air has nothing to play: its menu says so and unfollows it (#1958).
+    val open: (MediaCard) -> Unit = { if (it.liveRoomFollowed && it.liveRoomOffAir) longPress(it) else vm.openCard(it, playlist, key) }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val contentWidth = maxWidth - 32.dp
         LazyColumn(
@@ -456,7 +468,7 @@ private fun EditorialFeed(vm: AppViewModel, tab: ChannelTab) {
                         state.filter,
                         filtersExpanded,
                         { filtersExpanded = !filtersExpanded },
-                        collapsible = mode != Mode.YOUTUBE && !vm.isComicMode(mode),
+                        collapsible = mode != Mode.LIVE && mode != Mode.YOUTUBE && !vm.isComicMode(mode),
                         onSelect = vm::setFilter,
                     )
                 }
@@ -480,7 +492,8 @@ private fun EditorialFeed(vm: AppViewModel, tab: ChannelTab) {
                         MultiLiveCallout(section.rooms, onOpen = { open(section.rooms.first()) })
                     }
                     is PhoneBrowseSection.Grid -> {
-                        item(key = "grid-head:$index") { GridHeader(vm, section) }
+                        // An item with nothing in it would still take the list's spacing twice.
+                        if (section.title != null || mode == Mode.HONGGUO || mode == Mode.YOUTUBE) item(key = "grid-head:$index") { GridHeader(vm, section) }
                         val douyinGrid = vm.showsDouyinRecommendGrid(tab.id)
                         val aspect = if (douyinGrid) vm.douyinGridAspect else DouyinGridAspect.PORTRAIT
                         val columns = when {
@@ -529,7 +542,6 @@ internal fun LoadMoreNearEnd(listState: LazyListState, key: String, cursor: Stri
 private fun GridHeader(vm: AppViewModel, section: PhoneBrowseSection.Grid) {
     val hongguo = vm.mode == Mode.HONGGUO
     val youtube = vm.mode == Mode.YOUTUBE
-    if (section.title == null && !hongguo && !youtube) return
     Row(Modifier.fillMaxWidth().padding(end = 16.dp), verticalAlignment = Alignment.CenterVertically) {
         PhoneSectionHeader(section.title.orEmpty(), Modifier.weight(1f))
         if (hongguo) HongguoViewToggle(vm)
@@ -892,6 +904,9 @@ internal enum class PhoneCardAction(val icon: ImageVector, val destructive: Bool
     REMOVE_FANQIE_RECENT(PhoneIcons.Trash, destructive = true),
     REMOVE_RESERVATION(PhoneIcons.Trash, destructive = true),
     REMOVE_HISTORY(PhoneIcons.Trash, destructive = true),
+    /** 关注 of a MyLive room, on the air or off it (#1958). */
+    FOLLOW_ROOM(PhoneIcons.Plus),
+    UNFOLLOW_ROOM(PhoneIcons.Trash, destructive = true),
 }
 
 internal fun phoneCardActionsFor(
@@ -901,7 +916,8 @@ internal fun phoneCardActionsFor(
     val reservation = card.reservationOnly()
     if (!card.isUserCard && !card.isDynamicPostCard && !reservation) add(PhoneCardAction.PLAY)
     if (cardSupportsDetailMenu(card) && !reservation && !videoNote) add(PhoneCardAction.DETAIL)
-    if (siteCollects && !card.isUserCard && (!card.isDynamicPostCard || card.isPhotoNote) && !card.isLive && !reservation) add(PhoneCardAction.COLLECT)
+    // MyLive's core takes a collect for a follow, which has its own line below.
+    if (siteCollects && card.source != Mode.LIVE && !card.isUserCard && (!card.isDynamicPostCard || card.isPhotoNote) && !card.isLive && !reservation) add(PhoneCardAction.COLLECT)
     if (!card.isUserCard && !reservation) add(PhoneCardAction.BOOKMARK)
     if (cardSupportsCreatorMenu(card)) add(PhoneCardAction.CREATOR)
     if (card.cover.isNotBlank()) add(PhoneCardAction.COVER)
@@ -915,11 +931,16 @@ internal fun phoneCardActionsFor(
     if (fanqieRecent) add(PhoneCardAction.REMOVE_FANQIE_RECENT)
     if (card.isHongguoReservation) add(PhoneCardAction.REMOVE_RESERVATION)
     if (fromHistory) add(PhoneCardAction.REMOVE_HISTORY)
+    // A card of 历史 or 收藏 does not say whether its room is followed.
+    if (card.source == Mode.LIVE && card.extraText("state").isNotEmpty()) {
+        add(if (card.liveRoomFollowed) PhoneCardAction.UNFOLLOW_ROOM else PhoneCardAction.FOLLOW_ROOM)
+    }
 }
 
 @Composable
 internal fun phoneCardActionLabel(action: PhoneCardAction, card: MediaCard, collected: Boolean, blockAuthor: String): String = when (action) {
     PhoneCardAction.PLAY -> when {
+        card.liveRoomOffAir -> "仍要进入直播间"
         card.source == Mode.FANQIE -> "立即阅读"
         dev.margbug.mydouyin.tv.ui.isFeedLayoutMode(card.source) -> "阅读全文"
         else -> "立即播放"
@@ -940,6 +961,8 @@ internal fun phoneCardActionLabel(action: PhoneCardAction, card: MediaCard, coll
     PhoneCardAction.REMOVE_FANQIE_RECENT -> stringResource(R.string.fanqie_remove_recent)
     PhoneCardAction.REMOVE_RESERVATION -> if (card.hongguoReservationOnline) "从「已上线」移除" else "取消预约"
     PhoneCardAction.REMOVE_HISTORY -> "从历史记录移除"
+    PhoneCardAction.FOLLOW_ROOM -> "关注主播"
+    PhoneCardAction.UNFOLLOW_ROOM -> "取消关注"
 }
 
 /** The long-press sheet of a phone card in Browse, Search or Library. */
@@ -949,7 +972,7 @@ internal fun PhoneCardActionSheet(vm: AppViewModel, target: CardMenuTarget, onDi
     val tokens = MyDouyinColors.current
     val collected = vm.isCardCollected(card)
     val actions = phoneCardActionsFor(
-        card, vm.canShowDouyinDislike(target.feedKey), fromHistory = vm.page == Page.HISTORY && target.feedKey == null || vm.isHongguoRecent(target.feedKey),
+        card, vm.canShowDouyinDislike(target.feedKey), fromHistory = (vm.page == Page.HISTORY || vm.page == Page.ME) && target.feedKey == null || vm.isHongguoRecent(target.feedKey),
         youtubeRecommended = vm.page != Page.HISTORY && vm.canHideYouTube(card, target.feedKey),
         youtubeHistory = card.source == Mode.YOUTUBE && vm.isYouTubeHistory(target.list),
         fanqieRecent = card.source == Mode.FANQIE && target.feedKey == vm.feedKey(Mode.FANQIE, "recent"),
@@ -1003,5 +1026,7 @@ private fun runCardAction(vm: AppViewModel, action: PhoneCardAction, target: Car
         PhoneCardAction.REMOVE_FANQIE_RECENT -> vm.removeFanqieRecent(card)
         PhoneCardAction.REMOVE_RESERVATION -> vm.deleteHongguoReservation(card)
         PhoneCardAction.REMOVE_HISTORY -> vm.deleteHistory(card)
+        PhoneCardAction.FOLLOW_ROOM -> vm.followLiveRoom(card, true)
+        PhoneCardAction.UNFOLLOW_ROOM -> vm.followLiveRoom(card, false)
     }
 }

@@ -294,6 +294,8 @@ func buildDesktopPageHTML(rates []huyaBitRate, cdns []huyaStreamInfo) string {
 type mockHuyaEnv struct {
 	provider     *Provider
 	desktopCalls []*http.Request
+	flvToken     string // getCdnTokenInfoEx's answer; "" fails it
+	tokenCalls   int
 }
 
 func newMockHuyaProvider(
@@ -335,6 +337,19 @@ func newMockHuyaProvider(
 					StatusCode: desktopStatus,
 					Header:     http.Header{"Content-Type": {"text/html"}},
 					Body:       io.NopCloser(strings.NewReader(desktopHTML)),
+				}, nil
+			case u == defaultWUPURL:
+				mu.Lock()
+				env.tokenCalls++
+				mu.Unlock()
+				if env.flvToken == "" {
+					return &http.Response{StatusCode: http.StatusBadGateway, Body: http.NoBody}, nil
+				}
+				rsp := tarsWriteStruct(nil, 0, TarsWriteStr(nil, 0, env.flvToken))
+				sBuf := tarsWriteMapStrBytes(nil, 0, [][2][]byte{{nil, TarsWriteInt(nil, 0, 0)}, {[]byte("tRsp"), rsp}})
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Body:       io.NopCloser(bytes.NewReader(append(make([]byte, 4), TarsWriteBytes(nil, 7, sBuf)...))),
 				}, nil
 			case strings.HasPrefix(u, "https://m.huya.com/"):
 				return &http.Response{
@@ -457,6 +472,37 @@ func TestHuyaStreamManual20MAndCDNSelection(t *testing.T) {
 		}
 		if u.Query().Get("ratio") != "20000" || u.Query().Get("codec") != "264" {
 			t.Fatalf("unexpected query in %q", rawU)
+		}
+	}
+}
+
+// #1919: the CDN cuts an FLV signed with the page's anti-code 2 minutes in.
+// Every line plays with the token 虎牙 gives for the stream, asked for once;
+// without one the page's still plays.
+func TestHuyaStreamSignsWithPlayToken(t *testing.T) {
+	desktop := buildDesktopPageHTML(defaultDesktopRates(), []huyaStreamInfo{
+		makeTestCDN("room", "AL"),
+		makeTestCDN("room", "TX"),
+		makeTestCDN("room", "HS"),
+	})
+	for _, token := range []string{"wsSecret=x&wsTime=1&fm=dG9rZW5fJDBfJDFfJDJfJDM%3D&ctype=huya_pc_exe&fs=gctex", ""} {
+		env := newMockHuyaProvider(t, "", desktop, 200, nil, "")
+		env.flvToken = token
+		plan, err := env.provider.ResolveStream(context.Background(), live.StreamRequest{Platform: live.PlatformHuya, RoomID: "10188"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if env.tokenCalls != 1 {
+			t.Errorf("asked for %d tokens, want 1", env.tokenCalls)
+		}
+		for _, raw := range []string{plan.FlvURL, plan.Lines[0].URL, plan.Lines[1].URL, plan.Lines[2].URL} {
+			u, err := url.Parse(raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := u.Query().Get("ctype") == "huya_pc_exe"; got != (token != "") {
+				t.Errorf("token %q: played %s", token, raw)
+			}
 		}
 	}
 }

@@ -5,7 +5,6 @@ import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.SemanticsNodeInteraction
-import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -108,7 +107,7 @@ class PhoneOverlayBottomAlpha1032Test {
     }
 
     private fun brightest(node: SemanticsNodeInteraction): Int {
-        val bmp = node.captureToImage().asAndroidBitmap()
+        val bmp = node.capturePixels().asAndroidBitmap()
         return try {
             val pixels = IntArray(bmp.width * bmp.height)
             bmp.getPixels(pixels, 0, bmp.width, 0, 0, bmp.width, bmp.height)

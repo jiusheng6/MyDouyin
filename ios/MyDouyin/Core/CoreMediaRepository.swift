@@ -41,7 +41,7 @@ protocol AsyncMediaRepository: Sendable {
     func commentReplies(for card: MediaCard, episodeId: String?, parentId: String, cursor: String) async throws -> PagedCommentResult
     /// Posts on the card, or replies under root comment `replyId` (answering its reply `replyToReplyId`).
     func postComment(on card: MediaCard, episodeId: String?, text: String, replyId: String?, replyToReplyId: String?) async throws -> CommentItem
-    func likeComment(on card: MediaCard, episodeId: String?, commentId: String, like: Bool) async throws
+    func likeComment(on card: MediaCard, episodeId: String?, commentId: String, like: Bool, reply: Bool) async throws
     /// The comment emote panel of `card`'s site; empty when it has none.
     func emotePanel(for card: MediaCard) async throws -> [EmotePackageItem]
     /// An empty `itemId` opens where the book was left.
@@ -165,10 +165,10 @@ final class CoreMediaRepository: AsyncMediaRepository {
         return commentItem(posted, source: source)
     }
 
-    func likeComment(on card: MediaCard, episodeId: String?, commentId: String, like: Bool) async throws {
+    func likeComment(on card: MediaCard, episodeId: String?, commentId: String, like: Bool, reply: Bool) async throws {
         let source = card.source
         _ = try await client.likeComment(
-            mode: source, id: Self.commentTargetId(for: card, episodeId: episodeId), commentId: commentId, like: like
+            mode: source, id: Self.commentTargetId(for: card, episodeId: episodeId), commentId: commentId, like: like, reply: reply
         )
     }
 
@@ -869,7 +869,7 @@ final class CoreMediaRepository: AsyncMediaRepository {
     func commentResult(_ page: CoreCommentPage, source: ModeID) -> PagedCommentResult {
         PagedCommentResult(
             items: page.items.map { commentItem($0, source: source) },
-            nextCursor: page.nextCursor, hasMore: page.hasMore, canPost: page.canPost,
+            nextCursor: page.nextCursor, hasMore: page.hasMore, canPost: page.canPost, canLike: page.canLike,
             totalCount: Int(clamping: page.total), searchWord: page.searchWord
         )
     }
@@ -1012,7 +1012,8 @@ final class CoreMediaRepository: AsyncMediaRepository {
             commentCountText: MediaFormat.compactCount(Int(clamping: wire.actions.commentCount)), publishedText: wire.pubTime,
             artworkMood: Self.mood(seed: source + "/" + wire.id), artworkMonogram: Self.monogram(wire.title),
             coverURL: client.imageURL(for: wire.cover, source: source),
-            extra: ["ipLabel": wire.ipLabel, "aiNotice": wire.aiNotice].filter { !$0.value.isEmpty }.mapValues { .string($0) },
+            extra: ["ipLabel": wire.ipLabel, "aiNotice": wire.aiNotice].filter { !$0.value.isEmpty }.mapValues { .string($0) }
+                .merging(wire.publishedAt > 0 ? ["publishedAt": .int(wire.publishedAt)] : [:]) { $1 },
             authorAvatarURL: client.imageURL(for: wire.authorAvatar, source: source)
         )
         let options = { (list: [CoreQuality]) in list.map { PlayOptionItem(id: $0.id, label: $0.label, active: $0.active) } }
@@ -1067,7 +1068,9 @@ final class CoreMediaRepository: AsyncMediaRepository {
             ),
             nextCard: wire.nextCard.map(card),
             photoURLs: wire.photos.compactMap { client.tokenizedURL($0.url) },
-            skipSegments: wire.skipSegments
+            skipSegments: wire.skipSegments,
+            webURL: wire.webUrl, streamHost: wire.streamHost, streamProtocol: wire.streamProtocol,
+            liveGuestsEndpoint: wire.liveGuestsEndpoint
         )
     }
 
@@ -1182,6 +1185,7 @@ final class CoreMediaRepository: AsyncMediaRepository {
         app.defaultMode = core.defaultMode.rawValue.isEmpty ? local.defaultMode : core.defaultMode
         app.autoplayNext = core.autoNext
         app.autoNextShuffle = core.autoNextShuffle
+        app.douyinLoopSingle = core.douyinLoopSingle
         app.skipIntroOutro = core.skipIntroOutro
         app.loudnessNorm = core.loudnessNorm
         app.defaultSpeed = Float(core.defaultSpeed)
@@ -1233,6 +1237,8 @@ final class CoreMediaRepository: AsyncMediaRepository {
         core.defaultMode = app.defaultMode
         core.autoNext = app.autoplayNext
         core.autoNextShuffle = app.autoNextShuffle
+        core.douyinLoopSingle = app.douyinLoopSingle
+        if app.douyinLoopSingle, !base.douyinLoopSingle { core.douyinPauseAtEnd = false }
         core.skipIntroOutro = app.skipIntroOutro
         core.loudnessNorm = app.loudnessNorm
         core.defaultSpeed = keep(base.defaultSpeed, app.defaultSpeed)

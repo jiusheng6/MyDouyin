@@ -1,6 +1,6 @@
 {
   "id": "webdav",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "requires": ["kit.v1"],
   "name": "MyWebDAV",
   "label": "网盘影视",

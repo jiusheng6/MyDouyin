@@ -116,7 +116,7 @@ func TestBiliCDNSettingsSequential(t *testing.T) {
 		}
 		tt.Frame()
 	}
-	tt.Scroll(800, 480, 0, 460)
+	tt.Scroll(800, 480, 0, 520)
 	tt.Frame()
 	// #1868: the switch stays on for the next launch, which empties a.dir.
 	a.dir = filepath.Join(t.TempDir(), "videos")

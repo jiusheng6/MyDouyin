@@ -393,7 +393,7 @@ func (a *app) toggleLocal(s *slot, save bool) {
 
 // localKeys are the 抖音 keys that work over a local video: the rest ask
 // Douyin about it.
-var localKeys = map[keyActionID]bool{actLike: true, actCollect: true, actAutoNext: true, actLocalCategory: true, actLocalTrash: true, actVideoMute: true}
+var localKeys = map[keyActionID]bool{actLike: true, actCollect: true, actAutoNext: true, actLocalCategory: true, actLocalTrash: true, actVideoMute: true, actPip: true}
 
 // cleanCategory is name as a category is named, or "" where it cannot
 // be one: empty, or another's name.

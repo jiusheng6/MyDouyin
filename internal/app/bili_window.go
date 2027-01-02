@@ -950,7 +950,7 @@ func (bw *biliWindow) ensureOSWindow() {
 	if a.win == nil || bw.win != nil {
 		return
 	}
-	p := a.paletteFor(a.orbitIsDark(), modeBili)
+	p := a.paletteFor(a.isDarkFor(modeBili), modeBili)
 	bw.winBg = p.bgHex
 	r := a.biliWindowBounds(mygo.Screen.DisplayMatching(a.win.Bounds()).WorkArea)
 	opts := mygo.WindowOptions{
@@ -1340,7 +1340,7 @@ func (bw *biliWindow) view(c *ui.Context) {
 	prevPal := pal
 	defer func() { pal = prevPal }()
 
-	pal = a.paletteFor(a.orbitIsDark(), modeBili)
+	pal = a.paletteFor(a.isDarkFor(modeBili), modeBili)
 	t := onOff(pal.dark, baseDark, baseLight)
 	t.Background, t.Text, t.TextMuted = ui.Color{}, pal.text, pal.muted
 	t.Accent, t.AccentText = pal.accent, white

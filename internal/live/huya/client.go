@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"math/rand/v2"
 	"net/http"
 	"net/url"
@@ -226,6 +227,7 @@ type mobileRoomData struct {
 		Nick         string     `json:"nick"`
 		GameFullName string     `json:"gameFullName"`
 		Screenshot   string     `json:"screenshot"`
+		StartTime    flexString `json:"startTime"`
 	} `json:"liveData"`
 	Stream struct {
 		BaseSteamInfoList []huyaStreamInfo `json:"baseSteamInfoList"`
@@ -319,10 +321,12 @@ func (p *Provider) CheckStatus(ctx context.Context, roomID string) (live.RoomSta
 		}, nil
 	}
 
+	started, _ := strconv.ParseInt(string(d.LiveData.StartTime), 10, 64)
 	return live.RoomStatus{
 		Platform:   live.PlatformHuya,
 		RoomID:     cleanID,
 		RealRoomID: numericRID,
+		StartedAt:  live.StartUnix(started),
 		Title:      strings.TrimSpace(d.LiveData.Introduction),
 		Anchor:     strings.TrimSpace(firstNonEmpty(d.ProfileInfo.Nick, d.LiveData.Nick)),
 		Category:   strings.TrimSpace(d.LiveData.GameFullName),
@@ -447,6 +451,55 @@ func filterValidCDNs(in []huyaStreamInfo) []huyaStreamInfo {
 		}
 	}
 	return out
+}
+
+// playTokenUA is the client a play token is asked for as. The CDN closes an
+// FLV signed with the room page's anti-code, or with a token given to webh5,
+// 2 minutes in, and from then on every new connection to the room after its
+// GOP cache; one signed with this client's token plays on (#1919).
+const playTokenUA = "pc_exe&7000000&official"
+
+// fetchFLVToken asks 虎牙 for the FLV anti-code of the stream name
+// (liveui.getCdnTokenInfoEx).
+func (p *Provider) fetchFLVToken(ctx context.Context, name string) (string, error) {
+	arg := TarsWriteStr(nil, 1, name)
+	arg = tarsWriteStruct(arg, 3, TarsWriteStr(nil, 3, playTokenUA)) // tId
+	arg = TarsWriteInt(arg, 4, 66)                                   // iAppId
+	frame := encodeWup("liveui", "getCdnTokenInfoEx", "tReq", tarsWriteStruct(nil, 0, arg), chatRequestID.Add(1))
+	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.wupURL, bytes.NewReader(frame))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("User-Agent", live.DesktopUA)
+	req.Header.Set("Content-Type", "application/octet-stream")
+	req.Header.Set("Origin", "https://www.huya.com")
+	req.Header.Set("Referer", huyaReferer)
+	resp, err := p.client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	if err != nil {
+		return "", err
+	}
+	if resp.StatusCode != http.StatusOK || len(raw) < 4 {
+		return "", fmt.Errorf("HTTP %d, %d bytes", resp.StatusCode, len(raw))
+	}
+	var pkt, wrap, rsp tarsFields
+	tarsReadFields(raw[4:], &pkt)
+	buf, _ := pkt.getBytes(7)
+	tarsReadFields(tarsReadBytesMap(buf)["tRsp"], &wrap)
+	body, _ := wrap.getBytes(0)
+	tarsReadFields(body, &rsp)
+	token, _ := rsp.getStr(0)
+	// BuildAnticode signs by the template in fm.
+	if q, err := url.ParseQuery(token); err != nil || q.Get("fm") == "" {
+		return "", errors.New("no signing template in the answer")
+	}
+	return token, nil
 }
 
 func (p *Provider) ResolveStream(ctx context.Context, req live.StreamRequest) (live.StreamPlan, error) {
@@ -595,6 +648,20 @@ func (p *Provider) ResolveStream(ctx context.Context, req live.StreamRequest) (l
 	nowMs := p.now().UnixMilli()
 	randOff := p.randUint32()
 
+	// The CDNs share a stream's name, so one token mostly serves them all.
+	tokens := map[string]string{}
+	flvAntiCode := func(c huyaStreamInfo, name string) string {
+		token, asked := tokens[name]
+		if !asked {
+			var err error
+			if token, err = p.fetchFLVToken(ctx, name); err != nil && ctx.Err() == nil {
+				log.Printf("huya: play token of room %s: %v; the CDN may cut the stream after 2 minutes", cleanID, err)
+			}
+			tokens[name] = token
+		}
+		return cmp.Or(token, c.FlvAntiCode)
+	}
+
 	buildURLs := func(c huyaStreamInfo) (flvURL, flvFallbackURL, hlsURL string) {
 		effectiveName := c.StreamName
 		if selectedQualityID == "0" && hasHighBitrateTier {
@@ -607,7 +674,7 @@ func (p *Provider) ResolveStream(ctx context.Context, req live.StreamRequest) (l
 			if suffix == "" {
 				suffix = "flv"
 			}
-			anti := BuildAnticode(effectiveName, c.FlvAntiCode, selectedQualityID, "264", nowMs, randOff)
+			anti := BuildAnticode(effectiveName, flvAntiCode(c, effectiveName), selectedQualityID, "264", nowMs, randOff)
 			h264Flv = upgradeHTTPS(strings.TrimRight(c.FlvURL, "/")) + "/" + effectiveName + "." + suffix + "?" + anti
 		}
 
@@ -617,7 +684,7 @@ func (p *Provider) ResolveStream(ctx context.Context, req live.StreamRequest) (l
 				suffix = "flv"
 			}
 			hevcRatio := strconv.Itoa(*selectedRate.HEVCBitRate)
-			hevcAnti := BuildAnticode(c.StreamName, c.FlvAntiCode, hevcRatio, "265", nowMs, randOff)
+			hevcAnti := BuildAnticode(c.StreamName, flvAntiCode(c, c.StreamName), hevcRatio, "265", nowMs, randOff)
 			flvURL = upgradeHTTPS(strings.TrimRight(c.FlvURL, "/")) + "/" + c.StreamName + "." + suffix + "?" + hevcAnti
 			flvFallbackURL = h264Flv
 		} else {

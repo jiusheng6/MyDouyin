@@ -120,7 +120,7 @@ func TestYouTubeTokensOutliveTheLimit(t *testing.T) {
 	}
 
 	for i := range 600 {
-		m.noteComments(fmt.Sprint("v", i), "c")
+		m.noteComments(fmt.Sprint("v", i), yt.VideoDetail{CommentsToken: "c"})
 		m.noteReplyToken(fmt.Sprint("r", i), "r")
 	}
 	if m.comments.m["v400"] == "" || m.comments.m["v399"] != "" {

@@ -57,21 +57,22 @@ import dev.margbug.mydouyin.tv.ui.designsystem.MyDouyinColors
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneIconButton
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneIcons
 import dev.margbug.mydouyin.tv.ui.theme.LocalAccent
-import java.time.Instant
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Locale
+import java.util.TimeZone
 
 /** How a 私信 time reads: the hour today, the day this year, else the date (#703). */
-internal fun dmTimeLabel(atMs: Long, nowMs: Long, zone: ZoneId = ZoneId.systemDefault()): String {
+internal fun dmTimeLabel(atMs: Long, nowMs: Long, zone: TimeZone = TimeZone.getDefault()): String {
     if (atMs <= 0) return ""
-    val at = Instant.ofEpochMilli(atMs).atZone(zone)
-    val now = Instant.ofEpochMilli(nowMs).atZone(zone)
+    val at = Calendar.getInstance(zone).apply { timeInMillis = atMs }
+    val now = Calendar.getInstance(zone).apply { timeInMillis = nowMs }
     val pattern = when {
-        at.toLocalDate() == now.toLocalDate() -> "HH:mm"
-        at.year == now.year -> "M月d日"
-        else -> "yyyy年M月d日"
+        at[Calendar.YEAR] != now[Calendar.YEAR] -> "yyyy年M月d日"
+        at[Calendar.DAY_OF_YEAR] != now[Calendar.DAY_OF_YEAR] -> "M月d日"
+        else -> "HH:mm"
     }
-    return at.format(DateTimeFormatter.ofPattern(pattern))
+    return SimpleDateFormat(pattern, Locale.CHINA).apply { timeZone = zone }.format(at.time)
 }
 
 /** A thread shows the time again once five minutes pass between two messages. */

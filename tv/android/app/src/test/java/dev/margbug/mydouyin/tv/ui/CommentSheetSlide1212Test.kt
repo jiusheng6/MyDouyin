@@ -6,7 +6,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
@@ -71,7 +70,7 @@ class CommentSheetSlide1212Test {
 
     @After fun tearDown() = server.shutdown()
 
-    private fun pixel(x: Float, y: Float): Color = compose.onRoot().captureToImage().toPixelMap().let { it[x.toInt(), y.toInt()] }
+    private fun pixel(x: Float, y: Float): Color = compose.onRoot().capturePixels().toPixelMap().let { it[x.toInt(), y.toInt()] }
 
     @Test fun theDrawerMovesWithTheFingerNotJustItsComments() {
         val root = compose.onRoot().fetchSemanticsNode().size

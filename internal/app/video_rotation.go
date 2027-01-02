@@ -128,11 +128,7 @@ func (a *app) rotationVideo() (rotationTarget, videoPlayer) {
 		return rotationTarget{p, p.epIdx}, vp
 	case a.biliPlaying() && a.bili.player != nil:
 		p := a.bili.player
-		vp := p.pl.vp
-		if a.pipOn { // 小窗 plays it: no button over 小窗播放中 (#297)
-			vp = nil
-		}
-		return p.rotationTarget(), vp
+		return p.rotationTarget(), p.pl.vp // in 小窗 too, whose bar turns it (#1981)
 	case a.biliLivePlaying() && a.bili.live != nil:
 		p := a.bili.live
 		if a.pipOn {

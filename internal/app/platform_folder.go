@@ -5,7 +5,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -46,7 +45,7 @@ func (a *app) platformMore(c *ui.Context, g modeGroup, height float32, hidden in
 	})
 	if b.Clicked() {
 		a.edge = modeDock{}
-		a.brandHoverAt = time.Time{}
+		a.brandQuickOpen = false
 		a.brandMenuOpen = true
 		a.brandFolder = &platformFolder{key: g.key}
 	}

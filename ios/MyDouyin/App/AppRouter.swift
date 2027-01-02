@@ -32,6 +32,8 @@ protocol AppRouting: AnyObject {
     func openComments(for card: MediaCard, mix: DouyinMix, atMix: Bool, onPick: @escaping ([MediaCard], Int) -> Void, from presenter: UIViewController)
     /// Shows a sheet its presenter keeps, so that it opens again as it was left (#1684).
     func presentComments(_ sheet: CommentsSheetController, from presenter: UIViewController)
+    /// 同音乐作品: the posts that use the music of `card`.
+    func openMusic(of card: MediaCard, from presenter: UIViewController)
     func openCompanion(from presenter: UIViewController)
     func openDouyinDMs(from presenter: UIViewController)
     /// The accounts & proxy page; with a mode, its login methods open right away.
@@ -175,6 +177,10 @@ final class AppRouter: AppRouting {
         } else {
             presentModalNavigation(root: vc, from: presenter)
         }
+    }
+
+    func openMusic(of card: MediaCard, from presenter: UIViewController) {
+        presentModalNavigation(root: DouyinMusicViewController(video: card, store: store, router: self), from: presenter)
     }
 
     func openShortFeed(items: [MediaCard], startIndex: Int, kind: SwipeFeedKind, from presenter: UIViewController) {
@@ -408,10 +414,15 @@ final class AppRouter: AppRouting {
 
         switch host {
         case "mode":
-            guard let rawMode = pathParts.first, store.isInstalled(ModeID(rawValue: rawMode)) else {
-                return false
-            }
+            guard let rawMode = pathParts.first else { return false }
             let mode = ModeID(rawValue: rawMode)
+            guard store.isInstalled(mode) else {
+                // The app was started by the link: which plugins there are is known once the core answers.
+                guard ModeRegistry.shared.installedPlugins == nil else { return false }
+                store.selectOnceInstalled(mode)
+                shell?.selectTab(.discover, triggerReselectAction: false)
+                return true
+            }
             store.selectMode(mode)
             if pathParts.count > 1 {
                 store.selectChannel(pathParts[1], for: mode)
@@ -432,6 +443,10 @@ final class AppRouter: AppRouting {
 
         case "library":
             shell?.selectTab(.library)
+            return true
+
+        case "mine":
+            shell?.selectTab(.mine)
             return true
 
         case "settings":

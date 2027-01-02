@@ -101,6 +101,39 @@ func TestParseLiveStreamsFallbacks(t *testing.T) {
 	}
 }
 
+// #1959: the old maps give FULL_HD1 and HD1 one and the same stream in most
+// rooms (11 of 14 read 2027-01-01). Listed as two qualities, both lit up and
+// picking either, or stepping down, changed nothing. It is one, by the name of
+// what it is: the _hd re-encode, 超清.
+func TestParseLiveStreamsSharedByTwoNames(t *testing.T) {
+	t.Parallel()
+	var s rawStreamURL
+	s.HLSMap = map[string]string{
+		"FULL_HD1": "http://pull-hls.test/third/stream-1_hd/index.m3u8?sign=a",
+		"HD1":      "http://pull-hls.test/third/stream-1_hd/index.m3u8?sign=a",
+		"SD1":      "http://pull-hls.test/third/stream-1_ld/index.m3u8?sign=b",
+	}
+	s.FLVMap = map[string]string{
+		"FULL_HD1": "http://pull-flv.test/third/stream-1_hd.flv?sign=a",
+		"HD1":      "http://pull-flv.test/third/stream-1_hd.flv?sign=a",
+		"SD1":      "http://pull-flv.test/third/stream-1_ld.flv?sign=b",
+	}
+	s.ResolutionName = map[string]string{"FULL_HD1": "原画", "HD1": "超清", "SD1": "标清"}
+	streams, qualities, _, _, _ := parseLiveStreams(s)
+	var names []string
+	for _, st := range streams {
+		names = append(names, st.Name)
+	}
+	if !slices.Equal(names, []string{"超清", "标清"}) || len(qualities) != 2 {
+		t.Fatalf("streams %v, qualities %+v; one stream must not be listed under two names", names, qualities)
+	}
+
+	s.HLSMap["FULL_HD1"] = "http://pull-hls.test/third/stream-1_uhd/index.m3u8?sign=c"
+	if streams, _, _, _, _ = parseLiveStreams(s); len(streams) != 3 {
+		t.Fatalf("streams of their own were folded: %+v", streams)
+	}
+}
+
 // Each variant carries its FLV as stream_data gives it, else as
 // flv_pull_url lists the same stream; its codec stays as sdk_params say.
 func TestParseLiveStreamsFLV(t *testing.T) {

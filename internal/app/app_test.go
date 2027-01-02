@@ -2444,40 +2444,29 @@ func TestVideoFeedbackMenuAndSkip(t *testing.T) {
 	reply <- nil
 	waitFor(t, a, tt, func() bool { return tt.HasText("已取消推荐") })
 
+	// 不感兴趣 goes on to the next video at once, before Douyin answers (#2016).
 	click("更多")
 	click("不感兴趣")
 	checkSent("skip 1")
-	reply <- errors.New("请求失败")
-	waitFor(t, a, tt, func() bool { return tt.HasText("不感兴趣没成功：请求失败") })
-	if p.idx != 0 {
-		t.Fatal("rejected feedback advanced the video")
+	if p.idx != 1 || !tt.HasText("已标记不感兴趣") || !slices.Contains(a.shownInFeed(), "1") {
+		t.Fatalf("waiting for Douyin: at %d, kept out of 推荐 %q, texts %q", p.idx, a.shownInFeed(), tt.Texts())
 	}
-	tt.Key(ui.Alt, ui.KeyR)
-	tt.Frame()
-	checkSent("skip 1")
-	if !tt.HasText("正在标记不感兴趣…") || p.idx != 0 {
-		t.Fatalf("Alt+R should acknowledge the press without advancing: %v", tt.Texts())
-	}
-	reply <- nil
-	waitFor(t, a, tt, func() bool { return p.idx == 1 && tt.HasText("已标记不感兴趣") })
+	shot(t, tt, "2016-skipped.png")
 	tt.Advance(videoFeedbackNoticeTime)
 	if tt.HasText("已标记不感兴趣") {
 		t.Fatal("the centered notice did not close")
 	}
+	reply <- errors.New("请求失败")
+	waitFor(t, a, tt, func() bool { return tt.HasText("不感兴趣没成功：请求失败") })
+	if p.idx != 1 {
+		t.Fatal("a late failure moved the video playing")
+	}
 
-	a.lastNav = time.Time{}
 	tt.Key(ui.Alt, ui.KeyR)
 	tt.Frame()
 	checkSent("skip 2")
-	tt.Key(0, ui.KeyDown)
-	tt.Frame()
 	if p.idx != 2 {
-		t.Fatal("manual navigation did not advance the video")
-	}
-	reply <- nil
-	waitFor(t, a, tt, func() bool { return a.videoFeedback["2"] == nil })
-	if p.idx != 2 {
-		t.Fatal("late feedback advanced the currently playing video")
+		t.Fatalf("Alt+R waits for Douyin at %d", p.idx)
 	}
 	next := make(chan []dy.Video, 1)
 	t.Cleanup(func() { close(next) })
@@ -2485,9 +2474,13 @@ func TestVideoFeedbackMenuAndSkip(t *testing.T) {
 	p.done = false
 	tt.Key(ui.Alt, ui.KeyR)
 	tt.Frame()
-	checkSent("skip 3")
+	checkSent("skip 3") // with 2's answer still out
+	if p.idx != len(p.list) || !p.fetching || !tt.HasText("已标记不感兴趣") {
+		t.Fatalf("past the last video: at %d, fetching %v, texts %q", p.idx, p.fetching, tt.Texts())
+	}
 	reply <- nil
-	waitFor(t, a, tt, func() bool { return p.idx == len(p.list) && p.fetching && tt.HasText("已标记不感兴趣") })
+	reply <- nil
+	waitFor(t, a, tt, func() bool { return len(a.videoFeedback) == 1 }) // 1's recommendation alone
 	next <- []dy.Video{{ID: "4"}}
 	waitFor(t, a, tt, func() bool { return a.shownVideo() != nil && a.shownVideo().v.ID == "4" })
 }

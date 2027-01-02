@@ -19,7 +19,7 @@ import dev.margbug.mydouyin.tv.core.Mode
 import dev.margbug.mydouyin.tv.core.PlayRequest
 import dev.margbug.mydouyin.tv.core.PlaySession
 import dev.margbug.mydouyin.tv.ui.phone.dmTimeLabel
-import java.time.ZoneId
+import java.util.TimeZone
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.serialization.encodeToString
 import okhttp3.mockwebserver.Dispatcher
@@ -162,7 +162,7 @@ class PhoneDmTest {
 
     @Test
     fun timeLabelReadsTheHourTodayElseTheDay() {
-        val zone = ZoneId.of("Asia/Shanghai")
+        val zone = TimeZone.getTimeZone("Asia/Shanghai")
         val now = 1_765_764_000_000L // 2025-12-15 10:00 +08:00
         assertEquals("09:55", dmTimeLabel(now - 5 * 60_000, now, zone))
         assertEquals("12月14日", dmTimeLabel(now - 24 * 3_600_000, now, zone))

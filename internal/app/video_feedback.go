@@ -3,6 +3,7 @@ package app
 import (
 	"errors"
 	"log"
+	"slices"
 	"time"
 
 	"douyin/internal/dy"
@@ -48,12 +49,15 @@ func (a *app) canRecommend(s *slot) bool {
 	return a.mode == modeDouyin && s != nil && s.v.ID != "" && s.v.Live == nil && a.setRecommended != nil
 }
 
+// sendVideoFeedback tells Douyin 推荐给朋友 or 不感兴趣 for s, the video
+// shown. 不感兴趣 goes on to the next video at once, and only a failure is
+// told when Douyin answers (#2016).
 func (a *app) sendVideoFeedback(s *slot, action videoFeedbackAction) {
 	if a.mode != modeDouyin || s == nil || a.shownVideo() != s || s.v.ID == "" || s.v.Live != nil {
 		return
 	}
 	p := a.cur()
-	id, nav := s.v.ID, a.lastNav
+	id := s.v.ID
 	want := !a.videoRecommended(s)
 	label := onOff(want, "推荐给朋友", "取消推荐")
 	var send func() error
@@ -88,14 +92,10 @@ func (a *app) sendVideoFeedback(s *slot, action videoFeedbackAction) {
 	}
 	state.pending = true
 	a.moreOpen = false
-	pending := "正在推荐…"
-	switch {
-	case action == feedbackNotInterested:
-		pending = "正在标记不感兴趣…"
-	case !want:
-		pending = "正在取消推荐…"
+	notice := &videoFeedbackNotice{page: p, text: onOff(want, "正在推荐…", "正在取消推荐…")}
+	if action == feedbackNotInterested {
+		notice.text, notice.until = "已标记不感兴趣", a.clockNow().Add(videoFeedbackNoticeTime)
 	}
-	notice := &videoFeedbackNotice{page: p, text: pending}
 	a.feedbackNotice = notice
 	var done func(err error)
 	done = func(err error) {
@@ -106,15 +106,16 @@ func (a *app) sendVideoFeedback(s *slot, action videoFeedbackAction) {
 		if state.recommended == nil {
 			delete(a.videoFeedback, id)
 		}
-		result := "已标记不感兴趣"
-		switch {
-		case err != nil:
+		result := onOff(want, "已推荐给朋友", "已取消推荐")
+		if err != nil {
 			result = label + "没成功：" + err.Error()
 			log.Print(result)
-		case action == feedbackRecommend:
-			result = onOff(want, "已推荐给朋友", "已取消推荐")
 		}
-		notice.text, notice.until = result, a.clockNow().Add(videoFeedbackNoticeTime)
+		if action == feedbackRecommend {
+			notice.text, notice.until = result, a.clockNow().Add(videoFeedbackNoticeTime)
+		} else if err != nil {
+			a.toast = result // over whatever plays by now
+		}
 		if a.mode != modeDouyin {
 			return
 		}
@@ -125,21 +126,30 @@ func (a *app) sendVideoFeedback(s *slot, action videoFeedbackAction) {
 			if a.videoFeedback == nil {
 				a.videoFeedback = make(map[string]*videoFeedbackState)
 			}
-			a.videoFeedback[id], a.feedbackNotice = state, notice
+			a.videoFeedback[id] = state
+			if action == feedbackRecommend {
+				a.feedbackNotice = notice
+			} else {
+				a.toast = "已标记不感兴趣"
+			}
 			done(nil)
 		})
-		if err == nil && action == feedbackNotInterested && a.shownVideo() == s && a.cur() == p && a.lastNav == nav {
-			a.moveVideo(p, p.idx+1, 1, time.Now())
-		}
 	}
+	post := a.accountPost()
 	go func() {
 		err := send()
-		a.post(func() {
+		post(func() {
 			if a.videoFeedback[id] == state {
 				done(err)
 			}
 		})
 	}()
+	if action == feedbackNotInterested {
+		if !slices.Contains(a.shownInFeed(), id) {
+			a.keepShownInFeed([]string{id}) // 推荐 does not bring it again
+		}
+		a.moveVideo(p, p.idx+1, 1, time.Now())
+	}
 }
 
 func (a *app) drawVideoFeedback(c *ui.Context, p *page) {

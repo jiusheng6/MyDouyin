@@ -40,6 +40,8 @@ type fakeLiveBili struct {
 	onConnect   func(onEvent func(bili.LiveEvent))
 }
 
+func (f *fakeLiveBili) LiveAreas(context.Context) ([]bili.LiveAreaGroup, error) { return nil, nil }
+
 func (f *fakeLiveBili) LiveRecommend(_ context.Context, page int) ([]bili.LiveRoom, bool, error) {
 	if page > 1 {
 		return nil, false, nil
@@ -226,12 +228,15 @@ func TestLiveChannelsFeedSortingAndRecommendations(t *testing.T) {
 	for _, tab := range chResp.Channels {
 		gotIDs = append(gotIDs, tab.ID)
 	}
-	for _, want := range []string{"live", "all", "huya", "douyu", "bilibili", "douyin", "pandalive", "rec_bili", "rec_dy", "rec_pandalive", "group:LOL", "group:户外", "group:娱乐"} {
+	for _, want := range []string{"live", "rec_huya", "rec_douyu", "rec_bili", "rec_dy", "rec_pandalive"} {
 		if !slices.Contains(gotIDs, want) {
 			t.Fatalf("channels = %v, missing %q", gotIDs, want)
 		}
 	}
 
+	if len(gotIDs) != 9 || chResp.Channels[0].Title != "关注" || chResp.Channels[1].Title != "虎牙" {
+		t.Fatalf("duplicate platform or follow tabs: %+v", chResp.Channels)
+	}
 	// "all" sorts StateLive -> StateReplay -> StateOffline with badges and proxied covers.
 	var allFeed FeedPage
 	if code := call(t, c, "GET", "/api/v1/modes/live/feed?channel=all", nil, &allFeed); code != http.StatusOK {
@@ -257,6 +262,14 @@ func TestLiveChannelsFeedSortingAndRecommendations(t *testing.T) {
 	var liveOnly FeedPage
 	if code := call(t, c, "GET", "/api/v1/modes/live/feed?channel=live", nil, &liveOnly); code != http.StatusOK {
 		t.Fatalf("feed live HTTP %d", code)
+	}
+	if len(liveOnly.Filters) != 1 {
+		t.Fatalf("follow filters: %+v", liveOnly.Filters)
+	}
+	for _, v := range []string{"live", "all", "group:LOL", "group:户外", "group:娱乐"} {
+		if !slices.ContainsFunc(liveOnly.Filters[0].Options, func(o FilterOption) bool { return o.Value == v }) {
+			t.Errorf("missing follow option %s", v)
+		}
 	}
 	if len(liveOnly.Items) != 1 || liveOnly.Items[0].ID != "huya:660000" {
 		t.Fatalf("live tab items = %+v, want only huya:660000", liveOnly.Items)

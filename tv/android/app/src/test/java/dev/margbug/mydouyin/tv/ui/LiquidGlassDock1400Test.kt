@@ -11,7 +11,6 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsSelected
-import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasText
@@ -87,7 +86,7 @@ class LiquidGlassDock1400Test {
 
     /** The bar's own pixels. */
     private fun dock(): IntArray {
-        val image = compose.onNodeWithTag(PHONE_DOCK_TAG).captureToImage().asAndroidBitmap()
+        val image = compose.onNodeWithTag(PHONE_DOCK_TAG).capturePixels().asAndroidBitmap()
         return IntArray(image.width * image.height).also { image.getPixels(it, 0, image.width, 0, 0, image.width, image.height) }
     }
 

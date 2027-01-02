@@ -23,7 +23,7 @@ internal fun episodeSaveStates(items: List<DownloadItem>, source: Mode, id: Stri
         if (item.source != source || item.id != id) continue
         when (item.phase) {
             DownloadPhase.COMPLETED -> states[item.episodeIndex] = EpisodeSaveState.SAVED
-            DownloadPhase.ACTIVE -> states.putIfAbsent(item.episodeIndex, EpisodeSaveState.SAVING)
+            DownloadPhase.ACTIVE -> states.getOrPut(item.episodeIndex) { EpisodeSaveState.SAVING }
             DownloadPhase.FAILED -> Unit
         }
     }

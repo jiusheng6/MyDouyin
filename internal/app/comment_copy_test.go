@@ -11,7 +11,7 @@ import (
 func TestLiveCommentCopy(t *testing.T) {
 	p := stub("直播", 1)
 	s := p.list[0]
-	s.v.Live = &dy.Live{WebRID: "123"}
+	s.v.Live, s.liveEntry = &dy.Live{WebRID: "123"}, livePicked
 	a := withRoots(&app{pages: []*page{p}, signedIn: true})
 	now := time.Now()
 	chat := &liveRoomView{room: s.v.Live, signedIn: true, started: now, draft: "不要覆盖"}

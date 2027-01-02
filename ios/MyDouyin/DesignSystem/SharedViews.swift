@@ -328,3 +328,105 @@ final class GradientView: UIView {
         ])
     }
 }
+
+/// Self-sizing wrapping chip strip on narrow and wide widths alike; a chip wider than the strip is cut short.
+@MainActor
+final class ChipFlowView: UIView {
+    private var chipLabels: [UILabel] = []
+    private let horizontalSpacing: CGFloat = 6
+    private let verticalSpacing: CGFloat = 6
+    private var lastLayoutWidth: CGFloat = 0
+
+    func configure(chips: [String], font: UIFont = Theme.Font.meta(), radius: CGFloat = Theme.Radius.badge) {
+        chipLabels.forEach { $0.removeFromSuperview() }
+        chipLabels.removeAll()
+
+        for text in chips {
+            let label = InsetChipLabel()
+            label.text = text
+            label.font = font
+            label.textColor = Theme.textSecondary
+            label.backgroundColor = Theme.surfaceElevated
+            label.applyContinuousCorners(radius)
+            label.clipsToBounds = true
+            addSubview(label)
+            chipLabels.append(label)
+        }
+        setNeedsLayout()
+        invalidateIntrinsicContentSize()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let width = bounds.width
+        guard width > 0 else { return }
+
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+        var rowHeight: CGFloat = 0
+
+        for label in chipLabels {
+            let size = label.intrinsicContentSize
+            let clampedWidth = min(size.width, width)
+            if x > 0 && x + clampedWidth > width {
+                x = 0
+                y += rowHeight + verticalSpacing
+                rowHeight = 0
+            }
+            label.frame = CGRect(x: x, y: y, width: clampedWidth, height: size.height)
+            x += clampedWidth + horizontalSpacing
+            rowHeight = max(rowHeight, size.height)
+        }
+
+        if abs(width - lastLayoutWidth) > 0.5 {
+            lastLayoutWidth = width
+            invalidateIntrinsicContentSize()
+        }
+    }
+
+    override func sizeThatFits(_ size: CGSize) -> CGSize {
+        let targetWidth = size.width > 0 ? size.width : (bounds.width > 0 ? bounds.width : 310)
+        return CGSize(width: targetWidth, height: computedHeight(forWidth: targetWidth))
+    }
+
+    override var intrinsicContentSize: CGSize {
+        let width = bounds.width > 0 ? bounds.width : 310
+        return CGSize(width: UIView.noIntrinsicMetric, height: computedHeight(forWidth: width))
+    }
+
+    private func computedHeight(forWidth width: CGFloat) -> CGFloat {
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+        var rowHeight: CGFloat = 0
+
+        for label in chipLabels {
+            let size = label.intrinsicContentSize
+            let clampedWidth = min(size.width, width)
+            if x > 0 && x + clampedWidth > width {
+                x = 0
+                y += rowHeight + verticalSpacing
+                rowHeight = 0
+            }
+            x += clampedWidth + horizontalSpacing
+            rowHeight = max(rowHeight, size.height)
+        }
+        return chipLabels.isEmpty ? 0 : y + rowHeight
+    }
+}
+
+@MainActor
+private final class InsetChipLabel: UILabel {
+    private let insets = UIEdgeInsets(top: 4, left: 8, bottom: 4, right: 8)
+
+    override func drawText(in rect: CGRect) {
+        super.drawText(in: rect.inset(by: insets))
+    }
+
+    override var intrinsicContentSize: CGSize {
+        let base = super.intrinsicContentSize
+        return CGSize(
+            width: base.width + insets.left + insets.right,
+            height: base.height + insets.top + insets.bottom
+        )
+    }
+}

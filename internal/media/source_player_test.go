@@ -47,6 +47,7 @@ func TestSourceReaderFallback(t *testing.T) {
 	}{
 		{errors.New("video: Media Foundation could not play the video (error 4, 0xc00d5212)"), true},
 		{errors.New("video: cannot open: 0XC00D36B4"), true},
+		{errors.New("media: ReadSample failed (0xc00d3e8c)"), true},
 		{errors.New("0xc00d52120"), false},
 		{errors.New("0xc00d0035"), false},
 		{nil, false},
@@ -166,6 +167,35 @@ func TestSourcePlayerCloseDuringDecode(t *testing.T) {
 		case <-d.closed:
 		default:
 			t.Fatal("reader still open after Next returned")
+		}
+	})
+}
+
+// Live.Close detaches the player. That ends the built-in decoder, which holds
+// the lock its Close takes for as long as it streams (#1997).
+func TestSourcePlayerDetachEndsTheStream(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		d := &sourceClip{closed: make(chan struct{})}
+		p, err := NewSourcePlayer(d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ended := false
+		p.stream = func(stop <-chan struct{}, _ chan<- sourceFrame) {
+			<-stop
+			ended = true
+		}
+		tt := ui.NewTester(func(c *ui.Context) { p.Draw(c).Fill() }, 4, 4)
+		tt.Frame()
+		release := p.Detach()
+		release()
+		<-d.closed
+		if !ended {
+			t.Fatal("closed the decoder while it streamed")
+		}
+		if p.Detach() != nil {
+			t.Fatal("detached twice")
 		}
 	})
 }

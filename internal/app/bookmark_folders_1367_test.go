@@ -259,7 +259,7 @@ func TestDouyinCollectPopoverLocalFolder1367(t *testing.T) {
 
 // 清屏 hides the rail with its 收藏 and 更多, so the bar has the local
 // folders too: signed out, for a video, a 图文 post and TikTok, wide or
-// narrow (#1367).
+// narrow (#1367). With the rail there, a narrow bar has it in 更多.
 func TestShortVideoBarLocalFolder1367(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -288,6 +288,9 @@ func TestShortVideoBarLocalFolder1367(t *testing.T) {
 					}
 					if _, rail := tt.Find("收藏"); rail == clear {
 						t.Fatalf("the rail shows = %v", rail)
+					}
+					if tc.name == "douyin" && w == 520 && !clear { // no room, and the rail has 收藏 (#2028)
+						openBarMore(t, tt)
 					}
 					b, ok := tt.Find("选择本地收藏夹")
 					if !ok || b.X < 0 || b.X+b.W > float32(w) {

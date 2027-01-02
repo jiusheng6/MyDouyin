@@ -833,6 +833,7 @@ func (c *Client) VideoDetail(ctx context.Context, bvid string) (VideoDetail, err
 					Arc   struct {
 						Pic      string `json:"pic"`
 						Duration int64  `json:"duration"`
+						PubDate  int64  `json:"pubdate"`
 					} `json:"arc"`
 				} `json:"episodes"`
 			} `json:"sections"`
@@ -874,7 +875,12 @@ func (c *Client) VideoDetail(ctx context.Context, bvid string) (VideoDetail, err
 				if ep.BVID == "" {
 					continue
 				}
+				var pub time.Time
+				if ep.Arc.PubDate > 0 {
+					pub = time.Unix(ep.Arc.PubDate, 0)
+				}
 				sn.Episodes = append(sn.Episodes, SeasonEpisode{
+					PubDate:  pub,
 					AID:      ep.AID,
 					BVID:     ep.BVID,
 					CID:      ep.CID,

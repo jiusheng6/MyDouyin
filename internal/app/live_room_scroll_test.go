@@ -29,7 +29,7 @@ func liveScrollMessages(first, n int) []dy.LiveMessage {
 func liveScrollRoom(below bool) (*app, *liveRoomView, *ui.Tester) {
 	p := stub("直播", 2)
 	s := p.list[0]
-	s.v.Live = &dy.Live{WebRID: "123"}
+	s.v.Live, s.liveEntry = &dy.Live{WebRID: "123"}, livePicked
 	a := withRoots(&app{pages: []*page{p}, signedIn: true, dmOff: true, commentsBelow: below})
 	chat := &liveRoomView{room: s.v.Live, signedIn: true, started: time.Now()}
 	a.liveChat = chat

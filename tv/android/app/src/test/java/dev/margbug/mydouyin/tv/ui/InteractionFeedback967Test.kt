@@ -86,7 +86,7 @@ class InteractionFeedback967Test {
                     }
                 }
                 "/api/v1/settings" -> MockResponse().addHeader("Connection", "close").setBody(request.body.readUtf8())
-                "/api/v1/modes/douyin/comments" -> MockResponse().addHeader("Connection", "close").setBody(CoreJson.encodeToString(CommentPage(listOf(Comment("a", author = "甲", text = "普通评论", likeCount = 3)))))
+                "/api/v1/modes/douyin/comments" -> MockResponse().addHeader("Connection", "close").setBody(CoreJson.encodeToString(CommentPage(listOf(Comment("a", author = "甲", text = "普通评论", likeCount = 3)), canLike = true)))
                 "/api/v1/modes/douyin/comments/like" -> MockResponse().addHeader("Connection", "close").setBody(CoreJson.encodeToString(CommentLikeResult(liked = !request.body.readUtf8().contains("\"like\":false"))))
                 else -> MockResponse().addHeader("Connection", "close").setBody("{}")
             }

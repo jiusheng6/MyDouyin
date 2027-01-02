@@ -76,6 +76,7 @@ type mp4Split struct {
 	mu        sync.Mutex
 	blocks    map[int64]*mp4Block
 	recent    []int64 // the indexes in blocks, least recently read first
+	whole     bool    // fetch every block, read or not (fetchWhole)
 }
 
 type mp4Block struct {
@@ -601,8 +602,12 @@ func (s *mp4Split) soundPast(index int64) {
 }
 
 // dropLocked lets go of the least recently read blocks past mp4SplitKeep
-// that both readers are done with, and of any past mp4SplitKeepApart.
+// that both readers are done with, and of any past mp4SplitKeepApart. A file
+// fetched whole stays.
 func (s *mp4Split) dropLocked() {
+	if s.whole {
+		return
+	}
 	for len(s.recent) > mp4SplitKeep {
 		i := slices.IndexFunc(s.recent, func(index int64) bool {
 			b := s.blocks[index]
@@ -624,8 +629,41 @@ func (s *mp4Split) nearlyIn(index int64, block *mp4Block) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	block.soon = true
-	if block.read {
+	if s.whole {
+		s.fetchNextLocked()
+	} else if block.read {
 		s.startLocked(index + 1)
+	}
+}
+
+// fetchWhole downloads the rest of a file that fits in mp4SplitKeepApart, one
+// block after the other, and keeps it. Otherwise each block is a request made
+// only some seconds of play before it is needed, and both readers stand still
+// for as long as the CDN takes to answer one (#1997).
+func (s *mp4Split) fetchWhole() {
+	if s.total-int64(len(s.head)) > mp4SplitKeepApart*mp4SplitBlock {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.whole {
+		s.whole = true
+		s.fetchNextLocked()
+	}
+}
+
+// fetchNextLocked starts the first block missing, unless one before it is
+// still coming in.
+func (s *mp4Split) fetchNextLocked() {
+	for i := int64(0); ; i++ {
+		block := s.blocks[i]
+		if block == nil {
+			s.startLocked(i)
+			return
+		}
+		if !block.soon {
+			return
+		}
 	}
 }
 

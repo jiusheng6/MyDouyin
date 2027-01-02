@@ -58,10 +58,14 @@ internal val LIVE_LANDSCAPE_MAX_SIDEBAR_DP = 440.dp
 internal val LIVE_LANDSCAPE_MIN_STAGE_DP = 260.dp
 internal val LIVE_LANDSCAPE_DIVIDER_WIDTH = 14.dp
 internal val LIVE_SIDE_BY_SIDE_MIN_WIDTH = 540.dp
+internal val VIDEO_SIDE_BY_SIDE_MIN_WIDTH = 700.dp
 
-/** Landscape live rooms use a PC-style video-left / chat-right split when wide enough (#1247). */
-internal fun isLiveSideBySide(live: Boolean, station: Boolean, width: Dp, height: Dp): Boolean =
-    live && !station && width > height && width >= LIVE_SIDE_BY_SIDE_MIN_WIDTH
+/**
+ * The PC-style split when wide enough: a live room's chat beside it on any landscape screen (#1247), a video's 简介 and
+ * 评论 on a tablet alone (#1937, iOS `.landscapeSplit`), since a landscape phone shows the video full screen.
+ */
+internal fun isSideBySide(live: Boolean, station: Boolean, tablet: Boolean, width: Dp, height: Dp): Boolean =
+    !station && width > height && if (live) width >= LIVE_SIDE_BY_SIDE_MIN_WIDTH else tablet && width >= VIDEO_SIDE_BY_SIDE_MIN_WIDTH
 
 internal fun clampPortraitLiveRatio(ratio: Float): Float =
     if (ratio.isFinite()) ratio.coerceIn(LIVE_PORTRAIT_MIN_RATIO, LIVE_PORTRAIT_MAX_RATIO) else 0.5f
@@ -97,13 +101,17 @@ internal fun liveLandscapeSidebarWidth(totalWidth: Dp, customRatio: Float?): Dp 
     return (totalWidth * ratio).coerceIn(minAllowed, maxAllowed)
 }
 
-/** Persisted split proportions and sidebar visibility for Android phone/tablet live rooms (#1247). */
+/** Persisted split proportions and sidebar visibility for Android phone/tablet live rooms (#1247) and tablet videos (#1937). */
 internal class PhoneLiveLayoutPrefs(private val prefs: SharedPreferences) {
     var portraitStageRatio by mutableStateOf(readRatio(KEY_PORTRAIT_RATIO, ::clampPortraitLiveRatio))
         private set
     var landscapeSidebarRatio by mutableStateOf(readRatio(KEY_LANDSCAPE_SIDEBAR_RATIO, ::clampLandscapeSidebarRatio))
         private set
     var landscapeSidebarOpen by mutableStateOf(prefs.getBoolean(KEY_LANDSCAPE_SIDEBAR_OPEN, true))
+        private set
+
+    /** A video's own, so that folding away a live room's chat leaves 简介 and 评论 beside videos (#1937). */
+    var videoSidebarOpen by mutableStateOf(prefs.getBoolean(KEY_VIDEO_SIDEBAR_OPEN, true))
         private set
 
     fun updatePortraitRatio(ratio: Float) {
@@ -134,6 +142,12 @@ internal class PhoneLiveLayoutPrefs(private val prefs: SharedPreferences) {
         prefs.edit().putBoolean(KEY_LANDSCAPE_SIDEBAR_OPEN, open).apply()
     }
 
+    fun updateVideoSidebarOpen(open: Boolean) {
+        if (videoSidebarOpen == open) return
+        videoSidebarOpen = open
+        prefs.edit().putBoolean(KEY_VIDEO_SIDEBAR_OPEN, open).apply()
+    }
+
     private fun readRatio(key: String, clamp: (Float) -> Float): Float? {
         if (!prefs.contains(key)) return null
         val raw = prefs.getFloat(key, -1f)
@@ -144,6 +158,7 @@ internal class PhoneLiveLayoutPrefs(private val prefs: SharedPreferences) {
         private const val KEY_PORTRAIT_RATIO = "portrait_stage_ratio"
         private const val KEY_LANDSCAPE_SIDEBAR_RATIO = "landscape_sidebar_ratio"
         private const val KEY_LANDSCAPE_SIDEBAR_OPEN = "landscape_sidebar_open"
+        private const val KEY_VIDEO_SIDEBAR_OPEN = "video_sidebar_open"
 
         fun from(context: Context): PhoneLiveLayoutPrefs =
             PhoneLiveLayoutPrefs(context.applicationContext.getSharedPreferences(PHONE_LIVE_LAYOUT_PREFS, Context.MODE_PRIVATE))
@@ -154,7 +169,7 @@ internal class PhoneLiveLayoutPrefs(private val prefs: SharedPreferences) {
 internal fun rememberPhoneLiveLayoutPrefs(context: Context): PhoneLiveLayoutPrefs =
     remember(context.applicationContext) { PhoneLiveLayoutPrefs.from(context) }
 
-/** Draggable split divider shared by portrait (top/bottom) and landscape (left/right) live layouts. */
+/** Draggable split divider shared by portrait (top/bottom) and landscape (left/right) layouts. */
 @Composable
 internal fun LiveSplitHandle(
     verticalDrag: Boolean,

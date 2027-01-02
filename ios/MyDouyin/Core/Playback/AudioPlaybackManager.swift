@@ -7,7 +7,7 @@ import UIKit
 /// progress, handles Shadowrocket loopback bypass / audio hardware interruptions / foreground
 /// recovery, and advances to the next episode unless the sleep timer has run out.
 @MainActor
-final class AudioPlaybackManager: AudioPlaybackControlling {
+final class AudioPlaybackManager: AudioPlaybackControlling, NowPlayingSource {
     static let shared = AudioPlaybackManager(store: .shared)
     static let progressInterval: TimeInterval = 10
 
@@ -206,7 +206,7 @@ final class AudioPlaybackManager: AudioPlaybackControlling {
         let target = max(0, seconds)
         player.seek(to: CMTime(seconds: Double(target), preferredTimescale: 600))
         publish(currentSec: target)
-        updateNowPlaying()
+        publishNowPlaying()
     }
 
     func selectEpisode(index: Int) {
@@ -223,7 +223,7 @@ final class AudioPlaybackManager: AudioPlaybackControlling {
         self.speed = PlaybackMath.clampedRate(speed)
         if isPlaying { player.rate = self.speed }
         publish()
-        updateNowPlaying()
+        publishNowPlaying()
     }
 
     func stop() {
@@ -350,7 +350,7 @@ final class AudioPlaybackManager: AudioPlaybackControlling {
             player.playImmediately(atRate: speed)
         }
         publish(currentSec: resume)
-        updateNowPlaying()
+        publishNowPlaying()
     }
 
     // MARK: - Recovery & Hardware Handling
@@ -359,7 +359,7 @@ final class AudioPlaybackManager: AudioPlaybackControlling {
         guard offlineSession == nil, card != nil, retryCount < 2 else {
             isPlaying = false
             publish()
-            updateNowPlaying()
+            publishNowPlaying()
             Self.showError(item?.error?.localizedDescription ?? "音频播放中断")
             return
         }
@@ -446,7 +446,7 @@ final class AudioPlaybackManager: AudioPlaybackControlling {
         NowPlayingOwner.claim(self)
         player.playImmediately(atRate: speed)
         publish()
-        updateNowPlaying()
+        publishNowPlaying()
     }
 
     private func pause() {
@@ -454,7 +454,7 @@ final class AudioPlaybackManager: AudioPlaybackControlling {
         player.pause()
         reportProgress(flush: true)
         publish()
-        updateNowPlaying()
+        publishNowPlaying()
     }
 
     private func trackEnded() {
@@ -467,7 +467,7 @@ final class AudioPlaybackManager: AudioPlaybackControlling {
         } else {
             isPlaying = false
             publish()
-            updateNowPlaying()
+            publishNowPlaying()
         }
     }
 
@@ -570,7 +570,7 @@ final class AudioPlaybackManager: AudioPlaybackControlling {
 
     // MARK: - Lock screen
 
-    private func updateNowPlaying() {
+    func publishNowPlaying() {
         guard NowPlayingOwner.owns(self), let track = store.activeAudio else { return }
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: track.trackTitle,
@@ -593,7 +593,7 @@ final class AudioPlaybackManager: AudioPlaybackControlling {
         Task { [weak self] in
             guard let image = try? await ImagePipeline.shared.image(for: url), let self, self.artworkURL == url else { return }
             self.artwork = Self.nowPlayingArtwork(image)
-            self.updateNowPlaying()
+            self.publishNowPlaying()
         }
     }
 

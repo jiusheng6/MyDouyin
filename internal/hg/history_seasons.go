@@ -2,6 +2,7 @@ package hg
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -13,6 +14,29 @@ func seasonBase(title string) (string, bool) {
 	title = strings.TrimSpace(title)
 	base := seasonSuffix.ReplaceAllString(title, "")
 	return strings.Trim(strings.TrimSpace(base), "《》"), base != title
+}
+
+// NewestSeasonAfter is the newest season of a drama after season id for which
+// out holds. seasons come in the server's order, which keeps a side story, as
+// 逆命归来 of 聚宝仙盆, after the seasons that come out later: taken for the
+// newest, it hid seasons 19 and 20 (#1920). So the last one whose title has its
+// season goes before a later one without.
+func NewestSeasonAfter(seasons []Season, id string, out func(Season) bool) (Season, bool) {
+	cur := slices.IndexFunc(seasons, func(s Season) bool { return strings.TrimSpace(s.SeriesID) == id })
+	if cur < 0 {
+		return Season{}, false
+	}
+	var newest Season
+	numbered := false
+	for _, s := range seasons[cur+1:] {
+		if s.SeriesID == "" || !out(s) {
+			continue
+		}
+		if _, named := seasonBase(s.Title); named || !numbered {
+			newest, numbered = s, named
+		}
+	}
+	return newest, newest.SeriesID != ""
 }
 
 // FavoriteResumes maps original shelf IDs to the newest watched season.

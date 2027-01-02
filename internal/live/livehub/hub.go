@@ -585,6 +585,7 @@ func (h *Hub) CheckStatuses(ctx context.Context, channels []live.Channel) map[st
 								Cover:      info.Cover,
 								Avatar:     faces[info.UID],
 								State:      mapBiliLiveState(info.LiveStatus),
+								StartedAt:  live.StartClock(info.LiveTime, 8),
 								CheckedAt:  now,
 							}
 							continue
@@ -686,6 +687,7 @@ func (p *douyuProvider) CheckStatus(ctx context.Context, roomID string) (live.Ro
 		Cover:      st.Cover,
 		Avatar:     st.Avatar,
 		State:      mapStateString(st.State),
+		StartedAt:  st.StartedAt,
 		CheckedAt:  st.CheckedAt,
 	}, nil
 }
@@ -802,6 +804,7 @@ func (p *biliProvider) CheckStatus(ctx context.Context, roomID string) (live.Roo
 		Cover:      rm.Cover,
 		Avatar:     rm.Face,
 		State:      mapBiliLiveState(rm.LiveStatus),
+		StartedAt:  live.StartClock(rm.LiveTime, 8),
 		CheckedAt:  time.Now(),
 	}, nil
 }
@@ -822,9 +825,13 @@ func (p *biliProvider) ResolveStream(ctx context.Context, req live.StreamRequest
 	} else if !req.AutoHighest {
 		qn = 400
 	}
-	pb, err := p.h.bili.LivePlayURL(ctx, rid, qn)
+	pb, err := bili.PlayLiveRoom(ctx, p.h.bili, rid, qn)
 	if err != nil {
 		return live.StreamPlan{}, err
+	}
+	var anchorID string
+	if pb.UID > 0 {
+		anchorID = strconv.FormatInt(pb.UID, 10)
 	}
 	state := mapBiliLiveState(pb.LiveStatus)
 	realStr := strconv.FormatInt(pb.RoomID, 10)
@@ -840,6 +847,8 @@ func (p *biliProvider) ResolveStream(ctx context.Context, req live.StreamRequest
 			RealRoomID: realStr,
 			Title:      pb.Title,
 			Anchor:     pb.UName,
+			AnchorID:   anchorID,
+			Avatar:     pb.Face,
 			Category:   pb.AreaName,
 			State:      state,
 			Referer:    referer,
@@ -904,6 +913,8 @@ func (p *biliProvider) ResolveStream(ctx context.Context, req live.StreamRequest
 		RealRoomID: realStr,
 		Title:      pb.Title,
 		Anchor:     pb.UName,
+		AnchorID:   anchorID,
+		Avatar:     pb.Face,
 		Category:   pb.AreaName,
 		State:      live.StateLive,
 		FlvURL:     flvURL,
@@ -1070,8 +1081,21 @@ func (p *douyinProvider) CheckStatus(ctx context.Context, roomID string) (live.R
 		Cover:      v.Cover,
 		Avatar:     v.Avatar,
 		State:      live.StateLive,
+		StartedAt:  douyinStartedAt(realID),
 		CheckedAt:  time.Now(),
 	}, nil
+}
+
+// douyinStartedAt is when a Douyin broadcast began. The web API leaves its
+// create_time 0, but each broadcast is a room of its own, whose ID holds the
+// second it was made in its upper half: 7 to 73 s before the create_time the
+// share page gives, on ten rooms on air (2026-12-31).
+func douyinStartedAt(roomID string) time.Time {
+	id, _ := strconv.ParseInt(roomID, 10, 64)
+	if sec := id >> 32; sec > 1_400_000_000 { // not a web_rid, nor a made-up ID
+		return time.Unix(sec, 0)
+	}
+	return time.Time{}
 }
 
 func (p *douyinProvider) ResolveStream(ctx context.Context, req live.StreamRequest) (live.StreamPlan, error) {

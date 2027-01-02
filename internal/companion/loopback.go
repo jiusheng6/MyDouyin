@@ -2,6 +2,8 @@ package companion
 
 import (
 	"bytes"
+	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -139,6 +141,31 @@ func (g *grantScanner) Read(p []byte) (int, error) {
 	return n, err
 }
 
+// RefuseEmptyRange fails a GET answer that names a range of a file but has no
+// byte of it, as a netdisk gives for a link gone stale (#1127, #2003). Its
+// length may be unsaid, and a Go server sending such an answer on writes
+// Content-Length: 0 beside the Content-Range, which a player takes for a file
+// it cannot read rather than an error to try again after.
+func RefuseEmptyRange(resp *http.Response) error {
+	if resp.Request == nil || resp.Request.Method != http.MethodGet || resp.ContentLength > 0 || resp.Header.Get("Content-Range") == "" ||
+		resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {
+		return nil
+	}
+	first := make([]byte, 1)
+	if _, err := io.ReadFull(resp.Body, first); err != nil {
+		resp.Body.Close()
+		if err == io.EOF {
+			err = errors.New("empty body")
+		}
+		return fmt.Errorf("HTTP %d for %q: %w", resp.StatusCode, resp.Header.Get("Content-Range"), err)
+	}
+	resp.Body = struct {
+		io.Reader
+		io.Closer
+	}{io.MultiReader(bytes.NewReader(first), resp.Body), resp.Body}
+	return nil
+}
+
 // loopback relays a device's request under <engine>/_loopback/<port>/ to
 // that port on 127.0.0.1, headers (Range, Referer, Cookie) and query as
 // sent, if the engine handed the device that port.
@@ -170,6 +197,9 @@ func (s *Server) loopback(w http.ResponseWriter, r *http.Request, device string)
 			pr.Out.Header.Set("Accept-Encoding", "identity")
 		},
 		ModifyResponse: func(resp *http.Response) error {
+			if err := RefuseEmptyRange(resp); err != nil {
+				return err
+			}
 			s.grantFrom(device, resp, true)
 			return nil
 		},

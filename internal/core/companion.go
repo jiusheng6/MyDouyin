@@ -30,6 +30,7 @@ import (
 	"douyin/internal/plugin"
 	"douyin/internal/securestore"
 	"douyin/internal/tvbox"
+	"douyin/internal/yt"
 )
 
 // companionState is the TV's side of the desktop companion: the client, its
@@ -569,6 +570,8 @@ type companionDesktopSettings struct {
 	FQTTS        json.RawMessage `json:"fqTTS,omitempty"`
 	// PluginMarketURLs are the desktop's own plugin-market sources (syncMarketSources).
 	PluginMarketURLs []string `json:"pluginMarketURLs,omitempty"`
+	YouTubeLanguage  string   `json:"youtubeLanguage,omitempty"`
+	YouTubeRegion    string   `json:"youtubeRegion,omitempty"`
 }
 
 type companionSnapshot struct {
@@ -1237,6 +1240,8 @@ func parseDesktopSettings(raw []byte) (companionDesktopSettings, error) {
 		TTS              json.RawMessage `json:"tts"`
 		FQTTS            json.RawMessage `json:"fqTTS"`
 		PluginMarketURLs []string        `json:"pluginMarketURLs"`
+		YouTubeLanguage  string          `json:"youtubeLanguage"`
+		YouTubeRegion    string          `json:"youtubeRegion"`
 	}
 	if err := json.Unmarshal(raw, &d); err != nil {
 		return companionDesktopSettings{}, errors.New("电脑设置读不出来")
@@ -1249,6 +1254,8 @@ func parseDesktopSettings(raw []byte) (companionDesktopSettings, error) {
 		TTS:              nonNullRawJSON(d.TTS),
 		FQTTS:            nonNullRawJSON(d.FQTTS),
 		PluginMarketURLs: normalizeMarketSources(d.PluginMarketURLs),
+		YouTubeLanguage:  d.YouTubeLanguage,
+		YouTubeRegion:    d.YouTubeRegion,
 	}, nil
 }
 
@@ -1265,6 +1272,13 @@ func (c *Core) applyDesktopSettings(ds companionDesktopSettings, clearManagedPro
 		}
 		if ds.TikTokRegion != "" {
 			patch["tiktokRegion"] = ds.TikTokRegion
+		}
+		// 自动 comes along too; a code a newer desktop offers is left out.
+		if yt.HasLocale(yt.Languages, ds.YouTubeLanguage) {
+			patch["youtubeLanguage"] = ds.YouTubeLanguage
+		}
+		if yt.HasLocale(yt.Regions, ds.YouTubeRegion) {
+			patch["youtubeRegion"] = ds.YouTubeRegion
 		}
 		if len(ds.DanmakuBlock) > 0 {
 			patch["danmakuBlock"] = ds.DanmakuBlock

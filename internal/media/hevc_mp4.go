@@ -8,7 +8,10 @@ import (
 	"image"
 	"io"
 	"os"
+	"runtime"
+	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -27,6 +30,11 @@ type hevcMP4 struct {
 	dec                   hevc.Decoder
 	pending               []*hevc.Picture
 	input, output, target int
+	end                   int          // the sample decoding stops before, a keyframe or the last
+	shown                 []int        // each sample's place in display order, nil if not known
+	top                   uint8        // the highest temporal layer, which no other refers to
+	drop                  bool         // leave out the pictures of top
+	fast                  *atomic.Bool // stream sets drop from it: playing at 2x or over
 	buf                   []byte
 }
 
@@ -37,18 +45,22 @@ func openHEVCMP4(path string) (*hevcMP4, error) {
 	if err != nil {
 		return nil, err
 	}
-	d := &hevcMP4{file: f}
+	d := &hevcMP4{file: f, fast: new(atomic.Bool)}
 	if err := d.index(); err != nil {
 		f.Close()
 		return nil, err
 	}
-	d.dec.FrameSizeLimit(2048 * 1152)
-	d.dec.Threads(4)
+	d.limit()
 	if _, err := d.Seek(0); err != nil {
 		f.Close()
 		return nil, err
 	}
 	return d, nil
+}
+
+func (d *hevcMP4) limit() {
+	d.dec.FrameSizeLimit(2048 * 1152)
+	d.dec.Threads(4)
 }
 
 func (d *hevcMP4) index() error {
@@ -126,9 +138,44 @@ func (d *hevcMP4) index() error {
 			}
 			d.keys = append(d.keys, k)
 		}
+		d.shown = hevcShown(box("ctts"), len(sizes), int64(be(stts[12:])))
+		if len(d.meta.SPS) > 0 && len(d.meta.SPS[0]) > 2 {
+			d.top = d.meta.SPS[0][2] >> 1 & 7 // sps_max_sub_layers_minus1
+		}
 		return nil
 	}
 	return errHEVCTrack
+}
+
+// hevcShown is where each of n samples, step apart, comes in display order by
+// their composition offsets, nil when that is not one sample in each place.
+func hevcShown(ctts []byte, n int, step int64) []int {
+	if len(ctts) < 8 || step <= 0 {
+		return nil
+	}
+	at := make([]int64, 0, n)
+	for e := ctts[8:]; len(e) >= 8; e = e[8:] {
+		count, offset := binary.BigEndian.Uint32(e), int64(int32(binary.BigEndian.Uint32(e[4:])))
+		if uint64(count) > uint64(n-len(at)) {
+			return nil
+		}
+		for range count {
+			at = append(at, int64(len(at))*step+offset)
+		}
+	}
+	if len(at) != n || n == 0 {
+		return nil
+	}
+	first := slices.Min(at)
+	shown, taken := make([]int, n), make([]bool, n)
+	for i, t := range at {
+		k := (t - first) / step
+		if (t-first)%step != 0 || k >= int64(n) || taken[k] {
+			return nil
+		}
+		shown[i], taken[k] = int(k), true
+	}
+	return shown
 }
 
 func (d *hevcMP4) Seek(at time.Duration) (time.Duration, error) {
@@ -140,17 +187,25 @@ func (d *hevcMP4) Seek(at time.Duration) (time.Duration, error) {
 		}
 		key = k
 	}
-	d.input, d.output = key, key
-	d.pending = nil
+	if err := d.start(key); err != nil {
+		return 0, err
+	}
+	return time.Duration(d.target) * d.step, nil
+}
+
+// start has the decoder begin at key, a keyframe.
+func (d *hevcMP4) start(key int) error {
+	d.input, d.output, d.end = key, key, len(d.samples)
+	d.pending, d.drop = nil, false
 	d.dec.Reset()
 	for _, set := range [][][]byte{d.meta.VPS, d.meta.SPS, d.meta.PPS} {
 		for _, raw := range set {
 			if err := d.decode(raw); err != nil {
-				return 0, err
+				return err
 			}
 		}
 	}
-	return time.Duration(d.target) * d.step, nil
+	return nil
 }
 
 func (d *hevcMP4) decode(raw []byte) error {
@@ -158,18 +213,22 @@ func (d *hevcMP4) decode(raw []byte) error {
 	if !ok {
 		return errHEVCTrack
 	}
+	if d.drop && nal.Type.IsVCL() && nal.TemporalID == d.top {
+		return nil
+	}
+	nal.Tag = uint64(max(0, d.input-1))
 	pics, err := d.dec.DecodeNAL(nal)
 	d.pending = append(d.pending, pics...)
 	return err
 }
 
 func (d *hevcMP4) readSample() error {
-	if d.input == len(d.samples) {
+	if d.input == d.end {
 		d.pending = d.dec.Flush()
 		d.input++
 		return nil
 	}
-	if d.input > len(d.samples) {
+	if d.input > d.end {
 		return io.EOF
 	}
 	s := d.samples[d.input]
@@ -211,56 +270,161 @@ func (d *hevcMP4) Next() (ui.VideoFrame, error) {
 	return ui.VideoFrame{Image: hevcRGBA(p), Duration: d.step}, nil
 }
 
-// Bursts of expensive pictures around scene changes can exhaust a second
-// of video. Queue the decoded 4:2:0 planes (about 107 MiB at 1080p), and
-// convert in display order. Only the decoder goroutine touches its pool.
+// The decoder runs on one core unless the stream has wavefronts, which
+// Hongguo's has not: about 70 pictures a second of 1080p on a 2024 laptop, half
+// that in busy scenes, where 2x needs 60. So hevcWorkers decoders each take
+// every hevcWorkers-th run between IDR pictures, which refer to nothing outside
+// it (#1992). Each queues up to hevcAhead 4:2:0 pictures, 3 MiB at 1080p, which
+// are converted in display order. From 2x on, they leave out the top temporal
+// layer, every other picture: as many a second still show as at 1x.
+const hevcAhead = 24
+
+var hevcWorkers = min(3, max(1, runtime.GOMAXPROCS(0)/2))
+
+type hevcWorker struct {
+	d        *hevcMP4
+	pictures chan hevcOutput
+	recycle  chan *hevc.Picture // back to d's pool, which only its goroutine touches
+}
+
+// hevcOutput is a picture and the place after its own in display order, or why
+// the run has no more: io.EOF at its end.
+type hevcOutput struct {
+	*hevc.Picture
+	next int
+	err  error
+}
+
 func (d *hevcMP4) stream(stop <-chan struct{}, frames chan<- sourceFrame) {
-	const ahead = 36
-	pictures := make(chan *hevc.Picture, ahead)
-	recycle := make(chan *hevc.Picture, ahead+1)
+	runs, shown := d.runs(), max(d.output, d.target)
+	workers := make([]hevcWorker, min(hevcWorkers, len(runs)))
 	var wg sync.WaitGroup
-	var err error
-	wg.Go(func() {
-		defer close(pictures)
-		for {
-			select {
-			case <-stop:
-				return
-			default:
-			}
-			for len(recycle) > 0 {
-				(<-recycle).Release()
-			}
-			p, e := d.nextPicture()
-			if e != nil {
-				err = e
-				return
-			}
-			select {
-			case <-stop:
-				return
-			case pictures <- p:
-			}
-		}
-	})
 	defer wg.Wait()
-	for p := range pictures {
-		f := ui.VideoFrame{Image: hevcRGBA(p), Duration: d.step}
-		// Recycling is optional. Never wait for a decoder that has exited.
-		select {
-		case recycle <- p:
-		default:
+	for i := range workers {
+		w := hevcWorker{d, make(chan hevcOutput, hevcAhead), make(chan *hevc.Picture, hevcAhead+1)}
+		if i > 0 {
+			w.d = &hevcMP4{file: d.file, meta: d.meta, samples: d.samples, step: d.step, shown: d.shown, top: d.top, fast: d.fast}
+			w.d.limit()
 		}
+		workers[i] = w
+		wg.Go(func() {
+			for r := i; r < len(runs); r += len(workers) {
+				if !w.decode(runs[r], r > 0, stop) {
+					return
+				}
+			}
+		})
+	}
+	send := func(f sourceFrame) bool {
 		select {
 		case <-stop:
-			return
-		case frames <- sourceFrame{VideoFrame: f}:
+			return false
+		case frames <- f:
+			return true
 		}
 	}
-	select {
-	case <-stop:
-	case frames <- sourceFrame{err: err}:
+	for r := range runs {
+		w := workers[r%len(workers)]
+		for {
+			var p hevcOutput
+			select {
+			case <-stop:
+				return
+			case p = <-w.pictures:
+			}
+			if p.err == io.EOF {
+				break
+			}
+			if p.err != nil {
+				send(sourceFrame{err: p.err})
+				return
+			}
+			// One also takes the time of those left out before it.
+			f := ui.VideoFrame{Image: hevcRGBA(p.Picture), Duration: time.Duration(p.next-shown) * d.step}
+			shown = p.next
+			// Recycling is optional. Never wait for a decoder that has exited.
+			select {
+			case w.recycle <- p.Picture:
+			default:
+			}
+			if !send(sourceFrame{VideoFrame: f}) {
+				return
+			}
+		}
 	}
+	send(sourceFrame{err: io.EOF})
+}
+
+// decode queues the pictures of run, which the decoder is already in unless
+// restart, and reports whether to go on to the next one.
+func (w hevcWorker) decode(run [2]int, restart bool, stop <-chan struct{}) bool {
+	var err error
+	if restart {
+		w.d.target = run[0]
+		err = w.d.start(run[0])
+	}
+	w.d.end = run[1]
+	for {
+		select {
+		case <-stop:
+			return false
+		default:
+		}
+		for len(w.recycle) > 0 {
+			(<-w.recycle).Release()
+		}
+		var out hevcOutput
+		if err == nil {
+			w.d.drop = w.d.fast.Load() && w.d.shown != nil && w.d.top > 0
+			out.Picture, err = w.d.nextPicture()
+			out.next = w.d.output
+		}
+		out.err = err
+		select {
+		case <-stop:
+			return false
+		case w.pictures <- out:
+		}
+		if err != nil {
+			return err == io.EOF
+		}
+	}
+}
+
+// runs are the samples left to decode, from the one the decoder is at, split
+// before each IDR picture. The pictures after another kind of keyframe may
+// refer to ones before it.
+func (d *hevcMP4) runs() [][2]int {
+	var runs [][2]int
+	from := d.input
+	for _, k := range d.keys {
+		if k > from && d.idr(k) {
+			runs = append(runs, [2]int{from, k})
+			from = k
+		}
+	}
+	return append(runs, [2]int{from, len(d.samples)})
+}
+
+// idr reports whether sample i begins with an IDR picture, past any
+// parameter sets and SEI.
+func (d *hevcMP4) idr(i int) bool {
+	s, n := d.samples[i], uint64(d.meta.NALLengthSize)
+	for at := uint64(0); at+n < s.size; {
+		b := make([]byte, n+1)
+		if _, err := d.file.ReadAt(b, int64(s.offset+at)); err != nil {
+			return false
+		}
+		if t := hevc.NALType(b[n] >> 1 & 0x3f); t.IsVCL() {
+			return t.IsIDR()
+		}
+		var size uint64
+		for _, v := range b[:n] {
+			size = size<<8 | uint64(v)
+		}
+		at += n + size
+	}
+	return false
 }
 
 func (d *hevcMP4) nextPicture() (*hevc.Picture, error) {
@@ -272,6 +436,9 @@ func (d *hevcMP4) nextPicture() (*hevc.Picture, error) {
 		}
 		p := d.pending[0]
 		d.pending = d.pending[1:]
+		if d.shown != nil {
+			d.output = d.shown[p.Tag]
+		}
 		d.output++
 		if d.output <= d.target {
 			p.Release()

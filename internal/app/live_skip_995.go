@@ -57,6 +57,7 @@ func (a *app) mayLoadNext(p *page) bool {
 // pickLiveRoom keeps s, opened by the viewer rather than met by 连播 (#1235).
 func (a *app) pickLiveRoom(s *slot) {
 	if s.v.Live != nil {
+		s.liveEntry = livePicked
 		a.liveSkip = liveSkip{slot: s, nav: a.lastNav, kept: true}
 	}
 }
@@ -69,15 +70,16 @@ func (a *app) keepLiveRoom() {
 	a.liveSkip.kept = true
 }
 
-// liveSkipHint shows the seconds left over the room, with the way to stay,
-// and wakes the window for the next second.
-func (a *app) liveSkipHint(c *ui.Context, left time.Duration) {
+// liveSkipHint shows the seconds left over the room, with the way to stay
+// where no preview has its own (livePreviewButton), and wakes the window for
+// the next second.
+func (a *app) liveSkipHint(c *ui.Context, left time.Duration, previewed bool) {
 	secs := (left + time.Second - 1) / time.Second
 	c.After(left - (secs-1)*time.Second)
 	ui.Column(c.Key("live-skip")).Absolute().Top(56).Left(0).Right(0).AlignItems(ui.Center).PassThrough().Children(func() {
 		ui.Row(c).Height(34).PaddingX(14).Gap(10).Radius(17).AlignItems(ui.Center).Background(ui.RGBA(0, 0, 0, 0.62)).Children(func() {
 			ui.Text(c, tl(fmt.Sprintf("%d 秒后跳过直播间…", secs))).FontSize(13).FontWeight(boldWeight(600)).TextColor(white)
-			if chip(c.Key("live-skip-enter"), "进入直播间", false).Clicked() {
+			if !previewed && chip(c.Key("live-skip-enter"), "进入直播间", false).Clicked() {
 				a.keepLiveRoom()
 				if a.liveChat != nil {
 					a.joinLiveRoom(a.liveChat, 0)

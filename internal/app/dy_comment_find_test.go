@@ -154,7 +154,7 @@ func TestCommentFindShortcutSettings(t *testing.T) {
 		t.Fatal("overrode an existing custom shortcut")
 	}
 	a.keyRec = &keyRecording{id: actCommentFind, other: actNone}
-	a.recordKey(ui.InputEvent{Kind: ui.InputKeyDown, Key: ui.KeyU})
+	a.recordKey(ui.InputEvent{Kind: ui.InputKeyDown, Key: ui.KeyO})
 	if err := a.flushSettings(); err != nil {
 		t.Fatal(err)
 	}
@@ -166,7 +166,7 @@ func TestCommentFindShortcutSettings(t *testing.T) {
 	if a.sheet != nil {
 		t.Fatal("old binding still active")
 	}
-	tt.Key(0, ui.KeyU)
+	tt.Key(0, ui.KeyO)
 	tt.Frame()
 	if a.sheet == nil || a.sheet.findBar == nil {
 		t.Fatal("custom binding did not open find")

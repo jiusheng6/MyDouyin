@@ -29,7 +29,8 @@ const (
 
 // AndroidSpiderError is why the device's own DEX engine did not run a site.
 type AndroidSpiderError struct {
-	Stage  string // where it stopped: loading, init, call, timeout, quarantine, process, ...
+	Stage string // where it stopped: loading, init, call, timeout, quarantine, process,
+	// scan (its login code was left unscanned), dismissed (the user closed it), ...
 	Reason string // the exception's class, or what was wrong with the JAR
 }
 
@@ -160,6 +161,9 @@ func (a *androidSpider) call(ctx context.Context, site Site, method string, fiel
 	remain := time.Until(deadline)
 	params := spiderParams(site, method, fields, id, remain-min(remain/10, 500*time.Millisecond))
 	params["proxy"] = a.jarProxy(site.Jar)
+	if method == "playerContent" && NetdiskLine(fields["flag"]) {
+		params["screen"] = "1" // it may show a code to log in with
+	}
 	data, err := a.rpc(ctx, "/spider/call", params)
 	if ctx.Err() != nil {
 		go func() {
@@ -189,7 +193,7 @@ func (a *androidSpider) call(ctx context.Context, site Site, method string, fiel
 	if failed != nil {
 		log.Printf("tvbox: local T3 %s %s: %v", site.Name, method, failed)
 		switch failed.Stage {
-		case "busy", "cancel", "loading": // not the site's doing: the next call may work
+		case "busy", "cancel", "loading", "scan", "dismissed": // not the site's doing: the next call may work
 			until = time.Time{}
 		}
 	}

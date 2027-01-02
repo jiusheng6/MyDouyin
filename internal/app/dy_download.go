@@ -58,12 +58,16 @@ type dyDownloadJob struct {
 
 	quality string // a 红果 episode's definition, "" for 智能
 	toasts  bool   // a 红果 episode saved alone, whose toasts tell how it goes
+
+	prog  dlProgress // latest reading while saving, for the floating panel (download_float.go)
+	meter dlMeter    // turns readings into speed and time left
 }
 
 type dyDownloads struct {
-	jobs []*dyDownloadJob
-	open bool
-	file string // "" without a settings file, as in tests
+	jobs      []*dyDownloadJob
+	open      bool
+	floatOpen bool   // the download panel under the top bar's 下载列表 button is open (download_float.go)
+	file      string // "" without a settings file, as in tests
 
 	batch    *dyBatch
 	stepping bool          // a batch's next step waits out its gap
@@ -387,6 +391,7 @@ func (a *app) runDownload(j *dyDownloadJob) {
 	client, clientErr := a.dyClient(j.Platform)
 	ctx, cancel := context.WithCancel(context.Background())
 	j.cancel, j.queued, j.status, j.Completed, j.Error = cancel, false, "正在准备下载…", false, ""
+	j.resetProgress()
 	s, v, quality, dst, id, album := j.s, j.v, a.quality, j.Dst, j.ID, j.Album
 	sidecarOpts := a.downloadSidecarOpts()
 	toastID := "save:" + dst
@@ -397,10 +402,13 @@ func (a *app) runDownload(j *dyDownloadJob) {
 		}
 	}
 	a.persistDownloads()
-	show := func(status string, toast bool) {
+	show := func(status string, toast bool, reading *dlReading) {
 		a.post(func() {
 			if j.cancel != nil {
 				j.status = status
+				if reading != nil {
+					j.reportProgress(*reading)
+				}
 			}
 			if toast && s != nil && s.saved == "保存中…" {
 				a.saveToasts = append(a.saveToasts, ui.Toast{ID: toastID, Title: tl(status), Timeout: -1})
@@ -428,7 +436,7 @@ func (a *app) runDownload(j *dyDownloadJob) {
 				ps := v.Album.Photos
 				var err error
 				saved, err = savePhotoFiles(ctx, client.image, dst, ps, len(ps), 0, func(n int) {
-					show(fmt.Sprintf("已存 %d/%d 张", n, len(ps)), false)
+					show(fmt.Sprintf("已存 %d/%d 张", n, len(ps)), false, nil)
 				})
 				if err == nil && sidecarOpts.SaveCover && v != nil {
 					coverURL := cmp.Or(v.Poster, v.Cover)
@@ -442,7 +450,7 @@ func (a *app) runDownload(j *dyDownloadJob) {
 			err := client.download(ctx, videoQuality(*v, quality).URL, dst, func(done, total int64) {
 				if title := downloadProgress(done, total); title != shown {
 					shown = title
-					show(title, true)
+					show(title, true, &dlReading{done: done, total: total})
 				}
 			})
 			if err == nil && ctx.Err() != nil {

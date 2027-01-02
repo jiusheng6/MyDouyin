@@ -184,6 +184,9 @@ func TestAISubPlayerMenuRedirectAndBilingualOverlay(t *testing.T) {
 	tt.Frame()
 
 	// Unconfigured click on AI 实时字幕 opens 设置 -> AI 字幕 instead of failing silently.
+	if !a.barMoreOpen { // 字幕 is in 更多 at this width (#2028)
+		openBarMore(t, tt)
+	}
 	if err := tt.Click("字幕：字幕"); err != nil {
 		t.Fatal(err)
 	}
@@ -210,6 +213,9 @@ func TestAISubPlayerMenuRedirectAndBilingualOverlay(t *testing.T) {
 	tt.Advance(250 * time.Millisecond)
 	tt.Frame()
 
+	if !a.barMoreOpen { // 字幕 is in 更多 at this width (#2028)
+		openBarMore(t, tt)
+	}
 	if err := tt.Click("字幕：字幕"); err != nil {
 		t.Fatal(err)
 	}
@@ -402,7 +408,7 @@ func TestAISubManualToggleSurvivesFeedNavigation(t *testing.T) {
 	eng := &fakeAISubEngine{hasCue: true, cue: aisub.Cue{Text: "测试字幕"}}
 	a.aiSub.engine = eng
 	t.Cleanup(a.closeAISubSession)
-	tt := newTester(a)
+	tt := newTesterSized(a, 1400, 760) // wide enough for 字幕 on the bar
 	click := func(label string) {
 		t.Helper()
 		if err := tt.Click(label); err != nil {

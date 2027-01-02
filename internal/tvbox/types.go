@@ -342,6 +342,7 @@ type PlayResult struct {
 	DanmakuURL       string
 	Message          string
 	NeedExternalHint string
+	OnDevice         bool // a type-3 site that this device's own engine ran, not the paired one
 }
 
 // LiveChannel is one live TV channel with one or more stream URLs (lines).

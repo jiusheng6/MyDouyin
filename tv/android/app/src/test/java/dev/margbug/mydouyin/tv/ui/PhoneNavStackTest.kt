@@ -146,7 +146,7 @@ class PhoneNavStackTest {
     }
 
     @Test
-    fun searchTabKeepsTheQueryAndUnlocksSearch() {
+    fun searchTabStartsCleanAndUnlocksSearch() {
         vm.setTouchRouting(true)
         vm.openModeSearch(Mode.BILI)
         vm.setSearchText("三体")
@@ -156,6 +156,12 @@ class PhoneNavStackTest {
         vm.openSearchTab()
         assertEquals(Page.SEARCH, vm.page)
         assertNull(vm.search.lockedMode)
+        assertEquals("", vm.search.text)
+
+        // Tapped again on the search page, it only unlocks.
+        vm.openModeSearch(Mode.BILI)
+        vm.setSearchText("三体")
+        vm.openSearchTab()
         assertEquals("三体", vm.search.text)
     }
 

@@ -36,7 +36,7 @@ func TestLiveGiftReadinessRequiresBarOnlyForShortcutPurchase(t *testing.T) {
 func TestLiveGiftGridAndChangedPrice(t *testing.T) {
 	p := stub("直播", 1)
 	room := &dy.Live{WebRID: "123"}
-	p.list[0].v.Live = room
+	p.list[0].v.Live, p.list[0].liveEntry = room, livePicked
 	chat := &liveRoomView{room: room, signedIn: true, started: time.Now()}
 	a := withRoots(&app{pages: []*page{p}, liveChat: chat, signedIn: true, posted: make(chan func(), 1)})
 	gifts := []dy.LiveGift{{ID: 1, Name: "玫瑰", Price: 1}, {ID: 2, Name: "灯牌", Price: 5}, {ID: 3, Name: "限定", Price: 0}}
@@ -60,7 +60,7 @@ func TestLiveGiftGridAndChangedPrice(t *testing.T) {
 func TestLiveGiftCatalogPagesAndOfficialOnly(t *testing.T) {
 	p := stub("直播", 1)
 	room := &dy.Live{WebRID: "123"}
-	p.list[0].v.Live = room
+	p.list[0].v.Live, p.list[0].liveEntry = room, livePicked
 	chat := &liveRoomView{room: room, signedIn: true, started: time.Now()}
 	a := withRoots(&app{pages: []*page{p}, liveChat: chat, signedIn: true, posted: make(chan func(), 1)})
 	gifts := []dy.LiveGift{{ID: 1, Name: "人气票", Price: 1}}
@@ -136,7 +136,7 @@ func TestLiveGiftCatalogEligibility(t *testing.T) {
 func TestLiveGiftCatalogConfirmationAndRetry(t *testing.T) {
 	p := stub("直播", 1)
 	room := &dy.Live{WebRID: "123"}
-	p.list[0].v.Live = room
+	p.list[0].v.Live, p.list[0].liveEntry = room, livePicked
 	chat := &liveRoomView{room: room, signedIn: true, started: time.Now()}
 	a := withRoots(&app{pages: []*page{p}, liveChat: chat, signedIn: true, posted: make(chan func(), 2)})
 	gift := dy.LiveGift{ID: 7, Name: "玫瑰", Price: 1, Category: "推荐", Catalog: true}
@@ -212,7 +212,7 @@ func TestLiveGiftRequiresNativeConfirmation(t *testing.T) {
 	p := stub("直播", 1)
 	p.list[0].v.Author = "主播甲"
 	room := &dy.Live{WebRID: "123"}
-	p.list[0].v.Live = room
+	p.list[0].v.Live, p.list[0].liveEntry = room, livePicked
 	gift := dy.LiveGift{ID: 463, Name: "小心心", Price: 1}
 	chat := &liveRoomView{room: room, signedIn: true, started: time.Now()}
 	a := withRoots(&app{pages: []*page{p}, liveChat: chat, signedIn: true, posted: make(chan func(), 1)})
@@ -271,7 +271,7 @@ func TestLiveGiftRequiresNativeConfirmation(t *testing.T) {
 func TestLiveGiftPanelBalanceAndReceipt(t *testing.T) {
 	p := stub("直播", 1)
 	room := &dy.Live{WebRID: "123"}
-	p.list[0].v.Live, p.list[0].v.Author = room, "主播乙"
+	p.list[0].v.Live, p.list[0].v.Author, p.list[0].liveEntry = room, "主播乙", livePicked
 	chat := &liveRoomView{room: room, signedIn: true, started: time.Now()}
 	a := withRoots(&app{pages: []*page{p}, liveChat: chat, signedIn: true, posted: make(chan func(), 2)})
 	gift := dy.LiveGift{ID: 9, Name: "鲜花", Price: 5, Category: "推荐", Catalog: true}

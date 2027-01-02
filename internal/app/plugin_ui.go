@@ -957,6 +957,9 @@ func (a *app) pluginPosterCardWithAspect(
 	posterH := pluginPosterHeight(p, card, cardW, scopeAspects...)
 	btn := ui.ButtonBase(c.Key(key)).Column().Width(cardW).Gap(7).AlignItems(ui.Stretch).
 		FocusRing(false).Label(rawStr(title))
+	if card.Tooltip != "" {
+		btn.Tooltip(rawStr(card.Tooltip))
+	}
 	var tabOpener func(bool)
 	if p != nil && strings.TrimSpace(card.ID) != "" {
 		if openInTab != nil {
@@ -1362,7 +1365,7 @@ func (a *app) pluginContinueWatchingRail(c *ui.Context, p *pluginApp, entries []
 						ui.Icon(c, iconClose).Size(11, 11).TextColor(white)
 					})
 					if rm.Clicked() {
-						p.hist.Remove(e.VariantID)
+						a.pluginForgetWatched(p, e.VariantID)
 					}
 				})
 			}
@@ -1417,7 +1420,20 @@ func (a *app) pluginCatalogView(c *ui.Context, p *pluginApp) {
 						o := opt
 						if a.pluginPill(c, fmt.Sprintf("%s-fopt:%s:%s", barPrefix, group.Key, o.Value), o.Label, curVal == o.Value) && curVal != o.Value {
 							filters[group.Key] = o.Value
-							if list.loading {
+							reset := list.loading
+							if group.Key == "sort" && !ranking {
+								// Remember the channel's sort order for this session; library plugins
+								// that persist sort order also sync home shelves on next visit.
+								if p.catalogSort == nil {
+									p.catalogSort = make(map[string]string)
+								}
+								p.catalogSort[activeCh.ID] = o.Value
+								if activeCh.ID != "folders" {
+									p.homeLoaded = false
+								}
+								reset = true
+							}
+							if reset {
 								list.reset()
 							}
 							pluginResetScrollAndSticky(&list.scroll, &list.sticky)

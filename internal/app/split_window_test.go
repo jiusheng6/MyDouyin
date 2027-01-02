@@ -56,7 +56,7 @@ func (s *splitWinTestLiveService) ResolveStream(_ context.Context, req livepkg.S
 	}, nil
 }
 
-func (s *splitWinTestLiveService) Search(_ context.Context, _ string, _ livepkg.Platform) ([]livepkg.SearchRoom, error) {
+func (s *splitWinTestLiveService) Search(_ context.Context, _ string, _ livepkg.Platform, _ ...livepkg.Platform) ([]livepkg.SearchRoom, error) {
 	return s.searchRooms, nil
 }
 
@@ -79,11 +79,11 @@ func (s *splitWinTestLiveService) AreaRooms(ctx context.Context, p livepkg.Platf
 	return s.Hot(ctx, p)
 }
 
-func (s *splitWinTestLiveService) Hot(context.Context, livepkg.Platform) dy.Pager[livepkg.SearchRoom] {
+func (s *splitWinTestLiveService) Hot(context.Context, livepkg.Platform, ...livepkg.Platform) dy.Pager[livepkg.SearchRoom] {
 	return func() ([]livepkg.SearchRoom, error) { return nil, nil }
 }
 
-func (s *splitWinTestLiveService) AccountFollows(context.Context) []livepkg.AccountFollows {
+func (s *splitWinTestLiveService) AccountFollows(context.Context, ...livepkg.Platform) []livepkg.AccountFollows {
 	return nil
 }
 

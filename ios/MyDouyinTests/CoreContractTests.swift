@@ -112,6 +112,7 @@ final class CoreContractTests: XCTestCase {
         XCTAssertEqual(page.items.first?.images, ["https://example.com/comment.jpg"])
         XCTAssertEqual(page.items.first?.replies.first?.images, ["https://example.com/reply.jpg"])
         XCTAssertEqual(page.items.first?.location, "广东")
+        XCTAssertTrue(page.canLike)
         XCTAssertEqual(page.items.first?.pinned, true)
         XCTAssertEqual(page.items.first?.level, 6)
         XCTAssertEqual(page.items.first?.vip, true)
@@ -155,6 +156,7 @@ final class CoreContractTests: XCTestCase {
         XCTAssertEqual(session.chapters.first?.startSec, 15)
         XCTAssertNil(session.nextCard)
         XCTAssertTrue(session.canSetSkip)
+        XCTAssertEqual([session.webUrl, session.streamHost, session.streamProtocol], ["https://live.bilibili.com/21678026", "cn-jsyz-ct-03-90.bilivideo.com", "flv"])
         let rule = try decode(CoreSkipRule.self, "skipRule")
         XCTAssertEqual(rule, CoreSkipRule(id: "site::42", introSec: 90, outroSec: 60))
     }
@@ -186,7 +188,7 @@ final class CoreContractTests: XCTestCase {
         XCTAssertEqual(settings.biliSponsorPolicy, ["intro": "manual", "filler": "off"])
         XCTAssertEqual(settings.hiddenModes, ["tiktok"])
         XCTAssertEqual(settings.danmakuBlock, ["剧透"])
-        XCTAssertTrue(settings.danmakuBehindHeader && settings.showAINotice && settings.autoNextShuffle)
+        XCTAssertTrue(settings.danmakuBehindHeader && settings.showAINotice && settings.autoNextShuffle && settings.douyinLoopSingle)
         XCTAssertEqual(settings.knownModes.count, 12)
         XCTAssertTrue(settings.knownModes.contains(ModeID(rawValue: "weread")), "微信读书 is a known mode since it merged")
 
@@ -544,6 +546,19 @@ final class CoreContractTests: XCTestCase {
         XCTAssertEqual(chapter.nextItemId, "7200000000000000103")
         XCTAssertEqual(chapter.resumeParagraph, 1)
         XCTAssertFalse(chapter.notice.isEmpty)
+    }
+
+    /// #1973: who is on mic in a live room, seated where the picture shows them or not.
+    func testLiveGuests() throws {
+        let guests = try decode(CoreLiveGuestsResponse.self, "liveGuests").guests
+        XCTAssertEqual(guests.map(\.name), ["叶清清", "观众"])
+        XCTAssertEqual(guests[0].id, "live:7725798344823474959")
+        XCTAssertEqual(guests[0].seat, CoreLiveSeat(x: 0.5, y: 0.19, w: 0.5, h: 0.25))
+        XCTAssertEqual(guests[1], CoreLiveGuest(name: "观众", authorId: "sec-c"))
+        XCTAssertEqual(
+            CoreMediaRepository(client: try makeClient()).playSession(try decode(CorePlaySession.self, "playSession")).liveGuestsEndpoint,
+            "/api/v1/live/guests?id=live%3A1&session=sess-1&source=douyin"
+        )
     }
 
     func testPlayCommentsAndCompanionMapping() throws {
@@ -1192,7 +1207,8 @@ final class MockURLProtocol: URLProtocol, @unchecked Sendable {
     }
 
     /// Answers requests to `path` with this reply instead of the default one; `path?cursor=x` answers
-    /// only those for that page, `path?id=x` and `path?item=x` only those naming that id, and `path?remote=false` only those for no site.
+    /// only those for that page, `path?id=x` and `path?item=x` only those naming that id, and `path?remote=false` only those for no site;
+    /// `path?channel=x&filter=y` only a feed's for that channel and filter.
     static func route(_ path: String, _ status: Int, _ body: Data) {
         state.withLock { $0.routes[path] = (status, body) }
     }
@@ -1228,7 +1244,8 @@ final class MockURLProtocol: URLProtocol, @unchecked Sendable {
             state.captured.append(Captured(request: request, body: body))
             let local = path + "?remote=" + (query.first { $0.name == "remote" }?.value ?? "")
             let item = path + "?item=" + (query.first { $0.name == "item" }?.value ?? "")
-            let route = [named, page, local, item].first { state.routes[$0] != nil } ?? path
+            let feed = path + "?channel=" + (query.first { $0.name == "channel" }?.value ?? "") + "&filter=" + (query.first { $0.name == "filter" }?.value ?? "")
+            let route = [named, page, local, item, feed].first { state.routes[$0] != nil } ?? path
             let (status, data) = state.routes[route] ?? (state.status, state.body)
             return (status, data, state.delays[route] ?? 0)
         }

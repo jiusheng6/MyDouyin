@@ -639,6 +639,7 @@ type pluginApp struct {
 	homeExpand    map[string]bool // a "tiles" section shows all its cards
 	readingFilled bool            // pluginFillReading ran this session
 	readSync      pluginReadSync  // a reader plugin's reading on other devices
+	watchSync     pluginWatchSync // the account's history on the site (plugin_watch_sync.go)
 	homeCursor    string
 	homeHasMore   bool
 	homeLoaded    bool
@@ -651,6 +652,7 @@ type pluginApp struct {
 	homePreload   pluginHomePreload
 
 	catFilters         map[string]string
+	catalogSort        map[string]string
 	catalog            *pluginCardList
 	ranking            *pluginCardList
 	rankFilters        map[string]string
@@ -904,6 +906,9 @@ func (p *pluginApp) resetCatalogFiltersForChannel(ch plugin.ChannelSpec) {
 	for _, fg := range ch.Filters {
 		if len(fg.Options) > 0 {
 			p.catFilters[fg.Key] = fg.Options[0].Value
+		}
+		if sort := p.catalogSort[ch.ID]; fg.Key == "sort" && sort != "" && slices.ContainsFunc(fg.Options, func(o plugin.FilterOption) bool { return o.Value == sort }) {
+			p.catFilters[fg.Key] = sort
 		}
 	}
 }
@@ -2243,6 +2248,7 @@ func (a *app) pluginRefreshAuthFor(p *pluginApp) {
 			p.authChecked = true
 			if err == nil {
 				p.authInfo = info
+				a.pluginSyncWatchHistory(p)
 			}
 		})
 	}()
@@ -2465,6 +2471,7 @@ func (a *app) pluginReloadAfterAuth(p *pluginApp) {
 	p.homeAuto = autoPager{}
 	p.homePreload = pluginHomePreload{}
 	p.readSync = pluginReadSync{}
+	a.pluginSyncWatchHistory(p)
 
 	if pluginIsFeed(p) {
 		a.pluginFeedOnAuthChanged(p)

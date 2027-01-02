@@ -472,7 +472,7 @@ func TestHGPlayerSwipeResumeAndClose(t *testing.T) {
 	a.hgStepEpisode(1)
 	opened(1, 0).setPos(34 * time.Second)
 	a.hgStepEpisode(-1)
-	opened(0, 23).setPos(87 * time.Second)
+	opened(0, 23).setPos(89 * time.Second)
 	a.hgStepEpisode(1)
 	opened(1, 34)
 	a.hgStepEpisode(-1)
@@ -2127,6 +2127,9 @@ func TestHGPlayerForwardsServiceMediaClientToStreamOptions(t *testing.T) {
 	if (*opened)[0].opts.Client != wantClient {
 		t.Fatalf("StreamOptions.Client = %p, want service MediaClient %p", (*opened)[0].opts.Client, wantClient)
 	}
+	if !(*opened)[0].opts.FetchWholeMP4 {
+		t.Fatal("an episode is fetched only as it is read (#1997)")
+	}
 	if o := (*opened)[0].opts; !o.SplitMP4Audio || o.SplitAudio {
 		t.Fatalf("clear single file SplitMP4Audio = %v, SplitAudio = %v; want the MP4 split (#223)", o.SplitMP4Audio, o.SplitAudio)
 	}
@@ -2186,6 +2189,7 @@ func TestHGPlayerFallsBackToSourceReaderOnWindows(t *testing.T) {
 	}{
 		{"during open", "0xc00d5212", false},
 		{"while resuming saved progress", "0xc00d36b4", true},
+		{"this episode's stream only", "0xc00d3e8c", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			const source = "https://cdn.example/hevc.mp4"
@@ -2233,6 +2237,9 @@ func TestHGPlayerFallsBackToSourceReaderOnWindows(t *testing.T) {
 			}
 			if calls := svc.resolveCount("ep"); calls != 1 {
 				t.Fatalf("ResolvePlayback called %d times, want 1", calls)
+			}
+			if want := tc.code != "0xc00d3e8c"; a.hgSourceReader != want {
+				t.Fatalf("later episodes skip Media Engine: %v, want %v", a.hgSourceReader, want)
 			}
 		})
 	}

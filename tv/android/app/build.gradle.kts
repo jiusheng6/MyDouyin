@@ -12,9 +12,9 @@ val keystore = Properties().apply {
     rootProject.file("keystore.properties").takeIf { it.exists() }?.inputStream()?.use { load(it) }
 }
 
-// -Papi22=true (scripts/build-android-tv.sh --api22) builds the Android 5.1 package
+// -Papi22=true (scripts/build-android-tv.sh --api22) keeps the legacy update channel
 // (#144): its own application id, build directory and Go core, and the last
-// AndroidX/Media3/Coil releases that still support API 22. The default build is unchanged.
+// AndroidX/Media3/Coil releases that still support API 21. The default build is unchanged.
 val api22 = providers.gradleProperty("api22").map(String::toBoolean).getOrElse(false)
 if (api22) {
     layout.buildDirectory.set(layout.projectDirectory.dir("build/api22"))
@@ -29,7 +29,7 @@ android {
 
     defaultConfig {
         applicationId = "dev.margbug.mydouyin.tv"
-        minSdk = if (api22) 22 else 23
+        minSdk = if (api22) 21 else 23
         if (api22) applicationIdSuffix = ".legacy"
         targetSdk = 35
         // The mobile track's version (mobile-version.txt, or -PmobileVersion from release scripts),
@@ -84,16 +84,26 @@ android {
         buildConfig = true
     }
 
+    sourceSets.named("main") {
+        // The two packages' Media3 differ in one constructor.
+        kotlin.srcDir(if (api22) "src/media3-api22/java" else "src/media3/java")
+        if (api22) jniLibs.setSrcDirs(listOf("build/api22-jni"))
+    }
+
+    sourceSets.named("test") {
+        kotlin.srcDir(if (api22) "src/testApi22/java" else "src/testStandard/java")
+    }
     if (api22) {
-        sourceSets.named("main") {
-            jniLibs.setSrcDirs(listOf("build/api22-jni"))
+        sourceSets.named("main") { kotlin.srcDir("src/api22/java") }
+        for (variant in listOf("debug", "release")) {
+            sourceSets.named(variant) { manifest.srcFile("src/api22/AndroidManifest.xml") }
         }
     }
 
     packaging {
         // Sideloaded TV APKs ship directly without Play App Bundles: Deflate-compressing the
         // 16 KB-aligned Go core cuts single-ABI APKs from ~27 MiB to ~11.5 MiB and universal
-        // APKs from ~51 MiB to ~20.5 MiB while extracting cleanly on Android 5.1 through 15+.
+        // APKs from ~51 MiB to ~20.5 MiB while extracting cleanly on Android 5.0 through 15+.
         jniLibs.useLegacyPackaging = true
         // AndroidX ships 32-bit x86 libraries and the Go core is not built for it. Android picks an
         // app's ABI by which lib/ directories exist, so one without the core can't start (#1424).

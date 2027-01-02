@@ -36,6 +36,7 @@ func TestLiveChatPreferenceAcrossRoomsAndSettings(t *testing.T) {
 	enter := func(a *app, p *page, i int) {
 		t.Helper()
 		p.idx = i
+		p.list[i].liveEntry = livePicked
 		a.win = &mygo.Window{}
 		a.syncLiveRoom(p)
 		a.win = nil
@@ -106,6 +107,7 @@ func TestLiveRoomCommentsGiftsAndControls(t *testing.T) {
 	p := stub("直播", 2)
 	s := p.list[0]
 	s.v.Live = &dy.Live{WebRID: "123", Viewers: "19"}
+	s.liveEntry = livePicked
 	a := withRoots(&app{pages: []*page{p}})
 	now := time.Now()
 	chat := &liveRoomView{room: s.v.Live, started: now.Add(-2 * time.Second), signedIn: true}
@@ -150,6 +152,7 @@ func TestLiveLotteryShowsOnStageUntilDraw(t *testing.T) {
 	p := stub("直播", 1)
 	s := p.list[0]
 	s.v.Live = &dy.Live{WebRID: "123"}
+	s.liveEntry = livePicked
 	now := time.Now()
 	a := withRoots(&app{pages: []*page{p}, theater: true, now: func() time.Time { return now }})
 	chat := &liveRoomView{room: s.v.Live, started: now}
@@ -177,6 +180,7 @@ func TestLiveCommentSendRetainsDraftAndDeduplicatesEcho(t *testing.T) {
 	p := stub("直播", 2)
 	s := p.list[0]
 	s.v.Live = &dy.Live{WebRID: "123"}
+	s.liveEntry = livePicked
 	a := withRoots(&app{pages: []*page{p}, posted: make(chan func(), 1), signedIn: true})
 	attempts := make(chan string, 2)
 	results := make(chan error, 2)

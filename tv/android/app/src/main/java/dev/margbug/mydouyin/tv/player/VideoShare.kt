@@ -42,8 +42,8 @@ internal fun shareUrl(source: Mode, id: String): String? {
     }
 }
 
-/** The playing item's link: the episode on screen (a Douyin mix or Bili 合集 video) before the series. */
-internal fun sessionShareUrl(s: PlaySession): String? = shareUrl(s.source, commentTargetId(s)) ?: shareUrl(s.source, s.id)
+/** The playing item's link: the page the core names, else the episode on screen (a Douyin mix or Bili 合集 video) before the series. */
+internal fun sessionShareUrl(s: PlaySession): String? = s.webUrl.ifEmpty { null } ?: shareUrl(s.source, commentTargetId(s)) ?: shareUrl(s.source, s.id)
 
 /** The system share sheet with the title and link as plain text. */
 internal fun shareIntent(title: String, url: String): Intent {

@@ -48,8 +48,8 @@ const (
 // Hot pages through the most watched rooms on air of platform, or of every
 // platform in turn with "": each call is the next page, none after the last.
 // A call that fails can be repeated for the same page. ctx is for the whole
-// list, not one page.
-func (h *Hub) Hot(ctx context.Context, platform live.Platform) dy.Pager[live.SearchRoom] {
+// list, not one page. The list of every platform leaves skip out.
+func (h *Hub) Hot(ctx context.Context, platform live.Platform, skip ...live.Platform) dy.Pager[live.SearchRoom] {
 	if platform != "" {
 		return h.roomsOf(ctx, platform, "", hotBudget)
 	}
@@ -61,7 +61,7 @@ func (h *Hub) Hot(ctx context.Context, platform live.Platform) dy.Pager[live.Sea
 	}
 	var left []*source
 	for _, p := range hotPlatforms {
-		if h.providers[p] == nil {
+		if h.providers[p] == nil || slices.Contains(skip, p) {
 			continue
 		}
 		budget := hotBudget
@@ -193,7 +193,7 @@ func (h *Hub) noteReach(p live.Platform, err error) {
 	h.reachMu.Lock()
 	defer h.reachMu.Unlock()
 	delete(h.downUntil, p)
-	if err != nil && !errors.Is(err, context.Canceled) {
+	if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, live.ErrAdultLogin) {
 		h.downUntil[p] = time.Now().Add(unreachableFor)
 	}
 }

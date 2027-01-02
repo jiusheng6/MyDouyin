@@ -67,6 +67,7 @@ fun VerifyDialog(vm: AppViewModel) {
         var page by remember { mutableStateOf<WebView?>(null) }
         var loaded by remember { mutableStateOf(false) }
         var pageError by remember { mutableStateOf("") }
+        val remote = remember { WebDialogRemote() }
         var unsigned by remember { mutableIntStateOf(0) } // answers in a row that no verification would change
         ScaledDialog(onDismissRequest = vm::closeVerification, properties = DialogProperties(usePlatformDefaultWidth = false)) {
             Column(
@@ -74,7 +75,10 @@ fun VerifyDialog(vm: AppViewModel) {
                     .background(TvColors.surface, RoundedCornerShape(20.dp)).padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text("完成${vm.modeInfo(site.mode).label}验证", style = MaterialTheme.typography.titleLarge, color = TvColors.text)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("完成${vm.modeInfo(site.mode).label}验证", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, color = TvColors.text)
+                    WebDialogHint(remote)
+                }
                 Text(
                     if (site == WebLoginSite.DOUYIN && unsigned >= UNSIGNED_ANSWERS) UNSIGNED_HINT else "按页面里的提示完成验证，通过后会自动关闭并重新加载。",
                     style = MaterialTheme.typography.bodyMedium,
@@ -110,6 +114,7 @@ fun VerifyDialog(vm: AppViewModel) {
                             }
                             loadUrl(verification.challenge.pageUrl)
                             page = this
+                            remote.page = this
                         } ?: View(context)
                     },
                     modifier = Modifier.fillMaxWidth().weight(1f),
@@ -122,15 +127,11 @@ fun VerifyDialog(vm: AppViewModel) {
                     },
                 )
                 if (pageError.isNotEmpty()) Text(pageError, style = MaterialTheme.typography.bodyMedium, color = TvColors.danger)
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End), verticalAlignment = Alignment.CenterVertically) {
-                    if (verification.passing) {
-                        Text("验证已通过，正在重新加载…", style = MaterialTheme.typography.bodyMedium, color = TvColors.textDim)
-                    } else {
-                        if (site == WebLoginSite.DOUYIN) {
-                            PillButton("本机重新登录", vm::signInInsteadOfVerifying, selected = unsigned >= UNSIGNED_ANSWERS)
-                        }
-                        PillButton("关闭", vm::closeVerification)
+                WebDialogActions(remote, busy = verification.passing, progress = "验证已通过，正在重新加载…") {
+                    if (site == WebLoginSite.DOUYIN) {
+                        PillButton("本机重新登录", vm::signInInsteadOfVerifying, selected = unsigned >= UNSIGNED_ANSWERS)
                     }
+                    PillButton("关闭", vm::closeVerification, Modifier.firstAction())
                 }
             }
         }

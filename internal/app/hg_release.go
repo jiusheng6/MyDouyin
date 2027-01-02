@@ -111,7 +111,9 @@ func (h *hgApp) releaseOf(id string) hg.ReleaseStatus {
 
 // groupRelease is the status g's card shows: the series' own or, of several
 // seasons, ongoing while one is, and finished once every season of the drama
-// is here and is, with no other reserved.
+// is here and is, with no other reserved. A drama with a newer season out is
+// not finished, though the season shown is: beside 有新季 it read as a
+// contradiction (#1920).
 func (h *hgApp) groupRelease(g hgSeasonGroup[hgTrackEntry]) hg.ReleaseStatus {
 	status := hg.ReleaseFinished
 	for _, m := range g.All {
@@ -122,6 +124,9 @@ func (h *hgApp) groupRelease(g hgSeasonGroup[hgTrackEntry]) hg.ReleaseStatus {
 		default:
 			status = hg.ReleaseUnknown
 		}
+	}
+	if status == hg.ReleaseFinished && (g.Primary.Item.update == hgNewSeason || h.laterSeason(g) != "") {
+		return hg.ReleaseUnknown
 	}
 	if g.MultiSeason() && (hgDramaTotals(g).Seasons > len(g.All) || hgNewSeasonReserved(g, h.trackCache.upcoming)) {
 		return hg.ReleaseUnknown

@@ -138,12 +138,12 @@ class PhoneLiveLayout1247Test {
         val compactStage = livePortraitStageHeight(360.dp, 400.dp, 16f / 9f, grid = false, customRatio = 0.75f)
         assertTrue(compactStage <= 400.dp - LIVE_PORTRAIT_DIVIDER_HEIGHT - LIVE_PORTRAIT_MIN_PANEL_DP)
 
-        assertTrue(isLiveSideBySide(live = true, station = false, width = 1280.dp, height = 800.dp))
-        assertTrue(isLiveSideBySide(live = true, station = false, width = 844.dp, height = 412.dp))
-        assertFalse(isLiveSideBySide(live = true, station = false, width = 800.dp, height = 1280.dp))
-        assertFalse(isLiveSideBySide(live = true, station = true, width = 1280.dp, height = 800.dp))
-        assertFalse(isLiveSideBySide(live = false, station = false, width = 1280.dp, height = 800.dp))
-        assertFalse(isLiveSideBySide(live = true, station = false, width = 480.dp, height = 360.dp))
+        assertTrue(isSideBySide(live = true, station = false, tablet = false, width = 1280.dp, height = 800.dp))
+        assertTrue(isSideBySide(live = true, station = false, tablet = false, width = 844.dp, height = 412.dp))
+        assertFalse(isSideBySide(live = true, station = false, tablet = false, width = 800.dp, height = 1280.dp))
+        assertFalse(isSideBySide(live = true, station = true, tablet = false, width = 1280.dp, height = 800.dp))
+        assertFalse(isSideBySide(live = false, station = false, tablet = false, width = 1280.dp, height = 800.dp))
+        assertFalse(isSideBySide(live = true, station = false, tablet = false, width = 480.dp, height = 360.dp))
 
         // Tablet 1280dp defaults to 360dp cap; phone 844dp stays within readable bounds.
         assertEquals(360.dp, liveLandscapeSidebarWidth(1280.dp, customRatio = null))

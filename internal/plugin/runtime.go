@@ -1783,6 +1783,19 @@ func (s *scriptInstance) CallAction(ctx context.Context, actionID string, payloa
 	return cloneActionResult(out), nil
 }
 
+// WatchHistory implements WatchHistoryLister when the plugin exports
+// watchHistory.
+func (s *scriptInstance) WatchHistory(ctx context.Context) ([]WatchRecord, error) {
+	if !s.compiled.hooks.watchHistory.ok {
+		return nil, ErrUnsupported
+	}
+	var out []WatchRecord
+	if err := s.callHook(ctx, s.compiled.hooks.watchHistory, nil, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // ReportPlayProgress implements PlayProgressReporter when the plugin exports
 // reportPlayProgress.
 func (s *scriptInstance) ReportPlayProgress(ctx context.Context, ev PlayProgressEvent) error {

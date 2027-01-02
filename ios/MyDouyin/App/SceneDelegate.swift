@@ -64,6 +64,8 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         applyLaunchArgumentsIfPresent(store: store, router: router, shell: shell, window: window)
         if let incomingURL = connectionOptions.urlContexts.first?.url {
             _ = router.handleIncomingURL(incomingURL)
+        } else if let item = connectionOptions.shortcutItem, let url = URL(string: item.type) {
+            _ = router.handleIncomingURL(url)
         }
     }
 
@@ -73,6 +75,17 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
                 break
             }
         }
+    }
+
+    func windowScene(
+        _ windowScene: UIWindowScene, performActionFor shortcutItem: UIApplicationShortcutItem,
+        completionHandler: @escaping (Bool) -> Void
+    ) {
+        completionHandler(URL(string: shortcutItem.type).flatMap { router?.handleIncomingURL($0) } ?? false)
+    }
+
+    func sceneWillResignActive(_ scene: UIScene) {
+        UIApplication.shared.shortcutItems = HomeScreenShortcuts.items(for: AppStore.shared)
     }
 
     func sceneDidEnterBackground(_ scene: UIScene) {

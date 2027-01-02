@@ -287,6 +287,7 @@ func (a *app) browserTickBackgroundTabs(now time.Time) {
 		if t == nil || t.id == a.browser.activeID || t.kind != browserTabMode || t.sleeping {
 			continue
 		}
+		a.browserHoldBehind(t)
 		switch t.mode {
 		case modeDouyin, modeTikTok:
 			if a.browserTabPlaying(t) {

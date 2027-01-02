@@ -141,6 +141,7 @@ func TestBrowserTabsInstantSuspendAndResume(t *testing.T) {
 	t.Parallel()
 	a, _, _ := newTestBrowserApp()
 	a.setBrowserMode(true)
+	a.browser.playBehind = true
 
 	// Switching tabs preserves live simultaneous background playback (does NOT
 	// close decoders or disrupt outgoing pages), while sleepBrowserTab and
@@ -341,6 +342,7 @@ func TestBrowserTabsPinMuteDuplicateCloseReopenModeSwitchAndRoundTrip(t *testing
 	t.Parallel()
 	a, _, _ := newTestBrowserApp()
 	a.setBrowserMode(true)
+	a.browser.playBehind = true
 	t1 := a.browser.tabs[0]
 	t2 := a.openModeBrowserTab(modeBili, false)
 	t3 := a.openModeBrowserTab(modeYouTube, false)

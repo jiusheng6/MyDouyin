@@ -23,6 +23,7 @@ type Aweme struct {
 	CollectStatus int32
 	UserDigged    int32
 	RiskNotice    string
+	IPLabel       string
 	Author        User
 	Video         *Video
 	Music         *Music

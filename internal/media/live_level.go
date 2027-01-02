@@ -49,11 +49,20 @@ func (p *flvPlan) hearLevel(f flvFrame, d frameReader) {
 func (p *flvPlan) levelGain() float64 { return max(1, math.Float64frombits(p.level.Load())) }
 
 // seiLoudness is the loudness, in LUFS over the server's window, that the SEI
-// of a frame tells: a message of type 100 with JSON in it, some as numbers and
-// some as strings.
+// of a frame tells, some as numbers and some as strings.
 func seiLoudness(frame []byte, video *InitTrackMeta) (lufs float64, ok bool) {
+	seiJSON(frame, video, func(body string) bool {
+		lufs, ok = loudnessJSON(body)
+		return ok
+	})
+	return lufs, ok
+}
+
+// seiJSON gives take the body of each SEI message of type 100 in frame, which
+// has JSON in it, until it returns true.
+func seiJSON(frame []byte, video *InitTrackMeta, take func(body string) bool) {
 	if video == nil || video.NALLengthSize < 1 {
-		return 0, false
+		return
 	}
 	for size := video.NALLengthSize; len(frame) > size; {
 		n := 0
@@ -89,15 +98,12 @@ func seiLoudness(frame []byte, video *InitTrackMeta) (lufs float64, ok bool) {
 			if v[1] > len(b) {
 				break
 			}
-			if v[0] == 100 {
-				if lufs, ok := loudnessJSON(string(b[:v[1]])); ok {
-					return lufs, true
-				}
+			if v[0] == 100 && take(string(b[:v[1]])) {
+				return
 			}
 			b = b[v[1]:]
 		}
 	}
-	return 0, false
 }
 
 func loudnessJSON(s string) (float64, bool) {

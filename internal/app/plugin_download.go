@@ -228,16 +228,20 @@ func (a *app) pluginRunDownload(j *dyDownloadJob) {
 	j.Title = strings.TrimSuffix(filepath.Base(j.Dst), ".mp4")
 	ctx, cancel := context.WithCancel(context.Background())
 	j.cancel, j.status, j.Completed, j.Error = cancel, "正在解析播放地址…", false, ""
+	j.resetProgress()
 	tok, provider, dst := strings.TrimPrefix(j.ID, j.Series+"/"), j.quality, j.Dst
 	toastID := "save:" + dst
 	if !j.batch {
 		a.saveToasts = append(a.saveToasts, ui.Toast{ID: toastID, Title: tl("下载中…"), Timeout: -1})
 	}
 	a.persistDownloads()
-	show := func(status string) {
+	show := func(status string, reading *dlReading) {
 		a.post(func() {
 			if j.cancel != nil {
 				j.status = status
+				if reading != nil {
+					j.reportProgress(*reading)
+				}
 				if !j.batch {
 					a.saveToasts = append(a.saveToasts, ui.Toast{ID: toastID, Title: tl(status), Timeout: -1})
 				}
@@ -278,7 +282,7 @@ func (a *app) pluginRunDownload(j *dyDownloadJob) {
 
 // pluginSaveVideo resolves episode tok of inst at line provider and saves
 // it to dst, its line's backup addresses tried where the first fails.
-func pluginSaveVideo(ctx context.Context, inst plugin.Instance, expose func(context.Context, string, media.StreamOptions, bool) (string, func(), error), tok, provider, dst string, show func(string)) (string, error) {
+func pluginSaveVideo(ctx context.Context, inst plugin.Instance, expose func(context.Context, string, media.StreamOptions, bool) (string, func(), error), tok, provider, dst string, show showDownload) (string, error) {
 	if inst == nil {
 		return "", errors.New("插件没有打开，打开它后再重试")
 	}
@@ -306,7 +310,7 @@ func pluginSaveVideo(ctx context.Context, inst plugin.Instance, expose func(cont
 			return saved, err
 		}
 		if i+1 < len(srcs) {
-			show("主线路失败，正在换备用地址重试…")
+			show("主线路失败，正在换备用地址重试…", nil)
 		}
 	}
 	return "", err

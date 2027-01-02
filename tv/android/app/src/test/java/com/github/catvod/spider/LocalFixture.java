@@ -7,13 +7,16 @@ import android.os.Handler;
 import android.os.Looper;
 import com.github.catvod.crawler.Spider;
 import java.io.ByteArrayInputStream;
+import java.lang.reflect.Field;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
 
 /** Also compiled with D8 for the Android TV smoke test. */
 public class LocalFixture extends Spider {
     private int count;
+    private static boolean asked;
     @Override public void init(Context context, String ext) throws Exception {
         if (ext.equals("native")) throw new UnsatisfiedLinkError();
         if (ext.equals("signature")) throw new SecurityException();
@@ -42,7 +45,42 @@ public class LocalFixture extends Spider {
         return result(key);
     }
     @Override public String detailContent(List<String> ids) { return result(ids.get(0)); }
-    @Override public String playerContent(String flag, String id, List<String> flags) {
+    /** As the plugins' Init.getActivity() does it. */
+    private static Activity getActivity() throws Exception {
+        Class<?> thread = Class.forName("android.app.ActivityThread");
+        Field activities = thread.getDeclaredField("mActivities");
+        activities.setAccessible(true);
+        for (Object record : ((Map<?, ?>) activities.get(thread.getMethod("currentActivityThread").invoke(null))).values()) {
+            Field paused = record.getClass().getDeclaredField("paused");
+            paused.setAccessible(true);
+            if (paused.getBoolean(record)) continue;
+            Field activity = record.getClass().getDeclaredField("activity");
+            activity.setAccessible(true);
+            return (Activity) activity.get(record);
+        }
+        return null;
+    }
+    /** A netdisk's: its code comes up once, on the main thread, and nothing tells when it could not. */
+    private String scan(String id) throws Exception {
+        CountDownLatch over = new CountDownLatch(1);
+        boolean[] scanned = {false};
+        if (!asked) {
+            asked = true;
+            new Handler(Looper.getMainLooper()).post(() -> {
+                try {
+                    Activity activity = getActivity();
+                    activity.getWindow().getDecorView();
+                    new AlertDialog.Builder(activity).setTitle("code")
+                        .setPositiveButton("scanned", (dialog, which) -> scanned[0] = true)
+                        .setOnDismissListener(dialog -> over.countDown()).show();
+                } catch (Exception e) { over.countDown(); }
+            });
+            over.await();
+        }
+        return scanned[0] ? "{\"url\":\"https://example.org/" + id + ".mp4\"}" : "{\"url\":\"\",\"msg\":\"未扫码登录无法观看\"}";
+    }
+    @Override public String playerContent(String flag, String id, List<String> flags) throws Exception {
+        if (extend.equals("scan")) return scan(id);
         if (extend.equals("proxy")) return "{\"url\":\"proxy:\\/\\/do=play&id=" + id + "\"}";
         if (extend.equals("getUrl")) return "{\"url\":[\"HD\",\"" + Proxy.getUrl() + "?do=play&id=" + id + "\"]}";
         return "{\"url\":\"https://example.org/" + id + ".mp4\",\"parse\":0}";

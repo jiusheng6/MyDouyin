@@ -409,7 +409,10 @@ func TestSheetTabsDissolve(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			a := withRoots(&app{pages: []*page{stub("推荐", 1)}})
 			sh := &sheet{done: true, v: dy.Video{ID: "v", AuthorID: "au", Mix: dy.Mix{ID: "m", Name: "某剧"}}}
-			tt := ui.NewTester(func(c *ui.Context) { a.commentPanel(c, sh, sideW(1100)) }, 1100, 760)
+			tt := ui.NewTester(func(c *ui.Context) {
+				defer lockTestView(a)() // the bar's colour is 抖音's whatever test ran before
+				a.commentPanel(c, sh, sideW(1100))
+			}, 1100, 760)
 			idle(t, tt)
 			for i, l := range tc.clicks {
 				if i > 0 {

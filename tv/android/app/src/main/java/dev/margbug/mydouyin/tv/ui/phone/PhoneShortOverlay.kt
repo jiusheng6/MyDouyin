@@ -1,5 +1,7 @@
 package dev.margbug.mydouyin.tv.ui.phone
 
+import android.content.res.Resources
+import android.text.format.DateUtils
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -93,6 +95,7 @@ import dev.margbug.mydouyin.tv.ui.formatTime
 import dev.margbug.mydouyin.tv.ui.theme.LocalAccent
 import dev.margbug.mydouyin.tv.ui.theme.TvIcons
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -119,9 +122,32 @@ internal fun shortCellMode(session: PlaySession?, card: MediaCard?, embedded: Bo
     }
 }
 
-/** When and where a short video was posted, "2026-12-13 · 广东", as iOS shows it after the author; what is unknown is left out. */
-internal fun shortPostedText(session: PlaySession): String =
-    listOf(session.pubTime, session.ipLabel).filter { it.isNotBlank() }.joinToString(" · ")
+/** When and where a short video was posted, "昨天 22:15 · 广东", after the author (#1966); what is unknown is left out. */
+internal fun shortPostedText(session: PlaySession, res: Resources, nowMs: Long = System.currentTimeMillis()): String =
+    listOf(if (session.publishedAt > 0) postedAgo(session.publishedAt * 1000, res, nowMs) else session.pubTime, session.ipLabel)
+        .filter { it.isNotBlank() }.joinToString(" · ")
+
+/**
+ * [atMs] as 小红书 puts it: 刚刚, 5 分钟前, 3 小时前, 昨天 22:15, 2 to 5 天前, then the day, 12-20 within the year.
+ * Days go by the calendar, so last night is 昨天 at any hour.
+ */
+internal fun postedAgo(atMs: Long, res: Resources, nowMs: Long): String {
+    val at = Calendar.getInstance().apply { timeInMillis = atMs }
+    val now = Calendar.getInstance().apply { timeInMillis = nowMs }
+    fun Calendar.day() = (timeInMillis + get(Calendar.ZONE_OFFSET) + get(Calendar.DST_OFFSET)).floorDiv(DateUtils.DAY_IN_MILLIS)
+    fun date(pattern: String) = SimpleDateFormat(pattern, Locale.ROOT).format(at.time)
+    val days = now.day() - at.day()
+    val minutes = (nowMs - atMs) / DateUtils.MINUTE_IN_MILLIS
+    return when {
+        days >= 0 && minutes < 1 -> res.getString(R.string.dy_posted_now)
+        days >= 0 && minutes < 60 -> res.getString(R.string.dy_posted_minutes, minutes)
+        days == 0L -> res.getString(R.string.dy_posted_hours, minutes / 60)
+        days == 1L -> res.getString(R.string.dy_posted_yesterday, date("HH:mm"))
+        days in 2L..5L -> res.getString(R.string.dy_posted_days, days)
+        at.get(Calendar.YEAR) == now.get(Calendar.YEAR) -> date("MM-dd")
+        else -> date("yyyy-MM-dd")
+    }
+}
 
 /** 发布时间 to the second and IP 属地, for a look when asked for (#1865); what is unknown is left out. */
 @Composable
@@ -664,6 +690,9 @@ internal class ShortMoreActions(
     /** 播完暂停 (#1820), null where the setting does not apply. */
     val pauseAtEnd: Boolean?,
     val onPauseAtEnd: (Boolean) -> Unit,
+    /** 单视频循环 (#1974), null where the setting does not apply. */
+    val loopSingle: Boolean?,
+    val onLoopSingle: (Boolean) -> Unit,
     /** 精简右侧栏 (#1845), null where the setting does not apply. */
     val compactRail: Boolean?,
     val onCompactRail: (Boolean) -> Unit,
@@ -762,6 +791,9 @@ internal fun PhoneShortMoreSheet(
             }
             actions.pauseAtEnd?.let { enabled ->
                 PhoneChip(stringResource(R.string.dy_pause_at_end), enabled, { sheet.dismiss { actions.onPauseAtEnd(!enabled) } })
+            }
+            actions.loopSingle?.let { enabled ->
+                PhoneChip(stringResource(R.string.dy_loop_single), enabled, { sheet.dismiss { actions.onLoopSingle(!enabled) } })
             }
             actions.compactRail?.let { on ->
                 PhoneChip(stringResource(R.string.dy_compact_rail), on, { sheet.dismiss { actions.onCompactRail(!on) } })

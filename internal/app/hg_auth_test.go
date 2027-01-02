@@ -52,6 +52,9 @@ type fakeHGAccount struct {
 
 	sentDanmaku []hg.Danmaku // with At and Text as sent, ID the series and episode
 	danmakuErr  error
+
+	posted  []string // each comment as where|text
+	postErr error
 }
 
 type fakeHGResvDelete struct {
@@ -217,6 +220,25 @@ func (f *fakeHGAccount) SendDanmaku(_ context.Context, seriesID, episodeID strin
 		return hg.Danmaku{}, f.danmakuErr
 	}
 	return hg.Danmaku{ID: "7710000000000000001", At: at, Text: text}, nil
+}
+
+func (f *fakeHGAccount) post(where, text string) (hg.Comment, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.posted = append(f.posted, where+"|"+text)
+	if f.postErr != nil {
+		return hg.Comment{}, f.postErr
+	}
+	return hg.Comment{ID: fmt.Sprint("own", len(f.posted)), Author: "红果用户", Text: text, CreatedAt: time.Now()}, nil
+}
+func (f *fakeHGAccount) PostEpisodeComment(_ context.Context, seriesID, episodeID, text string) (hg.Comment, error) {
+	return f.post(seriesID+"/"+episodeID, text)
+}
+func (f *fakeHGAccount) ReplyEpisodeComment(_ context.Context, seriesID, episodeID, commentID, replyToReplyID, text string) (hg.Comment, error) {
+	return f.post(seriesID+"/"+episodeID+"/"+commentID+"/"+replyToReplyID, text)
+}
+func (f *fakeHGAccount) PostSeriesReview(_ context.Context, seriesID string, score int, text string) (hg.Comment, error) {
+	return f.post(fmt.Sprint(seriesID, " ", score, "分"), text)
 }
 
 func (f *fakeHGAccount) snapshot() (uploads []hg.CloudProgress, favWrites []string, cancelled []string) {

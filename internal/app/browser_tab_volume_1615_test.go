@@ -14,6 +14,7 @@ func TestTabVolumeKeptOnResume1615(t *testing.T) {
 	t.Parallel()
 	a, _, _ := newTestBrowserApp()
 	a.setBrowserMode(true)
+	a.browser.playBehind = true
 	a.setVolume(0.8, false)
 	near := func(got, want float64) bool { return math.Abs(got-want) < 1e-9 }
 

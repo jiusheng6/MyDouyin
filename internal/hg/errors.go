@@ -36,8 +36,8 @@ type ErrorInfo struct {
 	// CanInstallCodec offers the one-click install of Microsoft's free HEVC
 	// Video Extension: Hongguo serves every quality as HEVC only.
 	CanInstallCodec bool
-	// Code is Media Foundation's HRESULT where it found no decoder: what to
-	// go on when the extension is in and the episode still fails (#52).
+	// Code is Media Foundation's HRESULT where it did not decode the stream:
+	// what to go on when the extension is in and the episode still fails (#52).
 	Code uint32
 	// CodecUnlicensed: the installed HEVC extension failed Windows' license
 	// check, so the install first removes it (#84).
@@ -228,6 +228,7 @@ func ClassifyError(err error) ErrorInfo {
 			Kind:      ErrKindOther,
 			Message:   fmt.Sprintf("视频播放失败（Media Foundation 错误 %d，%#x），请重试", mf.code, mf.hr),
 			Retryable: true,
+			Code:      mf.hr,
 		}
 	case isNetworkError(err):
 		return ErrorInfo{

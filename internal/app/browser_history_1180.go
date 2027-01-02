@@ -260,6 +260,9 @@ func (a *app) classicGoForward() bool {
 }
 
 func (a *app) navigationGoBack() bool {
+	if a.leaveLiveRoom() {
+		return true
+	}
 	if a.browser.on {
 		if a.browserTabGoBack() {
 			return true

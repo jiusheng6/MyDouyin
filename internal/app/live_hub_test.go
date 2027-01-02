@@ -135,6 +135,8 @@ type stubLiveBackend struct {
 	pandaBookmark   func(context.Context, string, string) (bool, error)
 	hotFn           func(livepkg.Platform) dy.Pager[livepkg.SearchRoom]
 	areas           []livepkg.Area
+	hotSkips        [][]livepkg.Platform // what each list of 热门 left out
+	searchSkips     [][]livepkg.Platform
 	areaFn          func(livepkg.Platform, string) dy.Pager[livepkg.SearchRoom]
 }
 
@@ -146,14 +148,17 @@ func (s *stubLiveBackend) AreaRooms(_ context.Context, p livepkg.Platform, area 
 	return s.areaFn(p, area)
 }
 
-func (s *stubLiveBackend) Hot(_ context.Context, p livepkg.Platform) dy.Pager[livepkg.SearchRoom] {
+func (s *stubLiveBackend) Hot(_ context.Context, p livepkg.Platform, skip ...livepkg.Platform) dy.Pager[livepkg.SearchRoom] {
+	s.mu.Lock()
+	s.hotSkips = append(s.hotSkips, skip)
+	s.mu.Unlock()
 	if s.hotFn != nil {
 		return s.hotFn(p)
 	}
 	return func() ([]livepkg.SearchRoom, error) { return nil, nil }
 }
 
-func (s *stubLiveBackend) AccountFollows(ctx context.Context) []livepkg.AccountFollows {
+func (s *stubLiveBackend) AccountFollows(ctx context.Context, _ ...livepkg.Platform) []livepkg.AccountFollows {
 	s.mu.Lock()
 	fn, follows := s.followsFn, slices.Clone(s.follows)
 	s.mu.Unlock()
@@ -250,13 +255,14 @@ func (s *stubLiveBackend) ResolveStream(_ context.Context, req livepkg.StreamReq
 	}, nil
 }
 
-func (s *stubLiveBackend) Search(_ context.Context, keyword string, platform livepkg.Platform) ([]livepkg.SearchRoom, error) {
+func (s *stubLiveBackend) Search(_ context.Context, keyword string, platform livepkg.Platform, skip ...livepkg.Platform) ([]livepkg.SearchRoom, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.searchSkips = append(s.searchSkips, skip)
 	kw := strings.ToLower(strings.TrimSpace(keyword))
 	var out []livepkg.SearchRoom
 	for _, rm := range s.searchResults {
-		if platform != "" && rm.Platform != platform {
+		if platform != "" && rm.Platform != platform || slices.Contains(skip, rm.Platform) {
 			continue
 		}
 		if kw == "" || strings.Contains(strings.ToLower(rm.RoomID), kw) || strings.Contains(strings.ToLower(rm.Anchor), kw) || strings.Contains(strings.ToLower(rm.Title), kw) || strings.Contains(strings.ToLower(rm.Category), kw) {

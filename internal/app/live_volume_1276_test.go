@@ -144,6 +144,7 @@ func TestLiveVolumeBrowserTabsMixingAndSwitch_1276(t *testing.T) {
 	a.volume = 0.1
 	a.muted = false
 	a.setBrowserMode(true)
+	a.browser.playBehind = true
 
 	liveTab := a.openModeBrowserTab(modeLive, false)
 	liveFP := &fakeHGVideoPlayer{playing: true}

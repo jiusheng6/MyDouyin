@@ -243,6 +243,8 @@ type biliApp struct {
 	cfg bili.Config
 	img *images
 
+	seasonSubs map[int64]*biliSeasonSub // 订阅合集 by 合集, of the account signed in (#1972)
+
 	pagesFolded bool // 分P above a 合集's list folded away (biliPagesAbove)
 
 	preview *biliPreview

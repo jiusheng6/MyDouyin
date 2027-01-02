@@ -142,7 +142,7 @@ func TestMyLiveYouTubeSharedAccountNameCountAndLogout(t *testing.T) {
 	a.liveOpenAuthDialog(livepkg.PlatformYouTube)
 	env.settle()
 	if !env.tt.HasText("Shared YouTube Account") || !env.tt.HasText(tl("已登录 1/8 平台")) {
-		t.Fatal("shared YouTube account identity or eight-platform count missing")
+		t.Fatal("shared YouTube account identity or platform count missing")
 	}
 	a.liveLogoutPlatform(livepkg.PlatformYouTube)
 	waitYTPost(t, a, env.tt, func() bool {

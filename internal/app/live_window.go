@@ -26,6 +26,7 @@ type liveWindow struct {
 	chatOver, buttonsHide   bool // 互动 lies over the picture; see syncButtons
 	winBg, toast            string
 	blurClick               blurResumeClick
+	press                   livePress
 	closed                  bool
 }
 
@@ -226,14 +227,13 @@ func (a *app) liveAnyWindowAway() bool {
 }
 
 func (a *app) liveAnyWindowPlaybackActive() bool {
-	for _, lw := range a.liveWindows() {
-		cell := lw.cell
-		retrying := cell.autoReconnects > 0 && cell.autoReconnects < liveMaxReconnects && cell.state != livepkg.StateOffline
-		if !cell.paused && (cell.pl.vp != nil || cell.loading || retrying) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(a.liveWindows(), func(lw *liveWindow) bool { return lw.cell.playbackActive() })
+}
+
+// playbackActive reports whether cell plays, or is about to.
+func (cell *liveCell) playbackActive() bool {
+	retrying := cell.autoReconnects > 0 && cell.autoReconnects < liveMaxReconnects && cell.state != livepkg.StateOffline
+	return !cell.paused && (cell.pl.vp != nil || cell.loading || retrying)
 }
 
 func (a *app) liveFollowWindows(follow func(videoPlayer)) {
@@ -283,7 +283,7 @@ func (lw *liveWindow) ensureOSWindow() {
 	if a.win == nil || lw.win != nil || lw.closed {
 		return
 	}
-	lw.winBg = a.paletteFor(a.orbitIsDark(), modeLive).bgHex
+	lw.winBg = a.paletteFor(a.isDarkFor(modeLive), modeLive).bgHex
 	r := a.liveWindowBounds(mygo.Screen.DisplayMatching(a.win.Bounds()).WorkArea)
 	opts := mygo.WindowOptions{
 		Title:    rawStr(a.osWindowTitle(lw.cell.displayTitle())),
@@ -355,6 +355,56 @@ func (lw *liveWindow) toggleFullScreen() {
 	if lw.win != nil {
 		lw.win.SetFullScreen(lw.winFS)
 	}
+}
+
+// livePress is a press on the picture. dragged outlives it, for the next
+// press not to count as the second click of a double one.
+type livePress struct {
+	x, y          float32
+	down, dragged bool
+}
+
+var liveSystemDrag = startPipSystemDrag
+
+// pictureDrag moves the window by its picture (#1914), as 小窗's does: from
+// 4 px on the system moves it, or SetPosition where it cannot.
+func (lw *liveWindow) pictureDrag(ev ui.InputEvent) bool {
+	p := &lw.press
+	if ev.Button != 0 {
+		return false
+	}
+	switch ev.Kind {
+	case ui.InputPointerDown:
+		*p = livePress{x: ev.X, y: ev.Y, down: !lw.fullScreen()}
+		return p.down
+	case ui.InputPointerUp:
+		took := p.down
+		p.down = false
+		return took
+	case ui.InputPointerMove:
+		if !p.down {
+			return false
+		}
+		dx, dy := ev.X-p.x, ev.Y-p.y
+		if !p.dragged {
+			if dx*dx+dy*dy < 16 {
+				return true
+			}
+			// The system can send a canceled release while it takes the drag.
+			p.down, p.dragged = false, true
+			if liveSystemDrag(lw.win) {
+				return true
+			}
+			p.down = true
+		}
+		if lw.win != nil {
+			zoom := lw.app.fitZoom()
+			x, y := lw.win.Position()
+			lw.win.SetPosition(x+int(math.Round(float64(dx*zoom))), y+int(math.Round(float64(dy*zoom))))
+		}
+		return true
+	}
+	return false
 }
 
 func (lw *liveWindow) togglePin() {
@@ -467,7 +517,7 @@ func (lw *liveWindow) shortcuts(c *ui.Context, root ui.Element) {
 }
 
 const (
-	liveWindowBarH  = 42
+	liveWindowBarH  = 32
 	liveWindowChatW = 304
 )
 
@@ -567,10 +617,11 @@ func (lw *liveWindow) sizeMenu(m *ui.Menu) {
 	}
 }
 
-// topBar floats over the picture, showing and hiding with the bar below it.
+// topBar floats over the picture, showing and hiding with the bar below it. Its
+// words are the size of the tags under it (#1936).
 func (lw *liveWindow) topBar(c *ui.Context, alpha float32, want bool) {
 	w, _ := c.Size()
-	row := ui.Row(c.Key("live-win-title")).Absolute().Top(0).Left(0).Right(0).Height(liveWindowBarH).Gap(8).AlignItems(ui.Center).
+	row := ui.Row(c.Key("live-win-title")).Absolute().Top(0).Left(0).Right(0).Height(liveWindowBarH).Gap(6).AlignItems(ui.Center).
 		Opacity(alpha).Gradient(ui.RGBA(0, 0, 0, 0.72), ui.RGBA(0, 0, 0, 0), 180).DragWindow()
 	if !want {
 		row.PassThrough()
@@ -580,31 +631,35 @@ func (lw *liveWindow) topBar(c *ui.Context, alpha float32, want bool) {
 	if lw.chatOpen { // 互动 is at the window's right, under its buttons
 		right = onOff(lw.chatOver, float32(liveWindowChatW), 0)
 	}
-	row.Padding(0, 12+right, 0, 12+bar.Left).Children(func() {
-		livePlatformBadge(c, lw.cell.platform, 18).Tooltip(tl(livePlatformLabel(lw.cell.platform)))
+	row.Padding(0, 8+right, 0, 8+bar.Left).Children(func() {
+		livePlatformBadge(c, lw.cell.platform, 14).Tooltip(tl(livePlatformLabel(lw.cell.platform)))
 		if lw.cell.plan.IsAdult {
 			pandaAgeBadge(c)
 		}
-		rawText(c, lw.cell.displayTitle()).FontSize(13).FontWeight(boldWeight(600)).TextColor(white).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+		rawText(c, lw.cell.displayTitle()).FontSize(11).FontWeight(500).TextColor(white).SingleLine().Grow(1).Shrink(1).MinWidth(0)
 		if lw.cell.platform == livepkg.PlatformPandaLive {
 			lw.app.pandaPlayerSave(c, lw.app.ml, lw.cell, fmt.Sprintf("live-win-%d", lw.id))
 		}
-		if livepkg.IsDesktopOnly(lw.cell.platform) && iconButton(c.Key("live-win-browser"), iconLink, 14, white, "在浏览器中观看").Tooltip(tl("在浏览器中观看")).Clicked() {
+		if livepkg.IsDesktopOnly(lw.cell.platform) && iconButton(c.Key("live-win-browser"), iconLink, 12, white, "在浏览器中观看").Tooltip(tl("在浏览器中观看")).Clicked() {
 			lw.app.liveOpenBrowser(lw.cell)
 		}
 		if lw.cell.showQuality(false, false, w) {
 			lw.app.liveCellQualityMenu(c, lw.app.ml, lw.cell, "live-win", false, w)
 		}
-		if chip(c.Key("live-win-dock"), "收回主窗口", true).Label(tl("收回主窗口")).Clicked() {
+		dock := ui.ButtonBase(c.Key("live-win-dock")).Height(22).PaddingX(7).Radius(6).Shrink(0).Center().FocusRing(false).Label(tl("收回主窗口"))
+		if dock.Hovered() {
+			dock.Background(ui.RGBA(255, 255, 255, 0.12))
+		}
+		if dock.Children(func() { ui.Text(c, tl("收回主窗口")).FontSize(11).FontWeight(500).TextColor(white).SingleLine() }).Clicked() {
 			lw.dockToMain()
 			return
 		}
 		label := onOff(lw.pinned, "取消置顶", "置顶")
-		if iconButton(c.Key("live-win-pin"), onOff(lw.pinned, iconPinFilled, iconPin), 15, onOff(lw.pinned, pal.accent, white), label).Tooltip(tl(label)).Clicked() {
+		if iconButton(c.Key("live-win-pin"), onOff(lw.pinned, iconPinFilled, iconPin), 12, onOff(lw.pinned, pal.accent, white), label).Tooltip(tl(label)).Clicked() {
 			lw.togglePin()
 		}
 		// Beside the window's own close button at the right, a second would be one too many.
-		if bar.Right == 0 && iconButton(c.Key("live-win-close"), iconClose, 15, white, "关闭窗口").Tooltip(tl("关闭窗口")).Clicked() {
+		if bar.Right == 0 && iconButton(c.Key("live-win-close"), iconClose, 12, white, "关闭窗口").Tooltip(tl("关闭窗口")).Clicked() {
 			lw.close()
 		}
 	})
@@ -627,7 +682,7 @@ func (lw *liveWindow) view(c *ui.Context) {
 	a.beginMenus(&lw.menus)
 	prev := pal
 	defer func() { pal = prev }()
-	pal = a.paletteFor(a.orbitIsDark(), modeLive)
+	pal = a.paletteFor(a.isDarkFor(modeLive), modeLive)
 	t := onOff(pal.dark, baseDark, baseLight)
 	t.Background, t.Text, t.TextMuted = ui.Color{}, pal.text, pal.muted
 	t.Accent, t.AccentText = pal.accent, white

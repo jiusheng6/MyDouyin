@@ -138,10 +138,6 @@ internal enum class ShellTab(val label: String, val icon: ImageVector) {
     SETTINGS("设置", PhoneIcons.Settings),
 }
 
-/** The tabs shown: 我的 goes with the platforms it is of, once all are hidden. */
-internal val AppViewModel.shellTabs: List<ShellTab>
-    get() = if (myPageModes.isEmpty()) ShellTab.entries - ShellTab.ME else ShellTab.entries
-
 internal fun AppViewModel.activeShellTab(): ShellTab = when (page) {
     Page.FEED -> ShellTab.DISCOVER
     Page.SEARCH -> ShellTab.SEARCH
@@ -150,7 +146,7 @@ internal fun AppViewModel.activeShellTab(): ShellTab = when (page) {
     Page.SETTINGS, Page.COMPANION -> ShellTab.SETTINGS
 }
 
-/** Selecting a tab. The 搜索 tab keeps the query and results and never locks search to a mode. */
+/** Selecting a tab. The 搜索 tab starts clean when come to from another (#1954), in 搜索默认范围 (#2026). */
 internal fun AppViewModel.selectShellTab(tab: ShellTab) = when (tab) {
     ShellTab.DISCOVER -> showPage(Page.FEED)
     ShellTab.SEARCH -> openSearchTab()
@@ -343,7 +339,12 @@ private fun HeaderModeActions(vm: AppViewModel) {
     val bookSources = vm.mode == Mode.FANQIE && !importBooks
     val comicSources = vm.supportsComicSources(vm.mode)
     val pluginSettings = vm.modeSupportsPluginSettings(vm.mode)
-    if (!gridToggle && !importBooks && !bookSources && !comicSources && !pluginSettings) return
+    val modeInfo = vm.modeInfo()
+    val pluginSignIn = modeInfo.isPlugin && (
+        modeInfo.webLogins.isNotEmpty() ||
+            modeInfo.capabilities.any { it.equals("cookie_auth", ignoreCase = true) || it.equals("qr_login", ignoreCase = true) }
+        )
+    if (!gridToggle && !importBooks && !bookSources && !comicSources && !pluginSettings && !pluginSignIn) return
     var bookSourcesOpen by remember { mutableStateOf(false) }
     vm.client?.takeIf { bookSourcesOpen }?.let { core -> PhoneRootSheet { FanqieSourcesSheet(core) { bookSourcesOpen = false } } }
     Row(
@@ -395,6 +396,25 @@ private fun HeaderModeActions(vm: AppViewModel) {
             ) {
                 PhoneText(
                     text = "漫源管理",
+                    style = PhoneTypography.meta.copy(fontWeight = FontWeight.SemiBold),
+                    maxLines = 1,
+                )
+            }
+        }
+        if (pluginSignIn) {
+            Box(
+                modifier = Modifier
+                    .height(34.dp)
+                    .clip(CircleShape)
+                    .background(tokens.surface)
+                    .border(1.dp, tokens.hairline, CircleShape)
+                    .semantics { contentDescription = if (vm.isSignedIn()) "插件账号" else "插件登录" }
+                    .clickable(role = Role.Button) { vm.openAccount(vm.mode) }
+                    .padding(horizontal = 10.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                PhoneText(
+                    text = if (vm.isSignedIn()) "账号" else "登录",
                     style = PhoneTypography.meta.copy(fontWeight = FontWeight.SemiBold),
                     maxLines = 1,
                 )
@@ -569,7 +589,7 @@ private fun PhoneFloatingDock(
     val haptics = rememberPhoneHaptics()
     val audioSession = vm.backgroundAudio.session
     val active = vm.activeShellTab()
-    val tabs = vm.shellTabs
+    val tabs = ShellTab.entries
 
     DockSurface(
         glass = vm.liquidGlassDock,

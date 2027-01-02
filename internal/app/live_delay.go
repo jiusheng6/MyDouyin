@@ -217,13 +217,16 @@ func (q *liveDanmakuDelayQueue) drainDue(now time.Time, paused bool) (ready []li
 
 // --- UI: Delay chip popover and context submenu ---
 
+func (cell *liveCell) delayLabel() string {
+	if cell.delaySec > 0 {
+		return fmt.Sprintf("+%ds", cell.delaySec)
+	}
+	return "延迟"
+}
+
 func (a *app) liveCellDelayMenu(c *ui.Context, l *liveApp, cell *liveCell, paneKey string) {
 	on := cell.delaySec > 0
-	label := "延迟"
-	if on {
-		label = fmt.Sprintf("+%ds", cell.delaySec)
-	}
-	btn := chip(c.Key(paneKey+"-delay"), label, on).Label(tl("播放延迟")).
+	btn := chip(c.Key(paneKey+"-delay"), cell.delayLabel(), on).Label(tl("播放延迟")).
 		Tooltip(tl("调节当前直播间播放与弹幕同步延迟 (D)"))
 	if btn.Clicked() {
 		l.focusCell(cell)

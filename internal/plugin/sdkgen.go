@@ -88,6 +88,7 @@ var sdkHooks = []sdkHook{
 	{"settingsSchema", (*scriptInstance).SettingsSchema, nil, "插件设置页。"},
 	{"callAction", (*scriptInstance).CallAction, []string{"actionId: string", "payload: Record<string, string>"}, "设置页里的按钮和开关。"},
 	{"reportPlayProgress", (*scriptInstance).ReportPlayProgress, []string{"event: PlayProgressEvent"}, "播放开始、进度、暂停和停止。"},
+	{"watchHistory", (*scriptInstance).WatchHistory, nil, "登录账号在站点上的观看记录，最近的在前。登录后和回到插件时并入本机的「继续观看」。"},
 }
 
 // sdkHostMethods words the functions of hostGlobals for a script.
@@ -200,6 +201,7 @@ var sdkDocs = map[string]string{
 	"ChapterProgress":                      "阅读位置。saveChapterProgress() 收到的是逐个传入的参数，不是这个对象。",
 	"ResponseBodyTransform.strip_prefix":   "base64。",
 	"ResponseBodyTransform.strip_suffix":   "base64。",
+	"WatchRecord.watched_at":               "Unix 毫秒。",
 	"HostConfig.userAgent":                 "manifest.json 里写了 network.userAgent 才有。",
 }
 

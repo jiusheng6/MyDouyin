@@ -3,8 +3,11 @@ package livehub
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"douyin/internal/bili"
@@ -52,8 +55,8 @@ func TestHubAccountFollows(t *testing.T) {
 	h.Douyu().WebBaseURL = srv.URL
 
 	follows := h.AccountFollows(context.Background())
-	if len(follows) != 4 {
-		t.Fatalf("account follows = %d platforms, want 4 with PandaLive bookmarks separate", len(follows))
+	if len(follows) != 6 {
+		t.Fatalf("account follows = %d platforms, want 6 with PandaLive bookmarks separate", len(follows))
 	}
 	got := byPlatform(follows)
 	if f := got[live.PlatformHuya]; f.Sync != live.FollowSignedOut {
@@ -122,7 +125,7 @@ func TestHubAccountFollowsDesktopOptIn(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := bare.AccountFollows(t.Context())
-	want := []live.Platform{live.PlatformHuya, live.PlatformDouyu, live.PlatformBili, live.PlatformDouyin}
+	want := []live.Platform{live.PlatformHuya, live.PlatformDouyu, live.PlatformBili, live.PlatformDouyin, live.PlatformSOOP, live.PlatformTwitch}
 	if len(got) != len(want) {
 		t.Fatalf("default answers=%+v", got)
 	}
@@ -140,24 +143,86 @@ func TestHubAccountFollowsDesktopOptIn(t *testing.T) {
 		t.Fatal(err)
 	}
 	got = h.AccountFollows(t.Context())
-	if len(got) != 5 || got[4].Platform != live.PlatformYouTube || got[4].Sync != live.FollowSynced || len(got[4].Rooms) != 1 || yt.calls != 1 || rogue.calls != 0 {
+	if len(got) != 7 || got[6].Platform != live.PlatformYouTube || got[6].Sync != live.FollowSynced || len(got[6].Rooms) != 1 || yt.calls != 1 || rogue.calls != 0 {
 		t.Fatalf("desktop answers=%+v calls=%d rogue=%d", got, yt.calls, rogue.calls)
 	}
 	yt.result.Err = errors.New("request failed")
 	got = h.AccountFollows(t.Context())
-	if got[4].Sync != live.FollowFailed || got[4].Err != yt.result.Err || len(got[4].Rooms) != 0 {
-		t.Fatalf("failed desktop=%+v", got[4])
+	if got[6].Sync != live.FollowFailed || got[6].Err != yt.result.Err || len(got[6].Rooms) != 0 {
+		t.Fatalf("failed desktop=%+v", got[6])
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if got := h.AccountFollows(ctx); got[4].Sync != live.FollowFailed || !errors.Is(got[4].Err, context.Canceled) {
-		t.Fatalf("canceled desktop=%+v", got[4])
+	if got := h.AccountFollows(ctx); got[6].Sync != live.FollowFailed || !errors.Is(got[6].Err, context.Canceled) {
+		t.Fatalf("canceled desktop=%+v", got[6])
 	}
 	withoutOptional, err := New(Config{DesktopProviders: []live.Provider{&desktopTestProvider{platform: live.PlatformYouTube}}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := withoutOptional.AccountFollows(t.Context()); len(got) != 4 {
+	if got := withoutOptional.AccountFollows(t.Context()); len(got) != 6 {
 		t.Fatalf("provider without optional method=%+v", got)
 	}
 }
+
+// The overseas accounts' follows on air, in the shapes their own sites read,
+// and an expired login that says so (#2005).
+func TestHubOverseasFollows(t *testing.T) {
+	expired := false
+	up := roundTrip(func(r *http.Request) *http.Response {
+		body, code := "", http.StatusOK
+		switch {
+		case r.URL.String() == "https://myapi.sooplive.com/api/favorite" && r.Header.Get("Cookie") == "AuthTicket=x" && r.Header.Get("Origin") == "https://www.sooplive.com":
+			body = `{"data":[{"user_id":"Rest","user_nick":"쉬는중","is_live":false,"broad_info":[]},
+				{"user_id":"Dearhal","user_nick":"심청이_","is_live":true,"broad_info":[{"broad_no":"299725135","broad_title":" 방송 ","broad_img":"//liveimg.sooplive.com/m/299725135","broad_start":"2027-01-01 21:09:08","category_tags":["토크/캠방"]}]}]}`
+			if expired {
+				code, body = 515, `{"code":-10000,"message":"You have requested access to a restricted area of our API."}`
+			}
+		case r.URL.Host == "gql.twitch.tv" && r.Header.Get("Authorization") == "OAuth tok":
+			body = `{"data":{"currentUser":{"followedLiveUsers":{"edges":[{"node":{"login":"Shroud","displayName":"shroud","stream":{"title":"fps","createdAt":"2027-01-01T12:00:00Z","game":{"displayName":"VALORANT"}}}}],"pageInfo":{"hasNextPage":true}}}}}`
+			if expired {
+				code, body = http.StatusUnauthorized, `{"error":"Unauthorized"}`
+			}
+		default:
+			t.Errorf("asked %s", r.URL)
+		}
+		return &http.Response{StatusCode: code, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body)), Request: r}
+	})
+	h, err := New(Config{
+		HTTPClient:  &http.Client{Transport: up},
+		TwitchToken: func() string { return "tok" },
+		SOOPCookies: func() string { return "AuthTicket=x" },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := byPlatform(h.AccountFollows(t.Context()))
+	for p, want := range map[live.Platform]string{
+		live.PlatformSOOP:   "dearhal 299725135 심청이_ 방송 토크/캠방 https://liveimg.sooplive.com/m/299725135 12:09",
+		live.PlatformTwitch: "shroud shroud shroud fps VALORANT  12:00",
+	} {
+		f := got[p]
+		if f.Sync != live.FollowSynced || len(f.Rooms) != 1 || f.Rooms[0].State != live.StateLive {
+			t.Errorf("%s = %+v", p, f)
+			continue
+		}
+		r := f.Rooms[0]
+		if s := strings.Join([]string{r.RoomID, r.RealRoomID, r.Anchor, r.Title, r.Category, r.Cover, r.StartedAt.UTC().Format("15:04")}, " "); s != want {
+			t.Errorf("%s room = %q, want %q", p, s, want)
+		}
+	}
+	if !got[live.PlatformTwitch].Partial {
+		t.Error("Twitch's next page went unsaid")
+	}
+	expired = true
+	got = byPlatform(h.AccountFollows(t.Context()))
+	for _, p := range []live.Platform{live.PlatformSOOP, live.PlatformTwitch} {
+		if f := got[p]; f.Sync != live.FollowFailed || !strings.Contains(fmt.Sprint(f.Err), "过期") {
+			t.Errorf("expired %s = %+v", p, f)
+		}
+	}
+}
+
+type roundTrip func(*http.Request) *http.Response
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r), nil }

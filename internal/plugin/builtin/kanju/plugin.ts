@@ -1,4 +1,7 @@
 import type {
+  AuthInfo,
+  PlayProgressEvent,
+  WatchRecord,
   BrowsePage,
   BrowseQuery,
   CalendarDay,
@@ -27,6 +30,8 @@ const CALENDAR_PAGES = 2; // all series, anime and variety of a day, the hottest
 const CALENDAR_CONCURRENCY = 4;
 const CALENDAR_KINDS = ["series", "anime", "variety", "movie"];
 const MAX_TICKET_FAILURES = 3;
+const HISTORY_PAGE_SIZE = 100;
+const HISTORY_PAGES = 3;
 
 function list(v: unknown): any[] {
   return Array.isArray(v) ? v : [];
@@ -310,10 +315,26 @@ function needsAccount(e: unknown): e is SiteError {
   return e instanceof SiteError && e.status === 401 && e.code === "playback_user_session_required";
 }
 
+/** The session the site's own page gives a visitor: its official lines play for no one without one (#1949). */
+async function startVisitorSession(): Promise<void> {
+  let id = trimStr(host.kvGet("anonymousId"));
+  if (!id) {
+    id = "web_" + host.randomHex(16);
+    host.kvSet("anonymousId", id);
+  }
+  await api("POST", "/v1/users/anonymous", { anonymous_id: id });
+}
+
 export async function resolveLine(ticket: string): Promise<LineOption> {
+  const ask = () => api("POST", "/v1/playback/resolve-line?view=compact", { ticket: ticket.replace(/^resolve:\/\//, "") });
   let raw: any;
   try {
-    raw = await api("POST", "/v1/playback/resolve-line?view=compact", { ticket: ticket.replace(/^resolve:\/\//, "") });
+    raw = await ask().catch(async (e) => {
+      // An account's session that ran out is the user's to renew, not to replace with a visitor's.
+      if (!needsAccount(e) || host.kvGet("__session_authenticated") === "true") throw e;
+      await startVisitorSession().catch(() => { throw e; });
+      return ask();
+    });
   } catch (e) {
     if (needsAccount(e)) {
       throw new SiteError(e.status, e.code, "这条官方线路要登录看剧AI 才能播放，请换一条线路");
@@ -323,6 +344,90 @@ export async function resolveLine(ticket: string): Promise<LineOption> {
   const line = toLine(raw?.line);
   if (!/^https?:\/\//.test(line.url)) throw new Error("看剧AI 没有给出这条线路的播放地址，请换一条线路");
   return line;
+}
+
+export function logout(): void {
+  host.kvSet("accountScope", null);
+  host.clearCookies();
+}
+
+export function importCookie(raw: string): void {
+  if (!raw.includes("=")) throw new Error("请粘贴看剧AI 的完整 Cookie");
+  logout();
+  host.importCookie(raw, host.config().baseUrl);
+}
+
+export async function authStatus(): Promise<AuthInfo> {
+  const guest = { signed_in: false, is_guest: true };
+  if (host.kvGet("__session_authenticated") !== "true") return guest;
+  let me;
+  try {
+    me = await api("GET", "/v1/users/me");
+  } catch (e) {
+    if (!(e instanceof SiteError && e.status === 401)) throw e;
+  }
+  if (me?.authenticated !== true || !trimStr(me.id)) {
+    host.kvSet("accountScope", null);
+    return guest;
+  }
+  if (!host.kvGet("accountScope")) host.kvSet("accountScope", host.randomHex(16));
+  const quota = await api("GET", "/v1/users/me/quota?view=summary", undefined, true).catch(() => null);
+  return {
+    signed_in: true, user_id: me.id, nickname: firstText(me.display_name, me.id),
+    quota_used: toInt(quota?.used_tokens), quota_max: toInt(quota?.limit_tokens),
+  };
+}
+
+async function resumeSeconds(episode: EpisodeResolve): Promise<number> {
+  const history = await api("GET", "/v1/users/me/history?limit=24&update_view=text", undefined, true);
+  const item = list(history?.items).find((h) =>
+    episode.episode_id && h.episode_id ? h.episode_id === episode.episode_id : h.resume?.episode_token === episode.episode_token,
+  );
+  return toInt(item?.position_seconds);
+}
+
+function toWatchRecord(h: any): WatchRecord {
+  const card = toCard({ ...h?.card, ...h });
+  return {
+    card: { ...card, poster_url: firstText(h?.poster_url, h?.card?.poster_url) },
+    episode_id: firstText(h?.episode_id, h?.resume?.episode_id),
+    episode_token: trimStr(h?.resume?.episode_token),
+    episode_number: toInt(h?.episode_number) || toInt(h?.resume?.episode_number),
+    episode_title: firstText(h?.episode_label, h?.resume?.episode_label),
+    position_sec: toInt(h?.position_seconds),
+    duration_sec: toInt(h?.duration_seconds),
+    watched_at: Date.parse(firstText(h?.watched_at, h?.updated_at)) || 0,
+  };
+}
+
+export async function watchHistory(): Promise<WatchRecord[]> {
+  const records: WatchRecord[] = [];
+  let cursor = "";
+  for (let page = 0; page < HISTORY_PAGES; page++) {
+    const raw = await api("GET", "/v1/users/me/history?" + query({ limit: HISTORY_PAGE_SIZE, update_view: "text", cursor }));
+    records.push(...list(raw?.items).map(toWatchRecord).filter((r) => r.card.id !== "" && r.watched_at > 0));
+    const next = firstText(raw?.next_cursor, raw?.meta?.next_cursor);
+    if (!next || next === cursor) break;
+    cursor = next;
+  }
+  return records;
+}
+
+export async function reportPlayProgress(ev: PlayProgressEvent): Promise<void> {
+  const position = Math.trunc(ev.position_sec || 0);
+  if (!ev.work_id || !ev.episode_id || position <= 0 || ev.event === "start") return;
+  const scope = host.kvGet("accountScope");
+  if (!scope || ev.play_session_id !== scope) return;
+  const op = {
+    op_id: host.randomHex(16), type: "history_upsert",
+    payload: {
+      variant_id: ev.work_id, episode_id: ev.episode_id, episode_token: ev.episode_token,
+      position_seconds: position, duration_seconds: ev.duration_sec ? Math.trunc(ev.duration_sec) : undefined,
+      watched_at: new Date(host.nowMillis()).toISOString(),
+    },
+  };
+  const result = await api("POST", "/v1/users/me/library/sync", { ops: [op] });
+  if (!list(result?.accepted_op_ids).includes(op.op_id)) throw new Error("看剧AI 未接受观看进度");
 }
 
 export async function resolvePlayable(token: string, preferred: string): Promise<ResolvedStream> {
@@ -347,7 +452,10 @@ export async function resolvePlayable(token: string, preferred: string): Promise
         continue;
       }
     }
+    const scope = trimStr(host.kvGet("accountScope"));
     return {
+      play_session_id: scope,
+      resume_position_sec: scope ? await resumeSeconds(episode).catch(() => 0) : 0,
       stream_url: line.url,
       url_kind: line.url_kind,
       provider_id: candidate.provider_id,

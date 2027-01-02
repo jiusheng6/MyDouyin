@@ -1,7 +1,9 @@
 package dev.margbug.mydouyin.tv.ui
 
 import android.webkit.CookieManager
+import android.net.Uri
 import android.webkit.ValueCallback
+import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
@@ -47,6 +49,15 @@ class TokenPage : ShadowWebView() {
     override fun evaluateJavascript(script: String, callback: ValueCallback<String>?) {
         callback?.onReceiveValue("\"$token\"")
     }
+
+    fun answerTo(url: String, mainFrame: Boolean = false) = webViewClient.shouldInterceptRequest(view, object : WebResourceRequest {
+        override fun getUrl(): Uri = Uri.parse(url)
+        override fun isForMainFrame() = mainFrame
+        override fun isRedirect() = false
+        override fun hasGesture() = false
+        override fun getMethod() = "GET"
+        override fun getRequestHeaders() = emptyMap<String, String>()
+    })
 
     fun finishLoading() = webViewClient.onPageFinished(view, view.url)
 
@@ -185,6 +196,29 @@ class WebLoginSheetTest {
         core.await { vm.webLogin == null }
         assertEquals(listOf("""{"token":"jwt"}"""), imports(Mode.RENREN))
     }
+
+    /** #1983: Instagram answered this blank frame with its login page, which no frame may show, so its captcha never came. */
+    private fun metasCaptchaFrameIsAnsweredHere(isTv: Boolean) {
+        val vm = open(isTv)
+        val page = WebLogin(url = "https://www.instagram.com/accounts/login/", domains = listOf("instagram.com"), sessionCookies = listOf("sessionid"))
+        compose.runMain { vm.startLogin(Mode.of("ins"), page = page) }
+        compose.idleMain()
+        val view = requireNotNull(TokenPage.last)
+        val frame = "https://www.instagram.com/common/referer_frame.php?cb=1"
+        val answer = requireNotNull(view.answerTo(frame))
+        assertEquals("text/html", answer.mimeType)
+        assertTrue("<body" in answer.data.reader().readText())
+        for (url in listOf("https://www.instagram.com/accounts/login/", "https://www.fbsbx.com/captcha/arkose/iframe/", "https://evil.test/common/referer_frame.php")) {
+            assertNull(url, view.answerTo(url))
+        }
+        assertNull("a page of its own", view.answerTo(frame, mainFrame = true))
+    }
+
+    @Test @Config(shadows = [TokenPage::class])
+    fun metasCaptchaFrameIsAnsweredOnAPhone() = metasCaptchaFrameIsAnsweredHere(isTv = false)
+
+    @Test @Config(shadows = [TokenPage::class], qualifiers = "w960dp-h540dp-land-xhdpi")
+    fun metasCaptchaFrameIsAnsweredOnATv() = metasCaptchaFrameIsAnsweredHere(isTv = true)
 
     @Test fun aSiteNamingNoSessionCookieIsImportedOnlyWhenTheUserSaysSo() {
         val notes = Mode.of("notes")

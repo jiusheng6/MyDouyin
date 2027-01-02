@@ -3,6 +3,7 @@ package app
 import (
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -40,10 +41,11 @@ type biliCommentPanel struct {
 	comments *biliCommentFeed
 	ownerMID int64
 	player   *biliPlayer // routes notifications and picture previews to the player window
+	title    string      // of the video or post, which names the pictures saved
 }
 
 func (bp *biliPlayer) commentPanel() biliCommentPanel {
-	return biliCommentPanel{&bp.biliCommentComposer, bp.comments, bp.video.Owner.MID, bp}
+	return biliCommentPanel{&bp.biliCommentComposer, bp.comments, bp.video.Owner.MID, bp, bp.video.Title}
 }
 
 func (a *app) biliCommentItem(c *ui.Context, b *biliApp, bp biliCommentPanel, cm bili.Comment) {
@@ -53,7 +55,7 @@ func (a *app) biliCommentItem(c *ui.Context, b *biliApp, bp biliCommentPanel, cm
 			ui.Column(c).Gap(6).Grow(1).Shrink(1).MinWidth(0).Children(func() {
 				a.biliCommenterLine(c, bp, cm, cmText-2)
 				a.biliCommentText(c, b, bp.comments, cm, cmText)
-				a.biliCommentPictures(c, b, bp.player, cm)
+				a.biliCommentPictures(c, b, bp, cm)
 				a.biliCommentMeta(c, bp, cm, cm.RPID)
 				a.biliCommentReplies(c, b, bp, cm)
 			})
@@ -68,7 +70,7 @@ func (a *app) biliReplyItem(c *ui.Context, b *biliApp, bp biliCommentPanel, root
 		ui.Column(c).Gap(4).Grow(1).Shrink(1).MinWidth(0).Children(func() {
 			a.biliCommenterLine(c, bp, cm, cmReplyText-2)
 			a.biliCommentText(c, b, bp.comments, cm, cmReplyText)
-			a.biliCommentPictures(c, b, bp.player, cm)
+			a.biliCommentPictures(c, b, bp, cm)
 			a.biliCommentMeta(c, bp, cm, root)
 		})
 	})
@@ -302,7 +304,7 @@ func (a *app) biliCommentRuns(c *ui.Context, b *biliApp, cm bili.Comment, size f
 
 // biliCommentPictures are cm's pictures: one in its own shape, several as
 // a row of squares. A click opens them in the window showing the comment.
-func (a *app) biliCommentPictures(c *ui.Context, b *biliApp, bp *biliPlayer, cm bili.Comment) {
+func (a *app) biliCommentPictures(c *ui.Context, b *biliApp, panel biliCommentPanel, cm bili.Comment) {
 	if len(cm.Pictures) == 0 {
 		return
 	}
@@ -335,10 +337,11 @@ func (a *app) biliCommentPictures(c *ui.Context, b *biliApp, bp *biliPlayer, cm 
 					pics[j] = dy.CommentPic{Thumb: bili.ThumbURL(q.URL, 300, 300), Origin: q.URL}
 				}
 				viewer := &a.picViewer
-				if bp != nil && bp.owner != nil {
+				if bp := panel.player; bp != nil && bp.owner != nil {
 					viewer = &bp.owner.picViewer
 				}
 				viewer.show(b.img, pics, i)
+				viewer.title, viewer.commentID = panel.title, strconv.FormatInt(cm.RPID, 10)
 			}
 		}
 	})

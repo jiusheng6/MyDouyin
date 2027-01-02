@@ -19,6 +19,8 @@ final class ShortPhotoStageView: UIView, UIScrollViewDelegate {
     private(set) var urls: [URL] = []
     private(set) var page = 0
     private(set) var isHeld = false
+    /// Every picture has been on screen since the post was opened.
+    private(set) var showedAll = false
     var isPlaying = false {
         didSet { if isPlaying != oldValue { scheduleTurn() } }
     }
@@ -105,6 +107,7 @@ final class ShortPhotoStageView: UIView, UIScrollViewDelegate {
     /// Back to the first picture, turning by itself: the post was left.
     func restart() {
         isHeld = false
+        showedAll = false
         page = 0
         scrollView.setContentOffset(.zero, animated: false)
         pageChanged()
@@ -158,6 +161,7 @@ final class ShortPhotoStageView: UIView, UIScrollViewDelegate {
     }
 
     private func pageChanged() {
+        if page == urls.count - 1 { showedAll = true }
         // The picture shown and the ones beside it.
         for i in [page, page + 1, page - 1] where urls.indices.contains(i) {
             loaders[i].load(urls[i]) { [weak view = pictures[i]] image, _ in view?.image = image }

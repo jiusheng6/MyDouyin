@@ -9,9 +9,9 @@
 # Usage:
 #   ./scripts/build-android-tv.sh [--api22] [--skip-core] [--test] [--release-dir DIR] [--version VER] [debug|release]
 #
-#   --api22        build the Android 5.1 (API 22) APKs instead: package
+#   --api22        build the Android 5.0 (API 21) APKs instead: package
 #                  dev.margbug.mydouyin.tv.legacy, its own Go core built for
-#                  API 22, output under tv/android/app/build/api22, released
+#                  API 21, output under tv/android/app/build/api22, released
 #                  as mydouyin-tv-api22-<version>-<abi>.apk (#144)
 #   --skip-core    keep whatever .so is already in jniLibs (an APK without one
 #                  starts, then shows "内核缺失" instead of the app)
@@ -98,13 +98,13 @@ fi
 if [[ $SKIP_CORE -eq 0 ]]; then
 	echo "==> Go core (scripts/build-android-tv-core.sh)"
 	if [[ $API22 -eq 1 ]]; then
-		ANDROID_API=22 "$ROOT/scripts/build-android-tv-core.sh" --no-copy --out "$core_libs"
+		ANDROID_API=21 "$ROOT/scripts/build-android-tv-core.sh" --no-copy --out "$core_libs"
 	else
 		"$ROOT/scripts/build-android-tv-core.sh"
 	fi
 	echo "==> sound decoders (scripts/build-android-tv-audio.sh)"
 	if [[ $API22 -eq 1 ]]; then
-		ANDROID_API=22 "$ROOT/scripts/build-android-tv-audio.sh" --no-copy
+		ANDROID_API=21 "$ROOT/scripts/build-android-tv-audio.sh" --no-copy
 		for abi in arm64-v8a armeabi-v7a x86_64; do
 			cp "$ROOT/build.noindex/android-tv-audio/$abi/libmydouyin_audio.so" "$core_libs/$abi/"
 		done

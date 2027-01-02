@@ -578,6 +578,11 @@ data class PlaySession(
     val streamUrl: String,
     /** "hls" in the contract example; anything else falls back to the URL's extension. */
     val streamType: String = "",
+    /** A live room's page on its site, to share (#1944). */
+    val webUrl: String = "",
+    /** The CDN node a live stream comes from, and "flv" or "hls" as it sends it: [streamUrl] is the core's own. */
+    val streamHost: String = "",
+    val streamProtocol: String = "",
     val headers: Map<String, String> = emptyMap(),
     val audioUrl: String = "",
     val volumeGain: Float = 1f,
@@ -602,6 +607,8 @@ data class PlaySession(
     val videoCodec: String = "",
     /** Where the seek preview frames come from ([SeekPreview]), "" when there are none (#861). */
     val seekPreviewEndpoint: String = "",
+    /** Who is on mic in the live room, read again as it plays ([LiveGuest]); "" where the platform does not tell (#1973). */
+    val liveGuestsEndpoint: String = "",
     /** The stretches the SponsorBlock community marked (YouTube, #758), to skip or color on the bar. */
     val skipSegments: List<SkipSegment> = emptyList(),
     /** 红果: which season of how many and the score, beside the title (#1122); 追剧 is [actions]. */
@@ -624,6 +631,20 @@ data class PlaySession(
             }
         }
 }
+
+/**
+ * Someone on mic in a live room besides its host (internal/core LiveGuest): [id] is the live card of their own room,
+ * "" when they are not on air, and [seat] where the picture shows them, null where the stream does not tell.
+ */
+@Serializable
+data class LiveGuest(val id: String = "", val name: String = "", val authorId: String = "", val avatar: String = "", val seat: LiveSeat? = null)
+
+/** A part of a live picture, in parts of its width and height. */
+@Serializable
+data class LiveSeat(val x: Float, val y: Float, val w: Float, val h: Float)
+
+@Serializable
+data class LiveGuestsResponse(val guests: List<LiveGuest> = emptyList())
 
 /**
  * One picture of a 图文 post, its size 0 where unknown (internal/core SessionPhoto). [liveUrl] is a 实况 picture's
@@ -764,9 +785,12 @@ data class Comment(
     val translatable: Boolean = false,
 )
 
-/** A run of a comment's text: kind is "text", "emote" (drawn from [url]), "mention", "url" or "search". */
+/**
+ * A run of a comment's text, or of a creator's signature: kind is "text", "emote" (drawn from [url]), "mention", "url"
+ * or "search". A signature's mention opens [authorId]'s page.
+ */
 @Serializable
-data class CommentSegment(val kind: String = "text", val text: String = "", val url: String = "", val size: Int = 0)
+data class CommentSegment(val kind: String = "text", val text: String = "", val url: String = "", val size: Int = 0, val authorId: String = "")
 
 @Serializable
 data class CommentReply(
@@ -792,6 +816,8 @@ data class CommentPage(
     val hasMore: Boolean = false,
     /** Whether `POST /modes/{mode}/comments` takes a comment here. */
     val canPost: Boolean = false,
+    /** Whether `POST /modes/{mode}/comments/like` likes these comments and their replies. */
+    val canLike: Boolean = false,
     val total: Long = 0,
     /** Douyin's 大家都在搜 for the video, on the first page (#1683). */
     val searchWord: String = "",
@@ -806,9 +832,9 @@ data class CommentPostRequest(
     val replyToReplyId: String? = null,
 )
 
-/** `POST /api/v1/modes/{mode}/comments/like`: comment [commentId] under item [id]. */
+/** `POST /api/v1/modes/{mode}/comments/like`: comment [commentId] under item [id], with [reply] one in a comment's thread. */
 @Serializable
-data class CommentLikeRequest(val id: String, val commentId: String, val like: Boolean)
+data class CommentLikeRequest(val id: String, val commentId: String, val like: Boolean, val reply: Boolean = false)
 
 @Serializable
 data class CommentLikeResult(val liked: Boolean = false)
@@ -1106,6 +1132,11 @@ val MediaCard.hongguoUpdateBadge: String
 /** The new season's series id attached by core when a followed Hongguo drama has a new season. */
 val MediaCard.hongguoUpdateSeriesId: String
     get() = if (source == Mode.HONGGUO) extra["updateSeriesId"]?.jsonPrimitive?.contentOrNull.orEmpty() else ""
+
+/** The series ids a 追剧 card stands for: every season folded into it, else its own. */
+internal val MediaCard.seasonIds: List<String>
+    get() = (extra["trackedSeasons"] as? JsonArray).orEmpty()
+        .mapNotNull { ((it as? JsonObject)?.get("id") as? JsonPrimitive)?.contentOrNull }.ifEmpty { listOf(id) }
 
 /** True when this card came from Hongguo's 我的预约 tab (已上线 or 待上线). */
 val MediaCard.isHongguoReservation: Boolean
@@ -1566,6 +1597,8 @@ data class TvSettings(
     val autoNextShuffle: Boolean = false,
     /** 播完暂停: a phone stops at the end of each 抖音 video, whatever [autoplayNext] is (#1820). */
     val douyinPauseAtEnd: Boolean = false,
+    /** 单视频循环: a phone plays each 抖音 video over until swiped past, whatever [autoplayNext] is (#1974). */
+    val douyinLoopSingle: Boolean = false,
     /** 精简右侧栏: a phone's 抖音 rail keeps 点赞, 收藏 and 听抖音 behind one key (#1845). */
     val douyinCompactRail: Boolean = false,
     @SerialName("danmaku") val danmakuEnabled: Boolean = true,
@@ -1633,6 +1666,10 @@ data class TvSettings(
     val biliSponsorPolicy: Map<String, String> = emptyMap(),
 ) {
     fun incognitoFor(mode: Mode): Boolean = incognitoSources[mode] ?: incognito
+
+    /** 播完暂停 and 单视频循环 each say what a video's end does: turning one on turns the other off. */
+    fun withDouyinPauseAtEnd(on: Boolean) = copy(douyinPauseAtEnd = on, douyinLoopSingle = douyinLoopSingle && !on)
+    fun withDouyinLoopSingle(on: Boolean) = copy(douyinLoopSingle = on, douyinPauseAtEnd = douyinPauseAtEnd && !on)
 
     /** 无痕模式 switched for [mode] alone. Back at the main switch's state, it follows that again. */
     fun withIncognito(mode: Mode, on: Boolean): TvSettings =
@@ -1799,6 +1836,8 @@ data class ErrorDetail(
     val action: ErrorAction = ErrorAction.NONE,
     /** With code `need_verify`: a verification this device can show itself (#761). */
     val verify: VerifyChallenge? = null,
+    /** What to pick instead: MyTV's 片库 lists its sites when the one asked for is dead (#1988). */
+    val filters: List<FilterGroup> = emptyList(),
 )
 
 /**

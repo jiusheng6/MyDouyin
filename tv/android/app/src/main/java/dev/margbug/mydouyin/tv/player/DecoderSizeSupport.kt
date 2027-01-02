@@ -55,10 +55,15 @@ internal fun mtkTvPortraitStrideDefect(decoderName: String, width: Int, height: 
 
 private const val MTK_TV_AVC_DECODER = "OMX.MTK.VIDEO.DECODER.AVC"
 
-/**
- * Reports each video format a player's decoder would garble at its size to [onUnsupported], with
- * why: the platform declares the size on neither side, or [mtkTvPortraitStrideDefect] (#1030).
- */
+/** Old firmware can understate both hardware and software limits (#2023). Only switch for a known gain. */
+@OptIn(UnstableApi::class)
+private fun softwareSupportsSize(decoder: String, mime: String, format: Format): Boolean = runCatching {
+    MediaCodecSelector.DEFAULT.getDecoderInfos(mime, false, false).any {
+        it.softwareOnly && it.name != decoder &&
+            it.capabilities?.videoCapabilities?.isSizeSupported(format.width, format.height) == true
+    }
+}.getOrDefault(false)
+
 @OptIn(UnstableApi::class)
 internal class DecoderSizeWatch(
     private val isTv: Boolean,
@@ -79,7 +84,8 @@ internal class DecoderSizeWatch(
         val reason = when {
             // Old boxes declare only landscape sizes: rk3128's `OMX.rk.video_decoder.avc` refuses 720×1280 yet
             // decodes it whole (#1150), so a portrait size counts as beyond the decoder only on both sides.
-            declared == false && decoderTakesSize(decoder, mime, format.height, format.width) == false -> "isSizeSupported=false"
+            declared == false && decoderTakesSize(decoder, mime, format.height, format.width) == false &&
+                softwareSupportsSize(decoder, mime, format) -> "isSizeSupported=false"
             mtkTvPortraitStrideDefect(decoder, format.width, format.height, isTv) -> "mtk_tv_portrait_stride isSizeSupported=$declared"
             else -> return
         }

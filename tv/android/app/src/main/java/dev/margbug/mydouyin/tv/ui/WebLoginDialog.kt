@@ -12,6 +12,7 @@ import android.view.ViewGroup
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -34,7 +35,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
@@ -94,7 +94,8 @@ fun WebLoginDialog(vm: AppViewModel) {
         var retainLogin by remember { mutableStateOf<(() -> Boolean)?>(null) }
         var currentUrl by remember { mutableStateOf(login.startUrl) }
         var webView by remember { mutableStateOf<WebView?>(null) }
-        Dialog(onDismissRequest = vm::closeWebLogin, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        val remote = remember { WebDialogRemote() }
+        ScaledDialog(onDismissRequest = vm::closeWebLogin, properties = DialogProperties(usePlatformDefaultWidth = false)) {
             Column(
                 Modifier.widthIn(max = 1000.dp).fillMaxWidth(0.95f).fillMaxHeight(0.94f)
                     .background(TvColors.surface, RoundedCornerShape(20.dp)).padding(16.dp),
@@ -105,6 +106,7 @@ fun WebLoginDialog(vm: AppViewModel) {
                     if (!LocalIsTv.current && login.mode == Mode.DOUYIN && login.searchQuery == null && !login.importing) {
                         PillButton("扫码 / App 登录", { vm.startLogin(login.mode) })
                     }
+                    WebDialogHint(remote)
                 }
                 Text(
                     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
@@ -140,6 +142,9 @@ fun WebLoginDialog(vm: AppViewModel) {
                             settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                             webChromeClient = WebChromeClient()
                             webViewClient = object : WebViewClient() {
+                                override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
+                                    site.localAnswer(request)
+
                                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                                     return request.isForMainFrame && handleNavigation(request.url)
                                 }
@@ -179,6 +184,7 @@ fun WebLoginDialog(vm: AppViewModel) {
                             }
                             loadUrl(login.startUrl)
                             webView = this
+                            remote.page = this
                         } ?: View(context)
                     },
                     modifier = Modifier.fillMaxWidth().weight(1f),
@@ -193,19 +199,11 @@ fun WebLoginDialog(vm: AppViewModel) {
                 )
                 val message = login.error.ifEmpty { pageError }
                 if (message.isNotEmpty()) Text(message, style = MaterialTheme.typography.bodyMedium, color = TvColors.danger)
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    if (login.importing) {
-                        Text("正在导入登录状态…", style = MaterialTheme.typography.bodyMedium, color = TvColors.textDim)
-                    } else {
-                        PillButton("关闭", vm::closeWebLogin)
-                        PillButton("完成登录", {
-                            vm.finishWebLogin(onImported = { imported = true }) { readWebLogin(login, webView, currentUrl) }
-                        }, selected = true)
-                    }
+                WebDialogActions(remote, busy = login.importing, progress = "正在导入登录状态…") {
+                    PillButton("关闭", vm::closeWebLogin)
+                    PillButton("完成登录", {
+                        vm.finishWebLogin(onImported = { imported = true }) { readWebLogin(login, webView, currentUrl) }
+                    }, Modifier.firstAction(), selected = true)
                 }
             }
         }

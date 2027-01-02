@@ -1188,6 +1188,68 @@ func TestMP4SplitSeekAsksForItsBlocksAtOnce(t *testing.T) {
 	}
 }
 
+// Once it plays, a short file comes in whole, one block at a time, so a seek
+// past what was read waits for no request (#1997). A seek's block already in
+// does not end it, and a file past mp4SplitKeepApart stays a window.
+func TestMP4SplitFetchesAShortFileWhole(t *testing.T) {
+	data, _ := mp4SplitFixture("mp4a", false, 3*mp4SplitBlock+vodHeadCacheSize)
+	var down atomic.Bool
+	var now, most atomic.Int32
+	cdn := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if down.Load() {
+			t.Errorf("asked the CDN for %s", r.Header.Get("Range"))
+		}
+		most.Store(max(most.Load(), now.Add(1)))
+		defer now.Add(-1)
+		http.ServeContent(w, r, "stream.mp4", time.Time{}, bytes.NewReader(data))
+	}))
+	t.Cleanup(cdn.Close)
+	proxyURL, route := openMP4SplitTestRoute(t, cdn)
+	route.dropHeadRest()
+	s := route.mp4
+	s.active.Store(true)
+	in := func(index int64) bool {
+		s.mu.Lock()
+		b := s.blocks[index]
+		s.mu.Unlock()
+		if b == nil {
+			return false
+		}
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		return b.available == len(b.data)
+	}
+	waitFor := func(index int64) {
+		t.Helper()
+		for end := time.Now().Add(5 * time.Second); !in(index); time.Sleep(5 * time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatalf("block %d never came in", index)
+			}
+		}
+	}
+	s.block(1) // as a seek does
+	waitFor(1)
+	most.Store(0)
+	s.fetchWhole()
+	for i := range int64(4) {
+		waitFor(i)
+	}
+	if n := most.Load(); n > 2 { // the next starts as the last packets come
+		t.Errorf("%d blocks at once", n)
+	}
+	down.Store(true)
+	video := strings.TrimSuffix(proxyURL, "stream.mp4") + mp4SplitVideo
+	from := len(data) - 100
+	if got := readMP4ProxyRange(t, video, from, len(data)-1); !bytes.Equal(got, data[from:]) {
+		t.Error("wrong bytes at the end")
+	}
+
+	long := &mp4Split{total: mp4SplitKeepApart*mp4SplitBlock + 1, blocks: map[int64]*mp4Block{}}
+	if long.fetchWhole(); len(long.blocks) != 0 {
+		t.Error("fetched a file too long to keep")
+	}
+}
+
 // Closing the player ends the reads under way. That is no fault of the CDN's
 // to log a retry for, as a report took it (#1059).
 func TestMP4SplitCloseIsNoRetry(t *testing.T) {

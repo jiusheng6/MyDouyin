@@ -13,6 +13,10 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- 桌面快捷方式 (#1998): before Android 8 a launcher takes one as a broadcast. -->
+    <uses-permission
+        android:name="com.android.launcher.permission.INSTALL_SHORTCUT"
+        android:maxSdkVersion="25" />
     <!-- The phone app scans pairing and login QR codes. -->
     <uses-permission android:name="android.permission.CAMERA" />
 
@@ -249,6 +253,14 @@
             android:name=".core.SpiderService"
             android:exported="false"
             android:process=":tvbox_dex" />
+
+        <!-- The window T3 plugins show their dialogs in, in the process that runs them (#1943). -->
+        <activity
+            android:name=".core.SpiderActivity"
+            android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode|density"
+            android:exported="false"
+            android:process=":tvbox_dex"
+            android:theme="@style/Theme.MyDouyinTV.Spider" />
 
         <service
             android:name=".player.AudioPlaybackService"

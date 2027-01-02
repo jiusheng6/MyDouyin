@@ -138,6 +138,7 @@ func TestBlurPauseDouyinLiveClickToResume(t *testing.T) {
 			t.Parallel()
 			p := stub("推荐", 1)
 			p.list[0].v.Live = &dy.Live{RoomID: "room-1", Viewers: "100"}
+			p.list[0].liveEntry = liveEntered // a click pauses it; on its preview one goes in (#1967)
 			ready(t, p.list[0])
 			t.Cleanup(func() { p.list[0].vp.Close() })
 

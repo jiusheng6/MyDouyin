@@ -44,6 +44,7 @@ func FromWireAweme(w wirepb.Aweme) Aweme {
 		Collected:  w.CollectStatus != 0,
 		Digged:     w.UserDigged != 0,
 		RiskNotice: w.RiskNotice,
+		IPLabel:    w.IPLabel,
 		Author:     fromWireUser(w.Author),
 		Stats: Statistics{
 			PlayCount:    w.Stats.PlayCount,
@@ -403,6 +404,7 @@ type rawAweme struct {
 	IsAds       bool       `json:"is_ads"`
 	CollectStat int32      `json:"collect_stat"`
 	UserDigged  int32      `json:"user_digged"`
+	IPLabel     string     `json:"ip_attribution"`
 	RiskInfos   struct {
 		Content string `json:"content"`
 	} `json:"risk_infos"`
@@ -478,6 +480,7 @@ func (r rawAweme) toModel() Aweme {
 		Collected:  r.CollectStat != 0,
 		Digged:     r.UserDigged != 0,
 		RiskNotice: r.RiskInfos.Content,
+		IPLabel:    r.IPLabel,
 		Author:     r.Author.toModel(),
 		Stats: Statistics{
 			PlayCount:    r.Stats.PlayCount,

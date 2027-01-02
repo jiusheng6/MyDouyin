@@ -434,7 +434,7 @@ private fun CommentsPanel(
                                 canReply = controller.showsCompose,
                                 imageUrl = imageUrl,
                                 onReply = { controller.setReply(ReplyTarget(row.comment, null, row.comment.author)) },
-                                onLike = { controller.toggleLike(row.comment.id) },
+                                onLike = if (controller.thread.canLike) ({ controller.toggleLike(row.comment.id) }) else null,
                                 onTranslate = { controller.toggleTranslation(row.key, row.comment.text) },
                                 onImage = { images, i -> gallery = GalleryRequest(images.map(imageUrl), i) },
                                 onMenu = { at -> menu = MenuRequest(row.comment, null, at) },
@@ -448,7 +448,7 @@ private fun CommentsPanel(
                                     canReply = controller.showsCompose,
                                     imageUrl = imageUrl,
                                     onReply = { parent?.let { controller.setReply(ReplyTarget(it, row.reply.id.ifEmpty { null }, row.reply.author)) } },
-                                    onLike = { controller.toggleReplyLike(row.parentId, row.reply.id) },
+                                    onLike = if (controller.thread.canLike) ({ controller.toggleReplyLike(row.parentId, row.reply.id) }) else null,
                                     onTranslate = { controller.toggleTranslation(row.key, row.reply.text) },
                                     onImage = { images, i -> gallery = GalleryRequest(images.map(imageUrl), i) },
                                     onMenu = { at -> parent?.let { menu = MenuRequest(it, row.reply, at) } },
@@ -822,12 +822,15 @@ private fun CommentBadge(comment: Comment) {
     )
 }
 
+/** The heart and how many pressed it; with no [onClick] it is only the count, and nothing when that is 0. */
 @Composable
-private fun HeartCount(liked: Boolean, count: Long, iconSize: androidx.compose.ui.unit.Dp, onClick: () -> Unit) {
+private fun HeartCount(liked: Boolean, count: Long, iconSize: androidx.compose.ui.unit.Dp, onClick: (() -> Unit)?) {
+    if (onClick == null && count <= 0) return
     val tokens = MyDouyinColors.current
     val haptics = rememberPhoneHaptics()
     Row(
-        Modifier.clip(CircleShape)
+        (if (onClick == null) Modifier.semantics { contentDescription = "评论获赞" }
+        else Modifier.clip(CircleShape)
             .semantics {
                 contentDescription = if (liked) "取消点赞评论" else "点赞评论"
                 selected = liked
@@ -835,7 +838,7 @@ private fun HeartCount(liked: Boolean, count: Long, iconSize: androidx.compose.u
             .clickable(role = Role.Button) {
                 haptics.tap()
                 onClick()
-            }
+            })
             .padding(horizontal = 6.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(3.dp),
@@ -869,7 +872,7 @@ private fun RootCommentRow(
     canReply: Boolean,
     imageUrl: (String) -> String,
     onReply: () -> Unit,
-    onLike: () -> Unit,
+    onLike: (() -> Unit)?,
     onTranslate: () -> Unit,
     onImage: (List<String>, Int) -> Unit,
     onMenu: (Offset) -> Unit,
@@ -909,7 +912,7 @@ private fun ReplyCommentRow(
     canReply: Boolean,
     imageUrl: (String) -> String,
     onReply: () -> Unit,
-    onLike: () -> Unit,
+    onLike: (() -> Unit)?,
     onTranslate: () -> Unit,
     onImage: (List<String>, Int) -> Unit,
     onMenu: (Offset) -> Unit,

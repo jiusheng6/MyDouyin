@@ -1,6 +1,7 @@
 package plugin
 
 import (
+	"cmp"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -174,6 +175,43 @@ func (s *HistoryStore) Restore(entries []HistoryEntry) error {
 		s.Put(e)
 	}
 	return s.Flush()
+}
+
+// MergeCloud takes in the account's records from the site. A work watched here
+// since stays where it is, and what the site does not know of it is kept.
+func (s *HistoryStore) MergeCloud(records []WatchRecord) (changed bool) {
+	for _, r := range records {
+		at := time.UnixMilli(r.WatchedAt)
+		cur, ok := s.Get(r.Card.ID)
+		if r.WatchedAt <= 0 || ok && !at.After(cur.UpdatedAt) {
+			continue
+		}
+		e := HistoryEntry{
+			VariantID:    r.Card.ID,
+			Title:        cmp.Or(r.Card.Title, cur.Title),
+			PosterURL:    cmp.Or(r.Card.PosterURL, cur.PosterURL),
+			ContentKind:  cmp.Or(r.Card.ContentKind, cur.ContentKind),
+			KindLabel:    cmp.Or(r.Card.KindLabel, cur.KindLabel),
+			Remarks:      cmp.Or(r.Card.Remarks, cur.Remarks),
+			EpisodeID:    r.EpisodeID,
+			EpisodeToken: r.EpisodeToken,
+			EpisodeNum:   r.EpisodeNum,
+			EpisodeTitle: r.EpisodeTitle,
+			ProviderID:   cur.ProviderID,
+			PositionSec:  r.PositionSec,
+			DurationSec:  r.DurationSec,
+			UpdatedAt:    at,
+		}
+		if ok && e.EpisodeID == cur.EpisodeID {
+			e.EpisodeToken = cmp.Or(e.EpisodeToken, cur.EpisodeToken)
+			e.EpisodeNum = cmp.Or(e.EpisodeNum, cur.EpisodeNum)
+			e.EpisodeTitle = cmp.Or(e.EpisodeTitle, cur.EpisodeTitle)
+			e.DurationSec = cmp.Or(e.DurationSec, cur.DurationSec)
+		}
+		s.Put(e)
+		changed = true
+	}
+	return changed
 }
 
 // MergeHistoryFile restores raw, a history file from another device, into the

@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"testing"
@@ -182,6 +183,8 @@ func TestYouTubeAuthorFeed(t *testing.T) {
 type fakeTTAPI struct {
 	follows   [][2]string // uid, secUID
 	published []dy.PublishCommentReq
+
+	commentLikes []string
 }
 
 func (f *fakeTTAPI) Profile(sec string) (dy.User, error) {
@@ -193,6 +196,10 @@ func (f *fakeTTAPI) Posts(string) dy.Pager[dy.Video] {
 func (f *fakeTTAPI) SetFollowed(uid, sec string, on bool) (int, error) {
 	f.follows = append(f.follows, [2]string{uid, sec})
 	return 1, nil
+}
+func (f *fakeTTAPI) SetCommentLiked(videoID, cid string, reply, on bool) error {
+	f.commentLikes = append(f.commentLikes, fmt.Sprint(videoID, " ", cid, " reply=", reply, " on=", on))
+	return nil
 }
 func (f *fakeTTAPI) PublishComment(req dy.PublishCommentReq) (dy.Comment, error) {
 	f.published = append(f.published, req)

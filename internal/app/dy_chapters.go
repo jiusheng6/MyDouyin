@@ -36,6 +36,7 @@ type chapterMenuConfig struct {
 	reveal    *bool
 	onToggle  func()
 	onSeek    func(time.Duration)
+	numbered  bool // the pill has the chapter's number alone, its title in the tooltip and the list (#2028)
 }
 
 func chapterBarNeed(w float32) float32 {
@@ -87,7 +88,7 @@ func (a *app) drawChaptersControl(c *ui.Context, cfg chapterMenuConfig) {
 		return
 	}
 	activeIdx := chapterItemIndexAt(cfg.items, cfg.at)
-	compact := cfg.barW > 0 && cfg.barW < chapterCompactBelow
+	compact := cfg.numbered || cfg.barW > 0 && cfg.barW < chapterCompactBelow
 	medium := !compact && cfg.barW > 0 && cfg.barW < chapterMediumBelow
 	maxTitleRunes := 10
 	switch {
@@ -263,5 +264,6 @@ func (a *app) chaptersMenu(c *ui.Context, s *slot, at time.Duration, w float32) 
 		reveal:    &a.chaptersReveal,
 		onToggle:  a.toggleChaptersMenu,
 		onSeek:    func(target time.Duration) { a.seek(s, target) },
+		numbered:  true,
 	})
 }

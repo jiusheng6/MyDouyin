@@ -331,6 +331,7 @@ final class BrowseViewController: UIViewController, SystemNavigationBarHiding {
     private var lastImmersiveTopWidth: CGFloat = 0
     /// Modes whose compact resume strip the user dismissed for this session.
     private var dismissedResumeModes: Set<ModeID> = []
+    private var shownBiliHome: [Bool] = []
 
     // Scroll-driven Apple TV browse top bar state (0 = transparent over full-bleed Hero, 1 = frosted canvas)
     private var headerSolidProgress: CGFloat = 0
@@ -636,6 +637,7 @@ final class BrowseViewController: UIViewController, SystemNavigationBarHiding {
 
     /// Synchronizes active mode/channel from `AppStore` when switched externally (e.g. shortcuts / deep links).
     func syncWithStoreIfNeeded(animated: Bool = false) {
+        guard isViewLoaded else { return } // viewDidLoad reads the store itself
         let currentMode = store.activeMode
         let currentChannelId = store.activeChannelId(for: currentMode, among: channels)
         if renderedMode != currentMode || renderedChannelId != currentChannelId {
@@ -2208,7 +2210,7 @@ final class BrowseViewController: UIViewController, SystemNavigationBarHiding {
         /// Only a mode's first tab opens on a banner; every other tab is its videos. The
         /// banner's cards leave the grid below, so nothing shows twice.
         func appendHero(limit: Int) {
-            guard channel.id == channels.first?.id else { return }
+            guard channel.id == channels.first?.id, mode != .bili || !store.settings.hidesBiliBanner else { return }
             let heroCards = heroShowcaseItems(hero: feed.hero, pool: items, limit: limit)
             guard !heroCards.isEmpty else { return }
             result.append(.cinematicHero(items: heroCards))
@@ -2217,7 +2219,7 @@ final class BrowseViewController: UIViewController, SystemNavigationBarHiding {
         }
         func appendResume() {
             guard isPrimaryBrowseChannel(channel),
-                  !dismissedResumeModes.contains(mode),
+                  !dismissedResumeModes.contains(mode), mode != .bili || !store.settings.hidesBiliResume,
                   let resumeCard = currentModeResumeItem(for: mode, pool: items) else {
                 return
             }
@@ -2921,8 +2923,14 @@ final class BrowseViewController: UIViewController, SystemNavigationBarHiding {
         if !tabs.isEmpty, tabs != channels {
             channels = tabs
             reloadFeedContent(scrollToTop: false)
+        } else if store.activeMode == .bili, shownBiliHome != biliHome {
+            reloadFeedContent(scrollToTop: false)
         }
+        shownBiliHome = biliHome
     }
+
+    /// What of B 站's home is hidden (#1956).
+    private var biliHome: [Bool] { [store.settings.hidesBiliBanner, store.settings.hidesBiliResume] }
 
     @objc private func handleHongguoDidSync() {
         for key in feedStates.keys where Self.isHongguoTrack(key) {
@@ -2989,6 +2997,47 @@ final class BrowseViewController: UIViewController, SystemNavigationBarHiding {
 
     private static func isHongguoTrack(_ key: FeedKey) -> Bool {
         key.mode == .hongguo && key.channelId == "track"
+    }
+
+    /// 关注 or 取消关注 of a MyLive room from its card: one off the air never opens the player to do it in (#1958).
+    private func followLiveRoom(_ card: MediaCard, _ on: Bool) {
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let followed = try await store.setFollowing(on, source: .live, id: card.id, authorId: card.authorId)
+                for key in feedStates.keys where key.mode == .live {
+                    if !followed, !key.channelId.hasPrefix("rec_") {
+                        feedStates[key]?.items.removeAll { $0.id == card.id }
+                        store.dropCachedCards(mode: key.mode, channelId: key.channelId) { $0.id == card.id }
+                    } else if let index = feedStates[key]?.items.firstIndex(where: { $0.id == card.id }) {
+                        feedStates[key]?.items[index].extra["followed"] = .bool(followed)
+                    }
+                }
+                reloadFeedContent(scrollToTop: false)
+                loadChannels(for: .live) // its groups count the rooms
+                let name = card.author.isEmpty ? card.title : card.author
+                ToastPresenter.show(followed ? "已关注 \(name)" : "已取消关注 \(name)", in: self)
+            } catch {
+                ToastPresenter.show("\(on ? "关注" : "取消关注")失败：\(PlaybackEngine.message(for: error))", in: self)
+            }
+        }
+    }
+
+    /// A followed room off the air has nothing to play: a tap says so and offers to unfollow it.
+    private func presentOffAirRoom(_ card: MediaCard, playlist: [MediaCard], at indexPath: IndexPath) {
+        let sheet = UIAlertController(title: card.author.isEmpty ? card.title : card.author, message: "主播未开播", preferredStyle: .actionSheet)
+        sheet.addAction(UIAlertAction(title: "取消关注", style: .destructive) { [weak self] _ in
+            self?.followLiveRoom(card, false)
+        })
+        sheet.addAction(UIAlertAction(title: "仍要进入直播间", style: .default) { [weak self] _ in
+            guard let self else { return }
+            self.router.openCard(card, playlist: playlist, from: self)
+        })
+        sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
+        let source: UIView = collectionView.cellForItem(at: indexPath) ?? view
+        sheet.popoverPresentationController?.sourceView = source
+        sheet.popoverPresentationController?.sourceRect = source.bounds
+        present(sheet, animated: true)
     }
 
     private func removeFanqieRecent(_ card: MediaCard, from key: FeedKey) {
@@ -3661,6 +3710,10 @@ extension BrowseViewController: UICollectionViewDataSource, UICollectionViewDele
             return
         default:
             guard let card = section.card(at: indexPath.item) else { return }
+            if card.liveRoomOffAir, card.liveRoomFollowed == true {
+                presentOffAirRoom(card, playlist: section.playlist, at: indexPath)
+                return
+            }
             router.openCard(card, playlist: section.playlist, from: self)
         }
     }
@@ -3734,6 +3787,16 @@ extension BrowseViewController: UICollectionViewDataSource, UICollectionViewDele
             }
 
             var children = [detailAction, collectAction, creatorAction]
+            if let followed = card.liveRoomFollowed {
+                // MyLive's core takes a collect for a follow.
+                children[1] = UIAction(
+                    title: followed ? "取消关注" : "关注主播",
+                    image: UIImage(systemName: followed ? "person.badge.minus" : "person.badge.plus"),
+                    attributes: followed ? .destructive : []
+                ) { [weak self] _ in
+                    self?.followLiveRoom(card, !followed)
+                }
+            }
             if card.source == .fanqie, let key = self.currentFeedKey, key.mode == .fanqie, key.channelId == "recent" {
                 children.append(UIAction(
                     title: Locale.preferredLanguages.first?.hasPrefix("zh") == false ? "Remove from Recently Read" : "从最近在读移除",

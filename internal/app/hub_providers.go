@@ -500,7 +500,8 @@ func newLiveHubProvider(a *app) liveHubProvider {
 	l := a.ml
 	p := liveHubProvider{log: a.hub, svc: l.service()}
 	if l.follows != nil {
-		p.channels = l.follows.List()
+		off := a.livePlatformsOff()
+		p.channels = slices.DeleteFunc(l.follows.List(), func(ch livepkg.Channel) bool { return slices.Contains(off, ch.Platform) })
 		p.statuses = make([]livepkg.RoomStatus, len(p.channels))
 		for i, ch := range p.channels {
 			p.statuses[i], _ = l.roomStatus(ch)

@@ -43,6 +43,8 @@ const (
 // ErrChannelNotFound: no Twitch channel has that login.
 var ErrChannelNotFound = errors.New("twitch: channel not found")
 
+var errLoginExpired = errors.New("Twitch 登录已过期，请重新登录")
+
 var loginRe = regexp.MustCompile(`^[a-z0-9_]{1,25}$`)
 
 // NormalizeLogin is s as a channel login (lowercase), if it can be one.
@@ -79,9 +81,10 @@ type gqlChannel struct {
 	DisplayName string `json:"displayName"`
 	Avatar      string `json:"profileImageURL"`
 	Stream      *struct {
-		Title   string `json:"title"`
-		Viewers int64  `json:"viewersCount"`
-		Game    *struct {
+		Title     string    `json:"title"`
+		CreatedAt time.Time `json:"createdAt"`
+		Viewers   int64     `json:"viewersCount"`
+		Game      *struct {
 			DisplayName string `json:"displayName"`
 		} `json:"game"`
 		Preview string `json:"previewImageURL"`
@@ -95,7 +98,7 @@ type gqlChannel struct {
 }
 
 const channelFields = `login displayName profileImageURL(width:150) ` +
-	`stream{title viewersCount game{displayName} previewImageURL(width:640,height:360)} ` +
+	`stream{title createdAt viewersCount game{displayName} previewImageURL(width:640,height:360)} ` +
 	`broadcastSettings{title game{displayName}}`
 
 func (ch gqlChannel) title() string {
@@ -186,6 +189,9 @@ func (c *Client) gql(ctx context.Context, query string, vars map[string]any, out
 	if err != nil {
 		return err
 	}
+	if resp.StatusCode == http.StatusUnauthorized {
+		return errLoginExpired
+	}
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("twitch: gql status %d", resp.StatusCode)
 	}
@@ -229,8 +235,17 @@ func (c *Client) CheckStatus(ctx context.Context, roomID string) (live.RoomStatu
 	if err != nil {
 		return live.RoomStatus{}, err
 	}
+	return ch.status(), nil
+}
+
+func (ch gqlChannel) status() live.RoomStatus {
 	login := strings.ToLower(ch.Login)
+	var started time.Time
+	if ch.Stream != nil {
+		started = ch.Stream.CreatedAt
+	}
 	return live.RoomStatus{
+		StartedAt:  started,
 		Platform:   live.PlatformTwitch,
 		RoomID:     login,
 		RealRoomID: login,
@@ -241,7 +256,41 @@ func (c *Client) CheckStatus(ctx context.Context, roomID string) (live.RoomStatu
 		Avatar:     ch.Avatar,
 		State:      ch.state(),
 		CheckedAt:  time.Now(),
-	}, nil
+	}
+}
+
+// AccountFollows lists the channels on air the account follows (#2005). Like
+// HotRooms it takes the first page only, of 100.
+func (c *Client) AccountFollows(ctx context.Context) live.AccountFollows {
+	if c.AuthToken == nil || c.AuthToken() == "" {
+		return live.AccountFollows{Sync: live.FollowSignedOut}
+	}
+	var data struct {
+		CurrentUser *struct {
+			Followed struct {
+				Edges []struct {
+					Node *gqlChannel `json:"node"`
+				} `json:"edges"`
+				PageInfo struct {
+					HasNextPage bool `json:"hasNextPage"`
+				} `json:"pageInfo"`
+			} `json:"followedLiveUsers"`
+		} `json:"currentUser"`
+	}
+	err := c.gql(ctx, `query{currentUser{followedLiveUsers(first:100){edges{node{`+channelFields+`}}pageInfo{hasNextPage}}}}`, nil, &data)
+	if err == nil && data.CurrentUser == nil {
+		err = errLoginExpired
+	}
+	if err != nil {
+		return live.AccountFollows{Err: err}
+	}
+	out := live.AccountFollows{Sync: live.FollowSynced, Partial: data.CurrentUser.Followed.PageInfo.HasNextPage}
+	for _, e := range data.CurrentUser.Followed.Edges {
+		if e.Node != nil && e.Node.Login != "" && e.Node.Stream != nil {
+			out.Rooms = append(out.Rooms, e.Node.status())
+		}
+	}
+	return out
 }
 
 // SearchRooms finds channels matching keyword. A keyword that is itself a
@@ -292,10 +341,34 @@ func (c *Client) SearchRooms(ctx context.Context, keyword string, limit int) ([]
 // refuses the cursor of a next page to clients without its integrity token
 // (seen 2026-12-24), so there is only page 1.
 func (c *Client) HotRooms(ctx context.Context, page int) ([]live.SearchRoom, bool, error) {
+	return c.AreaRooms(ctx, "", page)
+}
+
+func (c *Client) Areas(ctx context.Context) ([]live.Area, error) {
+	var data struct {
+		Games struct {
+			Edges []struct {
+				Node struct{ ID, DisplayName string }
+			}
+		}
+	}
+	if err := c.gql(ctx, `query{games(first:20){edges{node{id displayName}}}}`, nil, &data); err != nil {
+		return nil, err
+	}
+	var areas []live.Area
+	for _, edge := range data.Games.Edges {
+		if game := edge.Node; game.ID != "" && game.DisplayName != "" {
+			areas = append(areas, live.Area{ID: game.ID, Name: game.DisplayName})
+		}
+	}
+	return areas, nil
+}
+
+func (c *Client) AreaRooms(ctx context.Context, area string, page int) ([]live.SearchRoom, bool, error) {
 	if page > 1 {
 		return nil, false, nil
 	}
-	var data struct {
+	type directory struct {
 		Streams *struct {
 			Edges []struct {
 				Node *struct {
@@ -304,8 +377,18 @@ func (c *Client) HotRooms(ctx context.Context, page int) ([]live.SearchRoom, boo
 			} `json:"edges"`
 		} `json:"streams"`
 	}
-	if err := c.gql(ctx, `query{streams(first:30){edges{node{broadcaster{`+channelFields+`}}}}}`, nil, &data); err != nil {
-		return nil, false, err
+	const streams = `streams(first:30){edges{node{broadcaster{` + channelFields + `}}}}`
+	var data directory
+	if area == "" {
+		if err := c.gql(ctx, `query{`+streams+`}`, nil, &data); err != nil {
+			return nil, false, err
+		}
+	} else {
+		var reply struct{ Game directory }
+		if err := c.gql(ctx, `query($id:ID!){game(id:$id){`+streams+`}}`, map[string]any{"id": area}, &reply); err != nil {
+			return nil, false, err
+		}
+		data = reply.Game
 	}
 	if data.Streams == nil {
 		return nil, false, errors.New("twitch: gql: no streams")

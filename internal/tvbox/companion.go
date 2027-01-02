@@ -96,6 +96,9 @@ type companion struct {
 	extChecked  time.Time      // when it last did
 	android     *androidSpider // optional fallback over the TV's authenticated native bridge
 
+	deviceSites map[[4]string]bool // sites whose last detail android gave
+	devicePorts map[string]bool    // loopback ports android's last play addresses are on
+
 	idleTimeout  time.Duration
 	readyTimeout time.Duration
 	httpClient   *http.Client
@@ -167,9 +170,9 @@ func (m *companion) relayURL(u *url.URL) *url.URL {
 		return nil
 	}
 	m.mu.Lock()
-	base, android := m.externalURL, m.android
+	base, android, own := m.externalURL, m.android, m.devicePorts[port]
 	m.mu.Unlock()
-	if android != nil && (!android.online() || u.Query().Has(androidProxyParam)) {
+	if android != nil && (own || !android.online() || u.Query().Has(androidProxyParam)) {
 		return nil
 	}
 	b, err := url.Parse(base)
@@ -1051,25 +1054,49 @@ type spiderReply struct {
 // no engine, and returns the method's JSON payload (TVBox's
 // homeContent/categoryContent/... shape).
 func (c *Client) spiderCall(ctx context.Context, site Site, method string, fields map[string]string) ([]byte, error) {
+	data, _, err := c.spiderCallOn(ctx, site, method, fields)
+	return data, err
+}
+
+// spiderCallOn is spiderCall that also tells whether the device's own engine
+// answered. The paired engine goes first and the device's stands in for it,
+// but a film whose detail came from the device also plays from there: its
+// episode IDs and netdisk login are that engine's (#2003).
+func (c *Client) spiderCallOn(ctx context.Context, site Site, method string, fields map[string]string) (_ []byte, onDevice bool, _ error) {
 	if site.IsJSSpider() {
-		return c.jsSpiders().call(ctx, site, method, fields)
+		data, err := c.jsSpiders().call(ctx, site, method, fields)
+		return data, false, err
 	}
 	if !c.companionReady() {
-		return nil, ErrUnsupportedType3
+		return nil, false, ErrUnsupportedType3
 	}
 	m := c.companion()
 	m.mu.Lock()
 	android, external := m.android, m.externalURL
 	m.mu.Unlock()
+	local := func() ([]byte, bool, error) {
+		data, err := android.call(ctx, site, method, fields)
+		if err == nil && method == "detailContent" {
+			m.noteDetail(site, true)
+		}
+		return data, err == nil, err
+	}
 	if android != nil && (external == "" || !android.online()) {
-		return android.call(ctx, site, method, fields)
+		return local()
+	}
+	if android != nil && method == "playerContent" && m.detailOnDevice(site) {
+		data, _, err := local()
+		var why *AndroidSpiderError
+		if err == nil || ctx.Err() != nil || errors.As(err, &why) && (why.Stage == "scan" || why.Stage == "dismissed") {
+			return data, err == nil, err
+		}
 	}
 	base, release, err := m.acquire(ctx)
 	if err != nil {
 		if android != nil && ctx.Err() == nil {
-			return android.call(ctx, site, method, fields)
+			return local()
 		}
-		return nil, err
+		return nil, false, err
 	}
 	defer release()
 
@@ -1107,7 +1134,7 @@ func (c *Client) spiderCall(ctx context.Context, site Site, method string, field
 		if dl, ok := ctx.Deadline(); ok {
 			rem := time.Until(dl)
 			if rem <= 0 {
-				return nil, timedOut(context.DeadlineExceeded)
+				return nil, false, timedOut(context.DeadlineExceeded)
 			}
 			if rem < attemptTimeout {
 				attemptTimeout = max(rem, time.Second)
@@ -1122,7 +1149,7 @@ func (c *Client) spiderCall(ctx context.Context, site Site, method string, field
 		if err != nil {
 			if ctx.Err() != nil {
 				go c.cancelSpider(base, rpcID)
-				return nil, timedOut(ctx.Err())
+				return nil, false, timedOut(ctx.Err())
 			}
 			if android != nil && base == external {
 				// A desktop can disappear after its cached health check. Only
@@ -1133,19 +1160,23 @@ func (c *Client) spiderCall(ctx context.Context, site Site, method string, field
 					m.detectLocked()
 				}
 				m.mu.Unlock()
-				return android.call(ctx, site, method, fields)
+				return local()
 			}
-			return nil, fmt.Errorf("tvbox: %s 的 T3 调用失败：%w", site.Name, err)
+			return nil, false, fmt.Errorf("tvbox: %s 的 T3 调用失败：%w", site.Name, err)
 		}
 		var rep spiderReply
 		if err := json.Unmarshal(data, &rep); err != nil {
-			return nil, fmt.Errorf("tvbox: %s 的 T3 引擎返回了无效 JSON：%w", site.Name, err)
+			return nil, false, fmt.Errorf("tvbox: %s 的 T3 引擎返回了无效 JSON：%w", site.Name, err)
 		}
 		if rep.Code.v == 0 {
-			return rep.payload(site)
+			if method == "detailContent" {
+				m.noteDetail(site, false)
+			}
+			data, err := rep.payload(site)
+			return data, false, err
 		}
 		if rep.Code.v == spiderTimedOut {
-			return nil, timedOut(fmt.Errorf("tvbox: %s 的 T3 爬虫 %s 超时：%w", site.Name, method, context.DeadlineExceeded))
+			return nil, false, timedOut(fmt.Errorf("tvbox: %s 的 T3 爬虫 %s 超时：%w", site.Name, method, context.DeadlineExceeded))
 		}
 		retries := spiderPendingMaxRetries
 		if engine == t3Desktop {
@@ -1161,14 +1192,14 @@ func (c *Client) spiderCall(ctx context.Context, site Site, method string, field
 		}
 		if engine == t3Paired && android != nil && needsDexLoader(rep) {
 			// The TV's own runtime has the class loader the paired JVM lacks (#1058).
-			if data, err := android.call(ctx, site, method, fields); err == nil || ctx.Err() != nil {
-				return data, err
+			if data, _, err := local(); err == nil || ctx.Err() != nil {
+				return data, err == nil, err
 			}
-			return nil, spiderError(site, method, rep, t3PairedThenTV, st.PackageVersion)
+			return nil, false, spiderError(site, method, rep, t3PairedThenTV, st.PackageVersion)
 		}
 		failed := spiderError(site, method, rep, engine, st.PackageVersion)
 		if !notReady || attempt >= retries {
-			return nil, failed
+			return nil, false, failed
 		}
 		pending = failed
 		if method == "homeContent" && attempt == 0 {
@@ -1180,13 +1211,64 @@ func (c *Client) spiderCall(ctx context.Context, site Site, method string, field
 		}
 		if !waitForSpiderRetry(ctx, delay) {
 			if err := ctx.Err(); err != nil {
-				return nil, timedOut(err)
+				return nil, false, timedOut(err)
 			}
-			return nil, failed
+			return nil, false, failed
 		}
 		if method == "homeContent" {
 			delay = min(delay*2, 8*time.Second)
 		}
+	}
+}
+
+// noteDetail keeps which engine gave the site's last detail.
+func (m *companion) noteDetail(site Site, onDevice bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !onDevice {
+		delete(m.deviceSites, androidKey(site))
+		return
+	}
+	if m.deviceSites == nil || len(m.deviceSites) >= 512 {
+		m.deviceSites = map[[4]string]bool{}
+	}
+	m.deviceSites[androidKey(site)] = true
+}
+
+func (m *companion) detailOnDevice(site Site) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.deviceSites[androidKey(site)]
+}
+
+// notePorts keeps which machine the loopback addresses in res are on. A JAR's
+// own proxy has the same port on either, and nothing in the address tells.
+func (m *companion) notePorts(res *PlayResult) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	note := func(raw string) {
+		u, err := url.Parse(raw)
+		if err != nil {
+			return
+		}
+		port, ok := loopbackPort(u)
+		switch {
+		case !ok || u.Query().Has(androidProxyParam):
+		case !res.OnDevice:
+			delete(m.devicePorts, port)
+		default:
+			if m.devicePorts == nil {
+				m.devicePorts = map[string]bool{}
+			}
+			m.devicePorts[port] = true
+		}
+	}
+	note(res.URL)
+	for _, st := range res.Streams {
+		note(st.URL)
+	}
+	for _, sub := range res.Subs {
+		note(sub.URL)
 	}
 }
 

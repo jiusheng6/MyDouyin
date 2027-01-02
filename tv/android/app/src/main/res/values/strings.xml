@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">MyDouyin TV</string>
+    <string name="app_name" translatable="false">MyDouyin TV</string>
     <string name="pick_tabs_manage">精选分类管理</string>
     <string name="pick_tabs_expand">展开</string>
     <string name="pick_tabs_collapse">收起</string>
@@ -20,11 +20,18 @@
     <string name="dy_photo_failed">这张图片没有加载出来</string>
     <string name="dy_pause_at_end">播完暂停</string>
     <string name="dy_pause_at_end_hint">抖音每条播完就停下，不循环也不连播，点播放可重看</string>
+    <string name="dy_loop_single">单视频循环</string>
+    <string name="dy_loop_single_hint">抖音每条播完从头重播，不自动连播；划到下一条继续循环</string>
     <string name="dy_compact_rail">精简右侧栏</string>
     <string name="dy_compact_rail_hint">抖音右侧只留头像、评论、互动、分享四个键，点赞、收藏和听抖音收进「互动」</string>
     <string name="dy_rail_menu">互动</string>
     <string name="dy_rail_menu_open">点赞、收藏和听抖音</string>
     <string name="dy_posted_at">发布时间 %1$s</string>
+    <string name="dy_posted_now">刚刚</string>
+    <string name="dy_posted_minutes">%1$d 分钟前</string>
+    <string name="dy_posted_hours">%1$d 小时前</string>
+    <string name="dy_posted_yesterday">昨天 %1$s</string>
+    <string name="dy_posted_days">%1$d 天前</string>
     <string name="dy_posted_from">IP 属地：%1$s</string>
     <string name="dy_ai_notice">显示 AI 生成声明</string>
     <string name="dy_ai_notice_hint">抖音标注由 AI 生成的视频，在文案下方多显示一行声明</string>
@@ -52,6 +59,13 @@
     <string name="me_loading">加载中…</string>
     <string name="me_sign_in_hint">登录%1$s后，在这里查看和编辑自己的主页</string>
     <string name="me_sign_in">登录</string>
+    <string name="me_signed_in">已登录</string>
+    <string name="me_signed_out">未登录，登录后同步这个平台的收藏和记录</string>
+    <string name="me_no_login">这个平台不需要登录</string>
+    <string name="me_mine">我的内容</string>
+    <string name="me_saved_and_watched">收藏与记录</string>
+    <string name="me_watched">观看历史</string>
+    <string name="me_watched_empty">还没有这个平台的观看记录</string>
     <string name="me_posts">作品</string>
     <string name="me_likes">喜欢</string>
     <string name="me_collect">收藏</string>
@@ -61,6 +75,26 @@
     <string name="me_stat_likes">获赞</string>
     <string name="me_stat_following">关注</string>
     <string name="me_stat_followers">粉丝</string>
+    <string name="me_hg_history">历史</string>
+    <string name="me_hg_updates">追更</string>
+    <string name="me_hg_reservations">预约</string>
+    <string name="me_hg_producers">出品方</string>
+    <string name="me_hg_all">全部</string>
+    <string name="me_hg_done">已看完</string>
+    <string name="me_hg_unfinished">未看完</string>
+    <string name="me_hg_edit">编辑</string>
+    <string name="me_hg_edited">完成</string>
+    <string name="me_hg_delete">删除 %1$d 条记录</string>
+    <string name="me_hg_search">搜这个列表里的剧名</string>
+    <string name="me_hg_no_match">没有叫这个名字的剧</string>
+    <string name="me_hg_signed_out">登录后同步红果 App 的历史、收藏和预约</string>
+    <string name="me_hg_account">红果账号</string>
+    <string name="me_likes_total">「%1$s」共获得 %2$s 个赞</string>
+    <string name="me_got_it">知道了</string>
+    <string name="me_live">直播中</string>
+    <string name="me_their_page">主页</string>
+    <string name="me_no_following">还没有关注任何人</string>
+    <string name="me_no_followers">还没有粉丝</string>
     <string name="me_no_bio">还没有填写简介</string>
     <string name="me_more">展开更多</string>
     <string name="me_edit">编辑资料</string>
@@ -112,6 +146,15 @@
     <string name="dy_same_music">同音乐作品</string>
     <string name="dy_same_music_open">查看同音乐作品</string>
     <string name="dy_same_music_users">%1$s人使用</string>
+    <string name="dy_music_hot">热门</string>
+    <string name="dy_music_new">最新</string>
+    <string name="dy_music_hint">搜文案、作者、抖音号或 ID</string>
+    <string name="dy_music_clear">清空搜索</string>
+    <string name="dy_music_none">没有找到「%1$s」的同音乐作品</string>
+    <string name="dy_music_searching">正在这首音乐的作品里找…</string>
+    <string name="dy_music_sorting">正在按发布时间整理…</string>
+    <string name="dy_music_rel">同类型推荐</string>
+    <string name="dy_music_relfail">推荐没有加载出来，点击重试</string>
     <string name="dy_same_music_none">没有可播放的同音乐作品</string>
     <string name="live_from_start">从头播放</string>
     <string name="live_back">回到直播</string>

@@ -15,7 +15,6 @@ import (
 //   - /novel/commentapi/comment/add/v1/  (AddCommentRequest)
 //   - /novel/commentapi/reply/add/v1/    (AddReplyRequest)
 //   - /novel/commentapi/comment/do_action/v1/ (DoActionRequest)
-//   - /reading/ugc/novel_comment/add/v1/ (CreateNovelCommentRequest)
 //   - /reading/ugc/novel_comment/digg/v1/ (DiggRequest)
 //
 // Enum values verified in the APK:
@@ -24,10 +23,16 @@ import (
 //     field comment_type; add requests carry it as data_type)
 //   - UgcNovelCommentType.UserActualComment = 0
 //   - UgcCommentCommitSourceEnum: NovelItemCommentAdd = 3, NovelItemReplyAdd = 9
+//
+// Posted for real on 2026-12-31: a review is a comment/add too, of data_type 2
+// and commit source 3 (1 and 2 answer 103008 无社区功能). The older
+// /reading/ugc/novel_comment/add/v1/ says SUCCESS but files it as an episode
+// comment without its score, which no list shows.
 //   - UgcActionType: Agree = 8, CancelAgree = 9; UgcActionObjectType.Comment = 2
 //   - DiggTargetType.Comment = 1; DiggActionType: Digg = 1, UnDigg = 3
 const (
 	ugcRelativeSeriesVideo = 30
+	ugcRelativeBook        = 1
 	ugcDataTypeNewItem     = 4
 	ugcDataTypeBookReview  = 2
 	ugcNovelUserComment    = 0
@@ -89,9 +94,9 @@ func (s *AccountService) PostEpisodeComment(ctx context.Context, seriesID, episo
 		},
 	}, episodeCommentWriteHeaders)
 	if err != nil {
-		return Comment{}, err
+		return Comment{}, refusalInWords(err)
 	}
-	return parseWrittenComment(obj, text, s.now(), true), nil
+	return parseWrittenComment(obj, text, s.now())
 }
 
 // ReplyEpisodeComment posts a reply to commentID on episodeID. A non-empty
@@ -131,9 +136,12 @@ func (s *AccountService) ReplyEpisodeComment(ctx context.Context, seriesID, epis
 	}
 	obj, err := s.callWith(ctx, sess, http.MethodPost, "/novel/commentapi/reply/add/v1/", nil, payload, episodeCommentWriteHeaders)
 	if err != nil {
+		return Comment{}, refusalInWords(err)
+	}
+	c, err := parseWrittenComment(obj, text, s.now())
+	if err != nil {
 		return Comment{}, err
 	}
-	c := parseWrittenComment(obj, text, s.now(), true)
 	if c.ReplyTo == "" {
 		c.ReplyTo = replyToReplyID
 	}
@@ -185,20 +193,28 @@ func (s *AccountService) PostSeriesReview(ctx context.Context, seriesID string, 
 	if sess == nil {
 		return Comment{}, ErrNotLoggedIn
 	}
-	obj, err := s.callWith(ctx, sess, http.MethodPost, "/reading/ugc/novel_comment/add/v1/", nil, map[string]any{
-		"group_id":     seriesID,
-		"book_id":      seriesID,
-		"comment_type": ugcDataTypeBookReview,
-		"score":        score,
-		"text":         text,
+	obj, err := s.callWith(ctx, sess, http.MethodPost, "/novel/commentapi/comment/add/v1/", nil, map[string]any{
+		"aid":           json.Number(appAID),
+		"group_id":      seriesID,
+		"group_type":    ugcRelativeBook,
+		"data_type":     ugcDataTypeBookReview,
+		"comment_type":  ugcNovelUserComment,
+		"commit_source": commitSourceItemAdd,
+		"text":          text,
+		"rich_text":     []any{},
+		"business_param": map[string]any{
+			"book_id": seriesID,
+			"score":   score,
+		},
 	}, reviewWriteHeaders)
+	if err != nil {
+		return Comment{}, refusalInWords(err)
+	}
+	c, err := parseWrittenComment(obj, text, s.now())
 	if err != nil {
 		return Comment{}, err
 	}
-	c := parseWrittenComment(obj, text, s.now(), false)
-	if c.Score == "" {
-		c.Score = strconv.Itoa(score)
-	}
+	c.Score = strconv.Itoa(score)
 	return c, nil
 }
 
@@ -225,72 +241,35 @@ func (s *AccountService) LikeSeriesReview(ctx context.Context, seriesID, comment
 	return err
 }
 
-// parseWrittenComment reads the comment/reply record from an add response,
-// falling back to the request's text and clock when the server returns only an
-// id (write responses vary between full rows and id-only payloads).
-func parseWrittenComment(obj map[string]any, fallbackText string, now time.Time, isItemComment bool) Comment {
-	out := Comment{Text: fallbackText, Author: "红果用户", CreatedAt: now}
-	apply := func(m map[string]any) {
-		if m == nil {
-			return
+// parseWrittenComment reads the record from an add response: data.comment_info
+// for a comment or review, data.reply for a reply, whose common is spelt
+// Common. What it leaves out is filled from the request. One without an id was
+// not confirmed as posted.
+func parseWrittenComment(obj map[string]any, text string, now time.Time) (Comment, error) {
+	out := Comment{Text: text, Author: "红果用户", CreatedAt: now}
+	data := mapField(obj, "data")
+	for _, m := range []map[string]any{data, mapField(data, "comment"), mapField(data, "comment_info"), mapField(data, "reply")} {
+		if id := firstNonEmpty(stringField(m, "comment_id"), stringField(m, "reply_id")); id != "" && id != "0" {
+			out.ID = id
 		}
 		common := mapField(m, "common")
-		if common != nil {
-			if id := firstNonEmpty(stringField(m, "comment_id"), stringField(m, "reply_id")); id != "" {
-				out.ID = id
-			}
-			if t := stringField(mapField(common, "content"), "text"); t != "" {
-				out.Text = t
-			}
-			base := mapField(mapField(common, "user_info"), "base_info")
-			if name := stringField(base, "user_name"); name != "" {
-				out.Author = name
-			}
-			avatar := stringField(base, "user_avatar")
-			if avatar == "" {
-				avatar = stringField(base, "expand_user_avatar")
-			}
-			if isValidAvatarURL(avatar) {
-				out.AvatarURL = avatar
-			}
-			if ts, ok := int64Field(common, "create_timestamp"); ok && ts > 0 {
-				out.CreatedAt = parseTimestamp(ts)
-			}
-		} else {
-			if id := firstNonEmpty(stringField(m, "comment_id"), stringField(m, "reply_id"), stringField(m, "id")); id != "" && len(id) <= 120 {
-				out.ID = id
-			}
-			if t := firstNonEmpty(stringField(m, "text"), stringField(m, "content")); t != "" {
-				out.Text = t
-			}
+		if common == nil {
+			common = mapField(m, "Common")
 		}
-		if stat := mapField(m, "stat"); stat != nil {
-			out.Likes = max(int64(jsonInt(stat, "digg_count")), 0)
+		if t := stringField(mapField(common, "content"), "text"); t != "" {
+			out.Text = t
+		}
+		base := mapField(mapField(common, "user_info"), "base_info")
+		out.Author = firstNonEmpty(stringField(base, "user_name"), out.Author)
+		if avatar := firstNonEmpty(stringField(base, "user_avatar"), stringField(base, "expand_user_avatar")); isValidAvatarURL(avatar) {
+			out.AvatarURL = avatar
+		}
+		if ts, ok := int64Field(common, "create_timestamp"); ok && ts > 0 {
+			out.CreatedAt = parseTimestamp(ts)
 		}
 	}
-	data := mapField(obj, "data")
-	apply(data)
-	if cm := mapField(data, "comment"); cm != nil {
-		apply(cm)
-	}
-	if rep := mapField(data, "reply"); rep != nil {
-		apply(rep)
-	}
-	// Last-resort scan of data for an id field (some add responses nest under data.info).
 	if out.ID == "" {
-		for _, key := range []string{"info", "result"} {
-			if sub := mapField(data, key); sub != nil {
-				if id := firstNonEmpty(stringField(sub, "comment_id"), stringField(sub, "reply_id")); id != "" {
-					out.ID = id
-					break
-				}
-			}
-		}
+		return Comment{}, errors.New("红果没有确认，先别重发，稍后看看它有没有出现")
 	}
-	if !isItemComment {
-		if sc := stringField(mapField(data, "expand"), "score"); sc != "" {
-			out.Score = sc
-		}
-	}
-	return out
+	return out, nil
 }

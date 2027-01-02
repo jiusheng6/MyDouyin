@@ -1199,9 +1199,9 @@ func (a *app) hgTrackView(c *ui.Context, h *hgApp) {
 			a.hgOnlineLabel(c, h, s.ID, 12)
 		}
 		actions := func() {
-			if st := hgTrackGroupStatus(g); ui.Button(c.Key("track-watch:"+s.ID), tl(st.label())).Clicked() {
-				a.hgTrackOpen(st, g)
-			}
+			a.hgTrackStatusButton(hgTrackGroupStatus(g), g, func(label string) ui.Element {
+				return ui.Button(c.Key("track-watch:"+s.ID), tl(label))
+			})
 			switch {
 			case tab == 0:
 				if !e.followed() {
@@ -1496,6 +1496,9 @@ func (a *app) hgDetailView(c *ui.Context, h *hgApp, p *hgPage) {
 						a.hgToggleFavorite(p.series)
 					}
 					hgFollowCount(c, p.series.FollowCount, 13.5, pal.muted)
+					if hasHist {
+						a.hgDetailDoneButton(c, histEntry)
+					}
 					a.hgShareButton(c, "hg-detail-share", s, 0)
 					if s.CoverURL != "" && watchQuiet(c, "hg-detail-cover", iconImage, "下载封面").Clicked() {
 						a.downloadCover(s.CoverURL, platformHongguo, s.Title, s.ID, h.img.fetch)

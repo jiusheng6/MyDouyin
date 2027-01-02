@@ -67,6 +67,8 @@ final class FeedPlayerPool {
 
     var onActiveStateChange: ((Int, PlaybackState) -> Void)?
     var onActiveEnded: ((Int) -> Void)?
+    /// A headset paused (true) or plays the page on screen.
+    var onMediaKey: ((_ paused: Bool) -> Void)?
     /// Fired when a non-active warm slot updates (e.g. decodes frame 0) so its cell can expose the frame early.
     var onWarmStateChange: ((Int, PlaybackState) -> Void)?
     /// Fired when a slot is assigned to warm `index` so an already-instantiated cell can mount its `videoView`.
@@ -91,6 +93,10 @@ final class FeedPlayerPool {
                 } else {
                     self.onWarmStateChange?(index, state)
                 }
+            }
+            slot.engine.onMediaKey = { [weak self, weak slot] paused in
+                guard let self, let slot, slot === self.activeSlot else { return }
+                self.onMediaKey?(paused)
             }
             slot.engine.onEnded = { [weak self, weak slot] in
                 guard let self, let slot, slot === self.activeSlot, let index = slot.pageIndex else { return }

@@ -1,5 +1,7 @@
 package dev.margbug.mydouyin.tv.core
 
+import android.app.ActivityManager
+import android.app.AlertDialog
 import android.app.Application
 import android.content.Context
 import android.os.Handler
@@ -28,6 +30,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -45,10 +48,13 @@ import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
+import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowAlertDialog
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -307,6 +313,76 @@ class LocalSpiderTest {
         assertEquals("0", callWithMain(params("searchContent", wd = "dialog, then a result")).field("code"))
         assertEquals("0", callWithMain(params()).field("code"))
         assertTrue(context.getDatabasePath("tv").parentFile!!.isDirectory)
+    }
+
+    /** Plays the netdisk fixture, whose code is answered by [answer]. Gives the reply and how many screens came up. */
+    private fun playWithCode(args: JsonObject, answer: (SpiderActivity, AlertDialog) -> Unit): Pair<JsonObject, Int> = runBlocking {
+        val app = shadowOf(context)
+        while (app.nextStartedActivity != null) { }
+        val main = shadowOf(Looper.getMainLooper())
+        val screens = mutableListOf<ActivityController<SpiderActivity>>()
+        var answered: AlertDialog? = null
+        val reply = async(Dispatchers.IO) { call(args) }
+        while (!reply.isCompleted) {
+            main.idle()
+            val started = app.nextStartedActivity
+            if (started?.component?.className == SpiderActivity::class.java.name) {
+                screens += Robolectric.buildActivity(SpiderActivity::class.java, started).setup()
+            }
+            val dialog = ShadowAlertDialog.getLatestAlertDialog()
+            if (dialog != null && dialog !== answered && dialog.isShowing) {
+                answered = dialog
+                screens.last().windowFocusChanged(false)
+                answer(screens.last().get(), dialog)
+                screens.last().windowFocusChanged(true)
+            }
+            delay(5)
+        }
+        main.idleFor(5, TimeUnit.SECONDS)
+        for (screen in screens) {
+            assertTrue("the screen stays in front", screen.get().isFinishing)
+            screen.pause().stop().destroy()
+        }
+        reply.await() to screens.size
+    }
+
+    @Config(sdk = [28, 35])
+    @Test fun netdiskCodeShowsOnAScreenOfTheEnginesProcess() {
+        serve(jar())
+        val play = params("playerContent", ext = "scan")
+        val scan = { _: SpiderActivity, dialog: AlertDialog -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick(); Unit }
+        // Tried without a screen first, which uses up the plugin's one code.
+        val (quiet, screens) = playWithCode(play, scan)
+        assertTrue(quiet.toString(), quiet.field("data").contains("42.mp4"))
+        assertEquals(1, screens)
+        // Core knows a netdisk's line. A code closed unscanned ends the play, and the next play shows another.
+        val marked = JsonObject(play + ("screen" to JsonPrimitive("1")))
+        runtime.reset()
+        val (closed, one) = playWithCode(marked) { _, dialog -> dialog.cancel() }
+        assertTrue(closed.toString(), closed.field("data").contains("未扫码"))
+        assertEquals(1, one)
+        assertTrue(playWithCode(marked, scan).first.field("data").contains("42.mp4"))
+    }
+
+    @Test fun backOnTheScreenEndsItsCall() {
+        serve(jar())
+        val marked = JsonObject(params("playerContent", ext = "scan") + ("screen" to JsonPrimitive("1")))
+        val (reply, _) = playWithCode(marked) { screen, _ -> @Suppress("DEPRECATION") screen.onBackPressed() }
+        assertEquals("dismissed", reply.field("stage"))
+    }
+
+    @Test fun onlyPlaysThatNeedAScreenOpenOne() {
+        serve(jar())
+        val none = { _: SpiderActivity, _: AlertDialog -> error("no dialog") }
+        for (method in listOf("homeContent", "detailContent", "searchContent", "playerContent")) {
+            val (reply, screens) = playWithCode(params(method), none)
+            assertEquals(method, "0" to 0, reply.field("code") to screens)
+        }
+        // Nothing comes up over another app.
+        shadowOf(context.getSystemService(ActivityManager::class.java)).setProcesses(emptyList())
+        val (reply, screens) = playWithCode(params("playerContent", ext = "scan"), none)
+        assertTrue(reply.field("data").contains("未扫码"))
+        assertEquals(0, screens)
     }
 
     @Test fun looperOutlivesACrashingMessage() {

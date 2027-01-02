@@ -50,6 +50,7 @@ type ttAPI interface {
 	Posts(secUID string) dy.Pager[dy.Video]
 	SetFollowed(uid, secUID string, on bool) (int, error)
 	PublishComment(req dy.PublishCommentReq) (dy.Comment, error)
+	SetCommentLiked(videoID, commentID string, reply, on bool) error
 }
 
 func (m *ttMode) api() ttAPI {
@@ -468,6 +469,7 @@ func (m *ttMode) commentPage(ctx context.Context, key, cursor string, start func
 		out.Items[i].Liked = cs[i].Liked
 	}
 	out.CanPost = m.c.HasSession()
+	out.CanLike = out.CanPost
 	return out, nil
 }
 
@@ -480,7 +482,7 @@ func (m *ttMode) LikeComment(ctx context.Context, req CommentLikeRequest) error 
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return m.writeErr(m.c.SetCommentLiked(req.ID, req.CommentID, false, req.Like))
+	return m.writeErr(m.api().SetCommentLiked(req.ID, req.CommentID, req.Reply, req.Like))
 }
 
 // A timed-out POST may have reached TikTok. Do not expose the request URL

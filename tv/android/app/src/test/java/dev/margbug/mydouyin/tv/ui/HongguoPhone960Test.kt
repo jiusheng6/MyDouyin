@@ -129,7 +129,8 @@ class HongguoPhone960Test {
         for (enabled in listOf(false, true)) {
             compose.onNodeWithContentDescription("播放设置").performClick()
             compose.onNodeWithText("自动连播下一集").performClick()
-            core.await { vm.settings.autoplayNext == enabled }
+            core.await { vm.hongguoAutoplayNext == enabled }
+            assertTrue("自动连播 is left as it was (#2027)", vm.settings.autoplayNext)
             compose.runMain { vm.onPlaybackEnded() }
             if (enabled) core.await { vm.playback.session?.currentEpisodeIndex == 1 }
             else compose.onNodeWithText("第 1 / 2 集").assertIsDisplayed()

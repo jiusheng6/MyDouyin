@@ -296,6 +296,9 @@ func (h *hongguoMode) Feed(ctx context.Context, q FeedQuery) (FeedPage, error) {
 	if key, ok := strings.CutPrefix(ch, "author:"); ok && strings.TrimSpace(key) != "" {
 		return h.actorFeed(ctx, key, q.Cursor)
 	}
+	if list, ok := strings.CutPrefix(ch, "me:"); ok {
+		return h.myFeed(ctx, list, q.Filter)
+	}
 	if name, ok := hgDiscoverChannel[ch]; ok {
 		var p hg.Page[hg.Series]
 		var err error
@@ -1261,12 +1264,34 @@ func (h *hongguoMode) trackCards(entries map[string]hg.WatchEntry, foldSeasons b
 
 func hgCoreSeriesDone(e hg.WatchEntry) bool { return e.SeriesDone() }
 
+// trackReservations is 我的预约: what the account answers of its two lists, an
+// error only when that is nothing.
 func (h *hongguoMode) trackReservations(ctx context.Context) ([]MediaCard, error) {
+	cards, err := h.reservationCards(ctx)
+	if len(cards) > 0 {
+		return cards, nil
+	}
+	return cards, err
+}
+
+// Reservations is every reservation of the account. Unlike 我的预约 it fails when
+// either list does: the TV drops what it reserved and does not find here (#1942).
+func (h *hongguoMode) Reservations(ctx context.Context) ([]MediaCard, error) {
+	if !h.signedIn() {
+		return nil, ErrNeedLogin("登录红果后查看预约")
+	}
+	cards, err := h.reservationCards(ctx)
+	if err != nil {
+		return nil, hgError(err)
+	}
+	return cards, nil
+}
+
+// reservationCards is the account's reservations, those out first, with the
+// error of a list that could not be read beside the cards of the other.
+func (h *hongguoMode) reservationCards(ctx context.Context) ([]MediaCard, error) {
 	upcoming, upcomingErr := h.acct.CloudReservations(ctx, false)
 	online, onlineErr := h.acct.CloudReservations(ctx, true)
-	if len(upcoming)+len(online) == 0 {
-		return []MediaCard{}, errors.Join(upcomingErr, onlineErr)
-	}
 	out := make([]MediaCard, 0, len(upcoming)+len(online))
 	seen := make(map[string]bool)
 	for _, r := range slices.Concat(online, upcoming) {
@@ -1299,7 +1324,7 @@ func (h *hongguoMode) trackReservations(ctx context.Context) ([]MediaCard, error
 		}
 		out = append(out, card)
 	}
-	return out, nil
+	return out, errors.Join(upcomingErr, onlineErr)
 }
 
 func (h *hongguoMode) DeleteReservation(ctx context.Context, itemID, seriesID string, online bool) error {
@@ -1865,6 +1890,10 @@ func (h *hongguoMode) Comments(ctx context.Context, id, cursor string) (CommentP
 		// PostComment posts 本集评论 under seriesId:episodeId; 剧评 (bare seriesId)
 		// needs a score via /api/v1/hongguo/reviews, so no plain-text compose box.
 		CanPost: isEpisode,
+	}
+	_, out.CanLike = h.acct.(hgCommentByIDLiker)
+	if _, ok := h.acct.(hgSeriesReviewLiker); ok && !isEpisode {
+		out.CanLike = true
 	}
 	for _, c := range p.Items {
 		out.Items = append(out.Items, h.adaptComment(c))
@@ -2963,6 +2992,18 @@ func (c *Core) hongguo() (*hongguoMode, error) {
 		return nil, ErrUnsupported("红果尚未接入")
 	}
 	return h, nil
+}
+
+func (c *Core) hgReservations(r *http.Request) (any, error) {
+	h, err := c.hongguo()
+	if err != nil {
+		return nil, err
+	}
+	cards, err := h.Reservations(r.Context())
+	if err != nil {
+		return nil, err
+	}
+	return FeedPage{Items: cards}, nil
 }
 
 func (c *Core) hgDeleteReservation(r *http.Request) (any, error) {

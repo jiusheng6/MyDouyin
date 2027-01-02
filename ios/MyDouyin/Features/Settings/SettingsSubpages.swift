@@ -960,6 +960,8 @@ final class AccountAndProxyViewController: UIViewController {
         case preferredQuality
         case biliAudioTier
         case biliSponsor
+        case biliBanner
+        case biliResume
         case autoTranslate
         case youtubeSignedPlay
     }
@@ -1384,6 +1386,32 @@ extension AccountAndProxyViewController: UITableViewDataSource, UITableViewDeleg
                 )
                 return cell
 
+            case .biliBanner:
+                let cell = tableView.dequeueReusableCell(withIdentifier: SettingsSwitchCell.reuseId, for: indexPath) as! SettingsSwitchCell
+                cell.configure(
+                    symbol: "eye.slash",
+                    badgeColor: Theme.accent(for: .bili),
+                    title: "B 站隐藏顶部推荐",
+                    subtitle: "首页不再轮播大图，视频回到下方列表",
+                    isOn: s.hidesBiliBanner
+                ) { [weak self] isOn in
+                    self?.store.settings.hidesBiliBanner = isOn
+                }
+                return cell
+
+            case .biliResume:
+                let cell = tableView.dequeueReusableCell(withIdentifier: SettingsSwitchCell.reuseId, for: indexPath) as! SettingsSwitchCell
+                cell.configure(
+                    symbol: "eye.slash",
+                    badgeColor: Theme.accent(for: .bili),
+                    title: "B 站隐藏继续观看",
+                    subtitle: "只隐藏首页提示，记录仍在「片库」",
+                    isOn: s.hidesBiliResume
+                ) { [weak self] isOn in
+                    self?.store.settings.hidesBiliResume = isOn
+                }
+                return cell
+
             case .youtubeSignedPlay:
                 let cell = tableView.dequeueReusableCell(withIdentifier: SettingsSwitchCell.reuseId, for: indexPath) as! SettingsSwitchCell
                 cell.configure(
@@ -1492,7 +1520,7 @@ extension AccountAndProxyViewController: UITableViewDataSource, UITableViewDeleg
                 presentBiliAudioTierPicker(from: indexPath)
             case .biliSponsor:
                 navigationController?.pushViewController(SponsorSettingsViewController(store: store), animated: true)
-            case .tvboxProxy, .tvboxDisk, .youtubeSignedPlay, .autoTranslate:
+            case .tvboxProxy, .tvboxDisk, .biliBanner, .biliResume, .youtubeSignedPlay, .autoTranslate:
                 break
             }
 

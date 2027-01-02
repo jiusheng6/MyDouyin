@@ -17,6 +17,7 @@ import (
 const (
 	defaultHeartbeatInterval = 45 * time.Second
 	wsDialTimeout            = 10 * time.Second
+	wsFirstFrameTimeout      = 10 * time.Second // loginres comes at once from a working node
 	wsWriteTimeout           = 8 * time.Second
 	wsMaxReadBytes           = 4 << 20
 
@@ -27,8 +28,9 @@ const (
 
 // ConnectDanmaku connects to Douyu's STT binary WebSocket stream for roomID,
 // sending loginreq, joingroup (gid=-9999), and 45s mrkl heartbeats, and
-// automatically reconnecting with exponential backoff (3s * 1.6^n capped at 30s)
-// until ctx is canceled.
+// automatically reconnecting until ctx is canceled. An endpoint that gives
+// nothing hands over to the next at once; exponential backoff (3s * 1.6^n
+// capped at 30s) follows a dropped session or a round in which all failed.
 func (c *Client) ConnectDanmaku(ctx context.Context, roomID string, onMsg func(DanmakuMsg)) error {
 	clean := strings.TrimSpace(roomID)
 	if clean == "" {
@@ -46,12 +48,18 @@ func (c *Client) ConnectDanmaku(ctx context.Context, roomID string, onMsg func(D
 		realRID = clean
 	}
 
-	attempt := 0
-	for ctx.Err() == nil {
-		receivedAny, sessErr := c.runDanmakuSession(ctx, realRID, onMsg)
+	attempt, failed := 0, 0
+	for next := 0; ctx.Err() == nil; next++ {
+		receivedAny, sessErr := c.runDanmakuSession(ctx, c.WSURLs[next%len(c.WSURLs)], realRID, onMsg)
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return ctxErr
 		}
+		if !receivedAny {
+			if failed++; failed < len(c.WSURLs) {
+				continue
+			}
+		}
+		failed = 0
 		live.NotifyDanmakuStatus(ctx, false, sessErr)
 		if receivedAny {
 			attempt = 0
@@ -108,9 +116,9 @@ func (c *Client) wsHTTPClient() *http.Client {
 	}
 }
 
-func (c *Client) runDanmakuSession(ctx context.Context, realRID string, onMsg func(DanmakuMsg)) (bool, error) {
+func (c *Client) runDanmakuSession(ctx context.Context, endpoint, realRID string, onMsg func(DanmakuMsg)) (bool, error) {
 	dialCtx, cancelDial := context.WithTimeout(ctx, wsDialTimeout)
-	conn, _, err := websocket.Dial(dialCtx, c.wsEndpoint(), &websocket.DialOptions{
+	conn, _, err := websocket.Dial(dialCtx, endpoint, &websocket.DialOptions{
 		HTTPClient: c.wsHTTPClient(),
 		HTTPHeader: http.Header{
 			"User-Agent": {DesktopUA},
@@ -165,8 +173,14 @@ func (c *Client) runDanmakuSession(ctx context.Context, realRID string, onMsg fu
 	}()
 
 	receivedAny := false
+	firstCtx, cancelFirst := context.WithTimeout(sessCtx, wsFirstFrameTimeout)
+	defer cancelFirst()
 	for {
-		_, data, rerr := conn.Read(sessCtx)
+		readCtx := sessCtx
+		if !receivedAny {
+			readCtx = firstCtx
+		}
+		_, data, rerr := conn.Read(readCtx)
 		if rerr != nil {
 			cancelSess()
 			wg.Wait()

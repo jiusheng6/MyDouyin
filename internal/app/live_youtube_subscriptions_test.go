@@ -15,8 +15,8 @@ type accountSyncLiveBackend struct {
 	hub *livehub.Hub
 }
 
-func (b *accountSyncLiveBackend) AccountFollows(ctx context.Context) []livepkg.AccountFollows {
-	return b.hub.AccountFollows(ctx)
+func (b *accountSyncLiveBackend) AccountFollows(ctx context.Context, skip ...livepkg.Platform) []livepkg.AccountFollows {
+	return b.hub.AccountFollows(ctx, skip...)
 }
 
 func TestMyLiveYouTubeAccountSubscriptionUsesSharedService(t *testing.T) {

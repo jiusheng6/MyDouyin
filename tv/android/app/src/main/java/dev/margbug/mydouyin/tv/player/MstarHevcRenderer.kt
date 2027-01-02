@@ -81,6 +81,7 @@ private const val MSTAR_HEVC_DECODER = "OMX.MS.HEVC.Decoder"
 internal val legacyMstar: Boolean
     get() = legacyHevcDecoder && hasDecoder { it.startsWith("OMX.MS.", ignoreCase = true) }
 
+@OptIn(UnstableApi::class)
 internal fun mstarSurfaceRate(name: String, format: Format, hz: Float): Int {
     if (name != MSTAR_HEVC_DECODER || format.sampleMimeType != MimeTypes.VIDEO_H265 ||
         format.drmInitData != null || format.width !in 1..1080 || format.height <= format.width ||

@@ -90,6 +90,28 @@ func TestPluginListsEveryLineAndPlaysTheOnePicked(t *testing.T) {
 	}
 }
 
+// #1949: the manifest's routes are the same for every episode, and one the
+// episode has no line for always opened another.
+func TestPluginOffersOnlyTheRoutesTheEpisodeHas(t *testing.T) {
+	c := startCore(t, Config{})
+	fake := registerFakeDongpian(t, c, fakeCDN(t).URL)
+	inst := &dongpianLines{fakeDongpianInstance: fake}
+	dm, _ := c.Plugins().Manifest("dongpian")
+	c.Plugins().RegisterCustom(dm, func(m plugin.Manifest, _ plugin.RuntimeConfig, h *plugin.HistoryStore) (plugin.Instance, error) {
+		fake.M, fake.Hist = m, h
+		return inst, nil
+	})
+	s, _ := playAndFetch(t, c, PlayRequest{Source: ModeDongpian, ID: "av_fanren_s1"})
+	var got []string
+	for _, r := range s.Routes {
+		got = append(got, r.ID)
+	}
+	// Its lines have neither bytevod-lv3 nor bytevod-lv5, and none is direct.
+	if want := []string{"auto", "official-v", "bytevod-cloudflare"}; !slices.Equal(got, want) {
+		t.Fatalf("routes = %v, want %v", got, want)
+	}
+}
+
 // A plugin that knows its lines by ID alone, one provider for all of them.
 func TestPluginLineAskedForByLabelOpensFromTheList(t *testing.T) {
 	c := startCore(t, Config{})

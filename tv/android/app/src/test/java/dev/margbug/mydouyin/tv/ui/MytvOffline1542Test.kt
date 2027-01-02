@@ -149,7 +149,9 @@ class MytvOffline1542Test {
         compose.onNodeWithText("片尾 60s").performScrollTo().performClick()
         core.await { vm.playback.session?.skipOutroSec == 60 }
         compose.onAllNodesWithText("片头 90s · 片尾 60s").onFirst().assertExists()
-        val posted = core.requests.last { it.first.requestUrl!!.encodedPath == "/api/v1/modes/tvbox/skip" }.second
+        fun rules() = core.requests.filter { it.first.requestUrl!!.encodedPath == "/api/v1/modes/tvbox/skip" }
+        core.await { rules().size >= 2 }
+        val posted = rules().last().second
         assertEquals(SkipRule("cms::42", 90, 60), CoreJson.decodeFromString<SkipRule>(posted))
 
         // The same rule on a downloaded episode: it starts after the intro, unless left further in.

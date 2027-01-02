@@ -2,7 +2,9 @@ package dev.margbug.mydouyin.tv.ui
 
 import android.os.Looper
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.isSelected
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -32,6 +34,7 @@ import dev.margbug.mydouyin.tv.core.PlayActions
 import dev.margbug.mydouyin.tv.core.PlayRequest
 import dev.margbug.mydouyin.tv.core.PlaySession
 import dev.margbug.mydouyin.tv.core.RouteOption
+import dev.margbug.mydouyin.tv.core.SubtitleTrack
 import dev.margbug.mydouyin.tv.player.PlaybackController
 import dev.margbug.mydouyin.tv.player.audioStageInfo
 import dev.margbug.mydouyin.tv.remote.UiIntent
@@ -61,6 +64,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowLooper
 
 /** #1011: a radio station plays on a lit stage with its card, not on the empty black video surface. */
@@ -85,6 +89,7 @@ class RadioStage1011Test {
     /** A player that reports play and pause back to its listeners, as ExoPlayer does. */
     private class FakePlayer {
         var playing = true
+        var position = 0L
         val listeners = mutableListOf<Player.Listener>()
         val exo: ExoPlayer = Proxy.newProxyInstance(ExoPlayer::class.java.classLoader, arrayOf(ExoPlayer::class.java)) { proxy, method, args ->
             when (method.name) {
@@ -98,6 +103,8 @@ class RadioStage1011Test {
                 }
                 "play" -> { playing = true; listeners.toList().forEach { it.onIsPlayingChanged(true) }; Unit }
                 "pause" -> { playing = false; listeners.toList().forEach { it.onIsPlayingChanged(false) }; Unit }
+                "getCurrentPosition" -> position
+                "seekTo" -> { position = args!!.last() as Long; Unit }
                 "getPlaybackState" -> Player.STATE_READY
                 "getApplicationLooper" -> Looper.getMainLooper()
                 "getAvailableCommands" -> Player.Commands.EMPTY
@@ -155,9 +162,9 @@ class RadioStage1011Test {
         server.shutdown()
     }
 
-    private fun play(card: MediaCard, s: PlaySession): FakePlayer {
-        val player = FakePlayer()
-        compose.setContent { CompositionLocalProvider(LocalIsTv provides false) { AppRoot(vm) } }
+    private fun play(card: MediaCard, s: PlaySession, tv: Boolean = false, atMs: Long = 0): FakePlayer {
+        val player = FakePlayer().apply { position = atMs }
+        compose.setContent { CompositionLocalProvider(LocalIsTv provides tv) { AppRoot(vm) } }
         compose.runOnIdle {
             AppViewModel::class.java.declaredMethods.first { it.name == "setPlayOrigin" }.apply {
                 isAccessible = true
@@ -172,7 +179,7 @@ class RadioStage1011Test {
                 isAccessible = true
                 get(vm.playback) as Player.Listener
             }
-            vm.intent(UiIntent.PlayLong(live = true))
+            vm.intent(UiIntent.PlayLong(live = s.isLive))
             vm.playback.applyOpenedState(s, PlayRequest(s.source, s.id))
             player.listeners.toList().forEach { it.onIsPlayingChanged(true) }
         }
@@ -196,6 +203,45 @@ class RadioStage1011Test {
         assertEquals("/api/v1/play/interact", save.requestUrl?.encodedPath)
         assertTrue(save.body.readUtf8().contains("\"on\":true"))
     }
+
+    private val music = Mode.of("mymusic")
+    private val song = MediaCard(music, "m1", title = "夜航星", author = "歌手", extra = buildJsonObject { put("contentKind", JsonPrimitive("music")) })
+    private val words = (1..12).joinToString("\n") { "[00:%02d.00]第${it}句歌词".format(it * 5 - 1) }
+
+    /** #1918: a plugin's song with a 歌词 track shows its lyrics in step with it, once, and a click on a line goes there. */
+    private fun playSong(tv: Boolean): FakePlayer {
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest) = MockResponse().addHeader("Connection", "close")
+                .setBody(if (request.requestUrl?.encodedPath == "/lyrics") words else "{}")
+        }
+        val s = PlaySession(
+            "s-m1", music, "m1", title = "夜航星", author = "歌手", streamUrl = "http://127.0.0.1/m1.mp3", durationSec = 200,
+            subtitles = listOf(SubtitleTrack("lyrics", "歌词", url = server.url("/lyrics").toString())),
+        )
+        return play(song, s, tv, atMs = 26_000)
+    }
+
+    private fun lyricsFollowAndSeek(player: FakePlayer, shot: String) {
+        compose.waitUntil(20_000) {
+            ShadowLooper.idleMainLooper()
+            compose.onAllNodes(hasText("第5句歌词") and isSelected()).fetchSemanticsNodes().size == 1
+        }
+        compose.waitForIdle()
+        compose.saveUiCapture(shot)
+        compose.onAllNodes(hasText("第5句歌词")).assertCountEquals(1)
+        compose.onNodeWithText("第4句歌词").assertIsDisplayed()
+        compose.onNodeWithText("第6句歌词").performClick()
+        compose.waitForIdle()
+        assertEquals(29_000L, player.position)
+    }
+
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Config(qualifiers = "w960dp-h540dp-land-television-xhdpi")
+    @Test fun aSongsLyricsFillTheTvStage() = lyricsFollowAndSeek(playSong(tv = true), "1918-tv")
+
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Config(qualifiers = "sw412dp-w915dp-h412dp-land-xhdpi")
+    @Test fun aSongsLyricsFillThePhonesFullScreen() = lyricsFollowAndSeek(playSong(tv = false), "1918-phone")
 
     @Test fun aStationPlaysOnItsLitStageWithItsCardAndEveryControl() {
         val player = play(station, session)

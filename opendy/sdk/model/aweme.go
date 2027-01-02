@@ -12,6 +12,7 @@ type Aweme struct {
 	Collected  bool        `json:"collected,omitempty"`
 	Digged     bool        `json:"digged,omitempty"`
 	RiskNotice string      `json:"risk_notice,omitempty"` // the notice shown under the caption, as 作者声明：内容由 AI 生成
+	IPLabel    string      `json:"ip_label,omitempty"`    // the region shown as where it was posted from (IP属地), as 广东
 	Author     User        `json:"author"`
 	Video      *Video      `json:"video,omitempty"`
 	Music      *Music      `json:"music,omitempty"`

@@ -5,6 +5,7 @@ import dev.margbug.mydouyin.tv.ui.runMain
 import android.app.Notification
 import android.app.NotificationManager
 import android.content.Intent
+import android.view.KeyEvent
 import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
@@ -55,6 +56,7 @@ import kotlinx.serialization.encodeToString
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -254,6 +256,51 @@ class PhoneAudioSessionTest {
             lane.stop()
             controller.destroy()
         }
+    }
+
+    /** #1999: a Bluetooth headset pauses and plays the video on screen, live rooms too; a TV keeps its remote's keys. */
+    @Test fun aHeadsetPausesAndPlaysTheVideoOnScreen() {
+        val vm = feedVm()
+        val fake = FakePlayer(playWhenReady = true)
+        val listener = PlaybackController::class.java.getDeclaredField("listener").apply { isAccessible = true }.get(vm.playback) as Player.Listener
+        fun press(key: Int) {
+            compose.runMain {
+                val session = checkNotNull(vm.mediaKeys.session) { "no session takes the headset's keys" }
+                val down = Intent(Intent.ACTION_MEDIA_BUTTON).putExtra(Intent.EXTRA_KEY_EVENT, KeyEvent(KeyEvent.ACTION_DOWN, key))
+                // Where the system hands the session a Bluetooth headset's key.
+                android.media.session.MediaSession::class.java.declaredMethods.first { it.name == "dispatchMediaButton" }
+                    .apply { isAccessible = true }
+                    .invoke(session, android.media.session.MediaSessionManager.RemoteUserInfo("com.android.bluetooth", 1, 1002), down)
+            }
+            // A single press of the one button waits out a possible double press.
+            ShadowLooper.idleMainLooper(1, java.util.concurrent.TimeUnit.SECONDS)
+        }
+        fun show(session: PlaySession) = compose.runMain {
+            vm.playback.applyOpenedState(session, PlayRequest(session.source, session.id))
+            listener.onPlayWhenReadyChanged(true, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
+        }
+        compose.runMain { attach(vm.playback, fake.proxy) }
+        for (session in listOf(douyin("d0"), douyin("live").copy(isLive = true), douyin("film").copy(source = Mode.TVBOX))) {
+            fake.playWhenReady = true
+            show(session)
+            press(KeyEvent.KEYCODE_MEDIA_PAUSE)
+            assertFalse("${session.id} went on playing", fake.playWhenReady)
+            press(KeyEvent.KEYCODE_MEDIA_PLAY)
+            assertTrue("${session.id} stayed paused", fake.playWhenReady)
+            show(session)
+            for (key in listOf(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_HEADSETHOOK)) {
+                val was = fake.playWhenReady
+                press(key)
+                assertEquals("${session.id} on key $key", !was, fake.playWhenReady)
+            }
+        }
+
+        compose.runMain { vm.setTouchRouting(false) }
+        assertNull("a TV has none", vm.mediaKeys.session)
+        compose.runMain { vm.setTouchRouting(true) }
+        assertNotNull(vm.mediaKeys.session)
+        compose.runMain { vm.playback.close() }
+        assertNull("nothing is on", vm.mediaKeys.session)
     }
 
     @Test fun withAutoplayOffASingleShortLoopsOnThePhoneWhileADramaMovesOn() {

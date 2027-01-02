@@ -61,11 +61,11 @@ const H5EInstall = `(async () => {
     const host = 'https://tv.cctv.com';
     for (const nal of nals) {
       const len = nal.length;
-      const d = mod._jsmalloc(len + host.length + 64);
+      const d = mod._jsmalloc(len + host.length + 65536);
       if (!d) throw new Error('cctv h5e: jsmalloc failed');
       mod.HEAPU8.set(nal, d);
       for (let i = 0; i < host.length; i++) mod.HEAPU8[d + len + i] = host.charCodeAt(i);
-      for (let i = len + host.length; i < len + host.length + 64; i++) mod.HEAPU8[d + i] = 0;
+      for (let i = len + host.length; i < len + host.length + 65536; i++) mod.HEAPU8[d + i] = 0;
       const tagv = mod._CNTV_UpdatePlayer(tagPtr) >>> 0;
       const hex = tagv.toString(16).padStart(8, '0');
       for (let i = 0; i < hex.length; i++) {

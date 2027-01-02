@@ -40,25 +40,29 @@ var imageProxy netproxy.Resolver
 
 // imageClient fetches overseas covers through the configured/system proxy.
 // The proxy resolves the host, so each hop's address is checked before it.
-var imageClient = &http.Client{Timeout: 20 * time.Second, Transport: netproxy.NewTransport(imageProxy.Proxy), CheckRedirect: checkImageRedirect}
+var imageClient = &http.Client{Timeout: 20 * time.Second, Transport: newImageChainTransport(netproxy.NewTransport(imageProxy.Proxy)), CheckRedirect: checkImageRedirect}
+
+// directImageBase dials only public addresses it checked; imageChainTransport
+// wraps it for requests and for the CA's AIA address.
+var directImageBase = publicImageTransport()
 
 // directImageClient fetches domestic covers directly without routing through
 // an overseas or system proxy. It dials only the public addresses it checked.
-var directImageClient = &http.Client{Timeout: 20 * time.Second, Transport: publicImageTransport(), CheckRedirect: checkImageRedirect}
+var directImageClient = &http.Client{Timeout: 20 * time.Second, Transport: newImageChainTransport(directImageBase), CheckRedirect: checkImageRedirect}
 
 // configuredOriginDirectTransport dials plugin-authorized origins directly,
 // pinning resolved addresses (admitting LAN/Tailscale only for authorized hosts
 // while still rejecting cloud metadata, link-local, unspecified, and multicast).
-var configuredOriginDirectTransport = configuredOriginImageTransport()
+var configuredOriginDirectTransport = newImageChainTransport(configuredOriginImageTransport())
 
 // configuredOriginProxyTransport routes external plugin-authorized origins
 // through imageProxy while automatically bypassing proxy for LAN/Tailscale hosts.
-var configuredOriginProxyTransport = netproxy.NewTransport(func(req *http.Request) (*url.URL, error) {
+var configuredOriginProxyTransport = newImageChainTransport(netproxy.NewTransport(func(req *http.Request) (*url.URL, error) {
 	if req != nil && req.URL != nil && plugin.IsLANOrTailscaleHost(req.URL.Hostname()) {
 		return nil, nil
 	}
 	return imageProxy.Proxy(req)
-})
+}))
 
 const maxImageRedirects = 5
 

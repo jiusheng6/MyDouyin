@@ -59,6 +59,43 @@ final class DouyinPosted1467Tests: XCTestCase {
         XCTAssertTrue(rail())
     }
 
+    /// #1966: the date as 小红书 and the Android app put it, by the calendar.
+    func testTheDateIsSaidAsHowLongAgoForFiveDays() throws {
+        let zone = try XCTUnwrap(TimeZone(identifier: "Asia/Shanghai"))
+        let format = DateFormatter()
+        format.locale = Locale(identifier: "en_US_POSIX")
+        format.timeZone = zone
+        format.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        for (at, now, want) in [
+            ("2026-07-10 12:00:00", "2026-07-10 12:00:59", "刚刚"),
+            ("2026-07-10 12:00:00", "2026-07-10 12:59:59", "59 分钟前"),
+            ("2026-07-10 00:00:00", "2026-07-10 23:59:59", "23 小时前"),
+            ("2026-07-09 23:50:00", "2026-07-10 00:10:00", "20 分钟前"),
+            ("2026-07-09 23:50:00", "2026-07-10 00:50:00", "昨天 23:50"),
+            ("2026-07-08 23:59:59", "2026-07-10 00:00:00", "2 天前"),
+            ("2026-07-05 00:00:00", "2026-07-10 23:59:59", "5 天前"),
+            ("2026-07-04 23:59:59", "2026-07-10 00:00:00", "07-04"),
+            ("2026-12-31 19:42:00", "2027-01-01 03:11:00", "昨天 19:42"),
+            ("2026-12-29 08:00:00", "2027-01-01 03:07:00", "3 天前"),
+            ("2026-12-26 08:00:00", "2027-01-01 03:07:00", "2026-12-26"),
+            ("2026-07-10 12:05:00", "2026-07-10 12:00:00", "刚刚"),
+            ("2026-07-12 12:00:00", "2026-07-10 12:00:00", "07-12"),
+        ] {
+            let text = MediaFormat.postedAgo(try XCTUnwrap(format.date(from: at)), now: try XCTUnwrap(format.date(from: now)), timeZone: zone)
+            XCTAssertEqual(text, want, "\(at) seen at \(now)")
+        }
+    }
+
+    /// The card says it from the start, and the session of a card without a date once it comes.
+    func testRecentVideosSayHowLongAgo() async throws {
+        let at = Int(Date().timeIntervalSince1970) - 3 * 86_400
+        let fromCard = try await authorLine(cardExtra: ["pubTime": .string("2024-05-03"), "publishedAt": .int(at), "ipLabel": .string("浙江")], posted: "")
+        XCTAssertEqual(fromCard, "@作者 · 3 天前 · 浙江")
+        let fromSession = try await authorLine(cardExtra: [:], posted: #","pubTime":"2024-05-03","publishedAt":\#(at),"ipLabel":"浙江""#)
+        XCTAssertEqual(fromSession, "@作者 · 3 天前 · 浙江")
+        if let page = window?.shown(UICollectionViewCell.self).first { await saveShot(page, "1966-ios-three-days") }
+    }
+
     func testNothingFollowsAnUndatedVideo() async throws {
         let line = try await authorLine(cardExtra: [:], posted: "")
         XCTAssertEqual(line, "@作者")

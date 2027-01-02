@@ -98,6 +98,7 @@ const (
 	actLater
 	actAutoNext
 	actDanmaku
+	actPip
 	actHGComments
 	actBoss
 	actNotInterested
@@ -260,7 +261,11 @@ var keyActions = [actCount]keyAction{
 	}},
 	actComments: {"comments", scopeDouyin, "打开/关闭评论", key1(ui.KeyX), func(a *app, s *slot) {
 		if s.v.Live != nil {
-			a.toggleLiveChat()
+			if a.livePreviews(a.cur(), s) {
+				a.enterLiveRoom(s)
+			} else {
+				a.toggleLiveChat()
+			}
 			return
 		}
 		if a.isTikTok() && a.sheet != nil {
@@ -312,6 +317,8 @@ var keyActions = [actCount]keyAction{
 		}
 		a.toast = onOff(a.dmShows(a.shortMode()), "已开启弹幕", "已关闭弹幕")
 	}},
+	// Douyin's web player's key (#2036).
+	actPip: {"pip", scopeDouyin, "打开小窗 / 回到主窗口", key1(ui.KeyU), func(a *app, _ *slot) { togglePip(a) }},
 	// Shift+M as B 站's 静音, whose scope this one's leaves (#980).
 	actVideoMute:     {"videoMute", scopeAudio, "临时单视频 / 单音频静音（切换视频自动恢复）", []keyCombo{{ui.Shift, ui.KeyM}}, func(a *app, s *slot) { a.toggleActiveVideoMute(s) }},
 	actTabMute:       {"tabMute", scopeWindow, "静音 / 取消静音当前标签页（不影响其它标签页）", nil, nil},
@@ -521,7 +528,7 @@ var keyGroups = []struct {
 		{onOff(runtime.GOOS == "darwin", "⌘[ / ⌘]", "Ctrl + [ / ]"), "当前标签页后退 / 前进（另设快捷键见「窗口」的页面后退 / 前进）"},
 	}, []keyActionID{actBrowserMode, actBrowserNewTab, actBrowserCloseTab, actBrowserReopenTab, actBrowserOmnibox, actBrowserSwitcher, actBrowserSidebar, actBrowserNextTab, actBrowserPrevTab, actBrowserReload,
 		actBrowserTab1, actBrowserTab2, actBrowserTab3, actBrowserTab4, actBrowserTab5, actBrowserTab6, actBrowserTab7, actBrowserTab8, actBrowserTab9}},
-	{"抖音 / TikTok", []fixedKey{{refreshKeyName, "刷新推荐、精选、关注、直播等当前列表"}}, []keyActionID{actLike, actComments, actCommentFind, actCollect, actAuthor, actFollow, actLater, actDownload, actAutoNext, actDanmaku, actNotInterested, actRecommend}},
+	{"抖音 / TikTok", []fixedKey{{refreshKeyName, "刷新推荐、精选、关注、直播等当前列表"}}, []keyActionID{actLike, actComments, actCommentFind, actCollect, actAuthor, actFollow, actLater, actDownload, actAutoNext, actDanmaku, actPip, actNotInterested, actRecommend}},
 	{"本地视频", nil, []keyActionID{actLocalCategory, actLocalTrash}},
 	{"红果", nil, []keyActionID{actHGComments, actHGNextDrama, actHGFavorite, actHGEpisodes, actHGSeason, actHGDownload}},
 	{"哔哩哔哩", []fixedKey{{"F5", "刷新首页、动态等当前列表或搜索结果"}}, []keyActionID{
@@ -747,7 +754,7 @@ func resolveKeys(overrides map[string]string) keyBindings {
 		actBrowserSwitcher, actBrowserSidebar, actBrowserNextTab, actBrowserPrevTab, actBrowserReload,
 		actBrowserTab1, actBrowserTab2, actBrowserTab3, actBrowserTab4, actBrowserTab5, actBrowserTab6, actBrowserTab7, actBrowserTab8, actBrowserTab9,
 		actModeGroup1, actModeGroup2, actModeGroup3, actModeGroup4, actModeGroup5, actModeGroup6,
-		actWindowPin, actSeeThroughDown, actSeeThroughUp, actZoomIn, actZoomOut, actZoomReset, actPipThrough, actOpenSettings,
+		actWindowPin, actSeeThroughDown, actSeeThroughUp, actZoomIn, actZoomOut, actZoomReset, actPipThrough, actOpenSettings, actPip,
 	} {
 		act := keyActions[id]
 		if _, configured := overrides[act.id]; !configured {
@@ -1119,7 +1126,7 @@ func (a *app) focusSearch(c *ui.Context, mode appMode) {
 		}
 		box = &p.searchBox
 	}
-	if a.enlarged() {
+	if a.enlarged() && !(mode == modeBili && a.biliKeepsTopBar()) { // its field shows already (#1957)
 		if mode == modeLive {
 			a.liveExitFullScreen()
 		} else {
@@ -1145,31 +1152,73 @@ func anyKeyDown(c *ui.Context, combos []keyCombo) bool {
 // stepKeys runs step(-1) on 上一个's keys and step(1) on 下一个's: ↑ or W
 // and ↓ or S by default, as Douyin's web player has them, though its list
 // under ? leaves the letters out. Callers register it only while no text
-// field, menu or dialog takes the keys (#973).
-func (a *app) stepKeys(c *ui.Context, step func(d int)) {
-	override := a.pluginUpDownOverrideFor(a.activePlugin())
-	if !a.mode.isPlugin() {
-		override = pluginInputDefault
-	}
+// field, menu or dialog takes the keys (#973). upDown is what the bare arrows do
+// instead; step may be nil where they only turn the sound.
+func (a *app) stepKeys(c *ui.Context, upDown pluginInputMode, step func(d int)) {
 	for _, s := range [...]struct {
 		id keyActionID
 		d  int
 	}{{actPrev, -1}, {actNext, 1}} {
 		for _, k := range a.bound(s.id).combos {
-			if override == pluginInputVolume && k.mods == 0 && (k.key == ui.KeyUp || k.key == ui.KeyDown) {
+			if step == nil || upDown == pluginInputVolume && k.mods == 0 && (k.key == ui.KeyUp || k.key == ui.KeyDown) {
 				continue
 			}
 			c.OnShortcut(k.mods, k.key, func() { step(s.d) })
 		}
 	}
-	switch override {
+	switch upDown {
 	case pluginInputStep:
 		c.OnShortcut(0, ui.KeyUp, func() { step(-1) })
 		c.OnShortcut(0, ui.KeyDown, func() { step(1) })
 	case pluginInputVolume:
-		c.OnShortcut(0, ui.KeyUp, a.onKey(c, actVolumeUp, func() { a.nudgeVolume(a.volumeKeyDelta()) }))
-		c.OnShortcut(0, ui.KeyDown, a.onKey(c, actVolumeDown, func() { a.nudgeVolume(-a.volumeKeyDelta()) }))
+		a.arrowVolumeKeys(c, a.nudgeVolume)
 	}
+}
+
+// pluginUpDown is what the user or the plugin showing has ↑/↓ do.
+func (a *app) pluginUpDown() pluginInputMode {
+	if !a.mode.isPlugin() {
+		return pluginInputDefault
+	}
+	return a.pluginUpDownOverrideFor(a.activePlugin())
+}
+
+// upDownMode is what ↑/↓ do in the main window. Over a long video or a live
+// room they turn the sound, as the wheel over its picture does (#1953), and W
+// and S step its episodes; over the short videos, 刷剧 and a social plugin's
+// posts they step.
+func (a *app) upDownMode() pluginInputMode {
+	if m := a.pluginUpDown(); m != pluginInputDefault || a.arrowsRebound() {
+		return m
+	}
+	p := a.activePlugin()
+	if a.biliPlaying() || a.biliLivePlaying() || a.ytPlaying() || a.rrPlaying() || a.tvPlaying() || a.tvLivePlaying() ||
+		a.pluginPlaying() && !pluginIsSocialFeed(p) && !pluginIsFeed(p) {
+		return pluginInputVolume
+	}
+	return pluginInputDefault
+}
+
+// arrowsRebound reports whether the user chose in 快捷键 what ↑ or ↓ does:
+// gave one to another action, or changed 上一个 / 下一个 and left it there.
+func (a *app) arrowsRebound() bool {
+	for _, k := range []keyCombo{{0, ui.KeyUp}, {0, ui.KeyDown}} {
+		if a.customKey(k) {
+			return true
+		}
+		for _, id := range []keyActionID{actPrev, actNext} {
+			if b := a.bound(id).combos; slices.Contains(b, k) && !slices.Equal(b, keyActions[id].keys) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// arrowVolumeKeys has ↑/↓ turn the sound by nudge.
+func (a *app) arrowVolumeKeys(c *ui.Context, nudge func(float64)) {
+	c.OnShortcut(0, ui.KeyUp, a.onKey(c, actVolumeUp, func() { nudge(a.volumeKeyDelta()) }))
+	c.OnShortcut(0, ui.KeyDown, a.onKey(c, actVolumeDown, func() { nudge(-a.volumeKeyDelta()) }))
 }
 
 // defaultBoostRate is what a held → plays at when unconfigured, and boostRates
@@ -1390,7 +1439,8 @@ func (a *app) seekStart() {
 // full screen in the main window, minimized behind it.
 var pipActs = map[keyActionID]bool{
 	actVolumeUp: true, actVolumeDown: true, actSpeedUp: true, actSpeedDown: true, actSpeedReset: true,
-	actClear: true, actDanmaku: true, actAutoNext: true, actVideoMute: true, actHGNextDrama: true,
+	actClear: true, actDanmaku: true, actPip: true, actAutoNext: true, actVideoMute: true, actHGNextDrama: true,
+	actRotateVideo: true, actResetRotation: true, actMirrorH: true, actMirrorV: true,
 	actBiliDanmaku: true, actBiliMute: true, actBiliPrev: true, actBiliNext: true, actBiliAutoNext: true,
 }
 
@@ -1920,13 +1970,13 @@ func (a *app) seekLabel(sign int) string {
 	return fmt.Sprintf("+%d秒", seekStepOf(a.seekStepSec))
 }
 
-// Detached players also use ↑/↓. In the grid and PiP the arrows navigate.
+// volumeKeys has the volume keys turn the sound by nudge, and ↑/↓ with arrows.
+// In 小窗 the arrows go through the videos.
 func (a *app) volumeKeys(c *ui.Context, arrows bool, nudge func(float64)) {
 	up := a.onKey(c, actVolumeUp, func() { nudge(a.volumeKeyDelta()) })
 	down := a.onKey(c, actVolumeDown, func() { nudge(-a.volumeKeyDelta()) })
 	if arrows {
-		c.OnShortcut(0, ui.KeyUp, up)
-		c.OnShortcut(0, ui.KeyDown, down)
+		a.arrowVolumeKeys(c, nudge)
 	}
 	for _, k := range a.bound(actVolumeUp).combos {
 		c.OnShortcut(k.mods, k.key, up)

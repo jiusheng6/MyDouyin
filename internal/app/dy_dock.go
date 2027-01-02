@@ -471,10 +471,10 @@ func (a *app) dyDockSettings(c *ui.Context, s *settingsUI) {
 }
 
 func (l *dockLayout) settings(c *ui.Context, s *settingsUI, key, title, note string, availPages []string, leaveHidden func(string)) {
-	s.group(title, func() { l.rows(c, s, key, note, availPages, leaveHidden) })
+	s.group(title, func() { l.rows(c, s, key, "重置侧栏", note, availPages, leaveHidden) })
 }
 
-func (l *dockLayout) rows(c *ui.Context, s *settingsUI, key, note string, availPages []string, leaveHidden func(string)) {
+func (l *dockLayout) rows(c *ui.Context, s *settingsUI, key, reset, note string, availPages []string, leaveHidden func(string)) {
 	ord := l.ordered()
 	lastPageShown := l.visiblePageCount(availPages) <= 1
 	for i, id := range ord {
@@ -500,7 +500,7 @@ func (l *dockLayout) rows(c *ui.Context, s *settingsUI, key, note string, availP
 		})
 	}
 	if order, hidden := l.names(); order != nil || hidden != nil {
-		s.row("重置侧栏", note, func() {
+		s.row(reset, note, func() {
 			if ui.Button(c.Key(key+"-reset"), tl("恢复默认")).Clicked() {
 				l.reset()
 			}

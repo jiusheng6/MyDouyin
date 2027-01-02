@@ -56,6 +56,8 @@ final class CommentsSheetController: UIViewController {
         var errorMessage: String?
         var verifyChallenge: CoreVerifyChallenge?
         var loadedOnce: Bool = false
+        /// The first page's `canLike`; without it the hearts only count.
+        var canLike: Bool = false
         var replyCursorByParent: [String: String] = [:]
         var replyHasMoreByParent: [String: Bool] = [:]
         var replyVerifyByParent: [String: CoreVerifyChallenge] = [:]
@@ -808,6 +810,7 @@ final class CommentsSheetController: UIViewController {
                 next.nextCursor = page.nextCursor
                 next.hasMore = page.hasMore && !page.nextCursor.isEmpty
                 next.loadedOnce = true
+                if reset { next.canLike = page.canLike }
                 if page.totalCount > 0 {
                     next.totalCount = page.totalCount
                 } else if reset, next.totalCount == 0 {
@@ -980,26 +983,44 @@ final class CommentsSheetController: UIViewController {
         }
     }
 
-    private func toggleLike(commentId: String) {
-        var state = currentState
-        guard let idx = state.comments.firstIndex(where: { $0.id == commentId }) else { return }
-        state.comments[idx].liked.toggle()
-        state.comments[idx].likeCount = max(0, state.comments[idx].likeCount + (state.comments[idx].liked ? 1 : -1))
-        currentState = state
+    /// A heart flips at once; the site's refusal flips it back.
+    private func toggleLike(commentId: String, replyId: String? = nil) {
+        let scope = activeScope
+        guard let item = scopes[scope]?.comments.first(where: { $0.id == commentId }) else { return }
+        let reply = item.replies.first { $0.id == replyId }
+        guard replyId == nil || reply != nil else { return }
+        let liked = !(reply?.liked ?? item.liked)
+        setLiked(liked, commentId: commentId, replyId: replyId, in: scope)
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        reloadCommentRow(commentId)
+        guard let repository = store.coreRepository else { return }
+        Task { [weak self, card, episode = episodeId(for: scope)] in
+            do {
+                try await repository.likeComment(
+                    on: card, episodeId: episode, commentId: replyId ?? commentId, like: liked, reply: replyId != nil
+                )
+            } catch {
+                guard let self else { return }
+                self.setLiked(!liked, commentId: commentId, replyId: replyId, in: scope)
+                ToastPresenter.show(PlaybackEngine.interactionFailure(error, source: card.source), in: self)
+            }
+        }
     }
 
-    private func toggleReplyLike(commentId: String, replyId: String) {
-        var state = currentState
-        guard let cIdx = state.comments.firstIndex(where: { $0.id == commentId }),
-              let rIdx = state.comments[cIdx].replies.firstIndex(where: { $0.id == replyId }) else { return }
-        state.comments[cIdx].replies[rIdx].liked.toggle()
-        let delta = state.comments[cIdx].replies[rIdx].liked ? 1 : -1
-        state.comments[cIdx].replies[rIdx].likeCount = max(0, state.comments[cIdx].replies[rIdx].likeCount + delta)
-        currentState = state
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        reloadCommentRow(commentId)
+    private func setLiked(_ liked: Bool, commentId: String, replyId: String?, in scope: CommentScope) {
+        guard var state = scopes[scope], let index = state.comments.firstIndex(where: { $0.id == commentId }) else { return }
+        let step = liked ? 1 : -1
+        if let replyId {
+            guard let r = state.comments[index].replies.firstIndex(where: { $0.id == replyId }),
+                  state.comments[index].replies[r].liked != liked else { return }
+            state.comments[index].replies[r].liked = liked
+            state.comments[index].replies[r].likeCount = max(0, state.comments[index].replies[r].likeCount + step)
+        } else {
+            guard state.comments[index].liked != liked else { return }
+            state.comments[index].liked = liked
+            state.comments[index].likeCount = max(0, state.comments[index].likeCount + step)
+        }
+        scopes[scope] = state
+        if scope == activeScope { reloadCommentRow(commentId) }
     }
 
     private func reloadCommentRow(_ commentId: String) {
@@ -1237,6 +1258,7 @@ extension CommentsSheetController: UITableViewDataSource, UITableViewDelegate {
             source: card.source,
             accent: accentColor,
             canReply: showsCompose,
+            canLike: state.canLike || store.usesMockData,
             isCollapsed: isCollapsed,
             isLoadingReplies: isLoadingReplies,
             canExpandMore: canExpandMore,
@@ -1252,7 +1274,7 @@ extension CommentsSheetController: UITableViewDataSource, UITableViewDelegate {
                 self.setReplyTarget(ReplyTarget(parent: item, replyToReplyId: reply.id, recipientName: reply.author))
             },
             onToggleLike: { [weak self] in self?.toggleLike(commentId: item.id) },
-            onToggleReplyLike: { [weak self] replyId in self?.toggleReplyLike(commentId: item.id, replyId: replyId) },
+            onToggleReplyLike: { [weak self] replyId in self?.toggleLike(commentId: item.id, replyId: replyId) },
             onTranslate: { [weak self] id, text in
                 guard let self else { return }
                 self.translations.toggle(id, text: text, source: self.card.source, repository: self.store.coreRepository)
@@ -1554,6 +1576,7 @@ private final class DouyinCommentCell: UITableViewCell {
         source: ModeID,
         accent: UIColor,
         canReply: Bool,
+        canLike: Bool,
         isCollapsed: Bool,
         isLoadingReplies: Bool,
         canExpandMore: Bool,
@@ -1616,7 +1639,7 @@ private final class DouyinCommentCell: UITableViewCell {
 
         translateButton.isHidden = !item.translatable
         translateButton.show(translations[item.id])
-        configureHeartButton(likeButton, liked: item.liked, count: item.likeCount, iconSize: 13)
+        configureHeartButton(likeButton, liked: item.liked, count: item.likeCount, iconSize: 13, canLike: canLike)
 
         // Flat inline replies
         replyImageLoaders.forEach { $0.cancel() }
@@ -1625,7 +1648,7 @@ private final class DouyinCommentCell: UITableViewCell {
         let visibleReplies = isCollapsed ? [] : orderReplyRows(item.replies)
         repliesContainerStack.isHidden = visibleReplies.isEmpty
         for row in visibleReplies {
-            repliesContainerStack.addArrangedSubview(makeReplyRow(row.reply, parentId: item.id, canReply: canReply, depth: row.depth))
+            repliesContainerStack.addArrangedSubview(makeReplyRow(row.reply, parentId: item.id, canReply: canReply, canLike: canLike, depth: row.depth))
         }
 
         let showVerify = verifyChallenge != nil && !isLoadingReplies
@@ -1700,7 +1723,7 @@ private final class DouyinCommentCell: UITableViewCell {
         )
     }
 
-    private func makeReplyRow(_ reply: CommentReplyItem, parentId itemId: String, canReply: Bool, depth: Int = 0) -> UIView {
+    private func makeReplyRow(_ reply: CommentReplyItem, parentId itemId: String, canReply: Bool, canLike: Bool, depth: Int = 0) -> UIView {
         let row = ReplyRowControl()
         row.allowsRowTap = false
         let subAvatar = AvatarBadgeView()
@@ -1806,7 +1829,7 @@ private final class DouyinCommentCell: UITableViewCell {
         let subLikeBtn = UIButton(type: .custom)
         subLikeBtn.contentEdgeInsets = UIEdgeInsets(top: 2, left: 6, bottom: 2, right: 0)
         subLikeBtn.translatesAutoresizingMaskIntoConstraints = false
-        configureHeartButton(subLikeBtn, liked: reply.liked, count: reply.likeCount, iconSize: 12)
+        configureHeartButton(subLikeBtn, liked: reply.liked, count: reply.likeCount, iconSize: 12, canLike: canLike)
         let replyId = reply.id
         subLikeBtn.addAction(UIAction { [weak self] _ in self?.onToggleReplyLike?(replyId) }, for: .touchUpInside)
 
@@ -1863,7 +1886,12 @@ private final class DouyinCommentCell: UITableViewCell {
         return row
     }
 
-    private func configureHeartButton(_ button: UIButton, liked: Bool, count: Int, iconSize: CGFloat) {
+    private func configureHeartButton(_ button: UIButton, liked: Bool, count: Int, iconSize: CGFloat, canLike: Bool) {
+        button.isUserInteractionEnabled = canLike
+        button.accessibilityTraits = canLike ? .button : .staticText
+        button.accessibilityLabel = canLike ? (liked ? "取消点赞" : "点赞") : "获赞"
+        button.accessibilityValue = "\(count)"
+        button.isHidden = !canLike && count == 0
         let activeRed = UIColor(hex: 0xFE2C55)
         let ink = liked ? activeRed : Theme.textTertiary.resolvedColor(with: traitCollection)
         let attr = NSMutableAttributedString()

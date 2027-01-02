@@ -108,7 +108,7 @@ internal fun WebDavSyncSection(
         if (LocalIsTv.current) Text("电视没有系统文件选择器时，可使用下方 WebDAV 同步。", style = MaterialTheme.typography.bodySmall, color = colors.dim)
         Text("坚果云 / WebDAV 自动同步", Modifier.padding(top = 8.dp), style = MaterialTheme.typography.titleMedium, color = colors.text)
         Text("电脑、手机和电视填同一个地址、目录和账号口令。开启后，启动、回到前台和内容变动时自动比对，只传有变化的部分：登录账号（含抖音）、观看记录、收藏、书架和设置，全部用口令加密。", style = MaterialTheme.typography.bodySmall, color = colors.dim)
-        Text("坚果云：用户名是账号邮箱，密码要在坚果云网页「账户信息 → 安全选项 → 第三方应用管理」里生成应用密码。", style = MaterialTheme.typography.bodySmall, color = colors.dim)
+        Text("坚果云：用户名是账号邮箱，密码要在坚果云网页「账户信息 / 安全选项 / 第三方应用管理」里生成应用密码。", style = MaterialTheme.typography.bodySmall, color = colors.dim)
         button("填入坚果云地址") { url = "https://dav.jianguoyun.com/dav/" }
         WebDavField("地址", url, "https://dav.jianguoyun.com/dav/MyDouyin/", colors, KeyboardType.Uri) { url = it }
         WebDavField("目录", dir, "留空，或和电脑上填的一样", colors) { dir = it }

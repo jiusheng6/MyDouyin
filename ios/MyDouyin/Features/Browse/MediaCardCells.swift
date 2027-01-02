@@ -905,6 +905,15 @@ extension MediaCard {
         return isLive ? .live : .offline
     }
 
+    private var liveRoomState: String? { source == .live ? extra["state"]?.stringValue : nil }
+
+    /// A MyLive room the core says is off the air; one it could not ask about is not known to be (#1958).
+    var liveRoomOffAir: Bool { liveRoomState == "offline" }
+
+    /// Whether a MyLive room is followed here, rather than only by the account signed in to its platform; nil for a card
+    /// that does not say, as of 观看历史.
+    var liveRoomFollowed: Bool? { liveRoomState == nil ? nil : extra["followed"]?.boolValue == true }
+
     /// Platform label for a live room card's top-right tag when `categoryTag` is empty.
     var livePlatformTag: String? {
         let category = categoryTag.trimmingCharacters(in: .whitespacesAndNewlines)

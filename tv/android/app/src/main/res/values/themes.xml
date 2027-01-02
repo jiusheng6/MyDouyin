@@ -5,4 +5,13 @@
         <item name="android:colorBackground">@android:color/black</item>
         <item name="android:windowNoTitle">true</item>
     </style>
+
+    <!-- See-through: only the dialogs plugins open on it show (core/SpiderActivity.kt). -->
+    <style name="Theme.MyDouyinTV.Spider" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowAnimationStyle">@null</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+    </style>
 </resources>

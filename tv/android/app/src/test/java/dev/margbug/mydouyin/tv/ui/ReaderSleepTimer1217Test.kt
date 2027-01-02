@@ -33,6 +33,7 @@ import okhttp3.mockwebserver.SocketPolicy
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -171,6 +172,8 @@ class ReaderSleepTimer1217Test {
         val wakeLock = AppViewModel::class.java.getDeclaredField("readerAudioWakeLock").apply { isAccessible = true }.get(vm) as PowerManager.WakeLock
         assertTrue("the processor stays up for the next chapter's request", wakeLock.isHeld)
 
+        compose.runMain { vm.setTouchRouting(true) }
+        assertNotNull("a headset can pause 听书 on a phone (#1999)", vm.mediaKeys.session)
         compose.runMain { vm.stopReaderAudio() }
         compose.awaitMain { app.nextStoppedService != null }
         assertFalse(wakeLock.isHeld)

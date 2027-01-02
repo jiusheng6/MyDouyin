@@ -87,6 +87,12 @@ func TestAndroidSpiderKeepsFailureReason(t *testing.T) {
 	if works, failed := c.AndroidSite(site); works || failed {
 		t.Fatalf("loading site: works %v, failed %v", works, failed)
 	}
+	// A code nobody scanned: the next play shows another.
+	reply = `{"code":1,"stage":"scan","error":"scan"}`
+	home("scan", "scan")
+	if _, failed := c.AndroidSite(site); failed {
+		t.Fatal("unscanned site: failed")
+	}
 	reply = `{"code":1,"stage":"init","error":"java.lang.NoSuchMethodError"}`
 	home("init", "java.lang.NoSuchMethodError")
 	before := calls

@@ -188,6 +188,8 @@ import dev.margbug.mydouyin.tv.ui.Load
 import dev.margbug.mydouyin.tv.ui.LocalCoverUrl
 import dev.margbug.mydouyin.tv.ui.LocalImageLoader
 import dev.margbug.mydouyin.tv.ui.LocalIsTv
+import dev.margbug.mydouyin.tv.ui.LocalUiSize
+import dev.margbug.mydouyin.tv.ui.OwnTextSize
 import dev.margbug.mydouyin.tv.ui.LocalTouchLayout
 import dev.margbug.mydouyin.tv.ui.TouchLayout
 import dev.margbug.mydouyin.tv.ui.PillButton
@@ -196,6 +198,8 @@ import dev.margbug.mydouyin.tv.ui.VideoDownload
 import dev.margbug.mydouyin.tv.ui.WATCHED_LABEL
 import dev.margbug.mydouyin.tv.ui.replyThreadKey
 import dev.margbug.mydouyin.tv.ui.ShortDrawerTab
+import dev.margbug.mydouyin.tv.ui.phone.mixEpisode
+import dev.margbug.mydouyin.tv.ui.phone.mixEpisodeMeta
 import dev.margbug.mydouyin.tv.ui.SleepTimerPreset
 import dev.margbug.mydouyin.tv.ui.SleepTimerState
 import dev.margbug.mydouyin.tv.ui.StatusMessage
@@ -215,7 +219,7 @@ import dev.margbug.mydouyin.tv.ui.phone.PhoneLongPlayerScreen
 import dev.margbug.mydouyin.tv.ui.phone.PhoneShortFeedScreen
 import dev.margbug.mydouyin.tv.ui.phone.ShortStageSlots
 import dev.margbug.mydouyin.tv.ui.phone.hasSkip
-import dev.margbug.mydouyin.tv.ui.phone.shortPostedText
+import dev.margbug.mydouyin.tv.ui.phone.isAudioStation
 import dev.margbug.mydouyin.tv.ui.phone.skipSummary
 import dev.margbug.mydouyin.tv.ui.phone.stepsEpisodes
 import dev.margbug.mydouyin.tv.ui.theme.LocalAccent
@@ -624,7 +628,9 @@ fun LongPlayerScreen(vm: AppViewModel, state: RemoteState.LongPlayer) {
     }
     val pb = vm.playback
     val session = pb.session
-    val audio = audioStageInfo(session, vm.playOrigin, vm.sessionCoverUrl(session), pb.isPlaying, pb.buffering, pb.biliAudioOnly)
+    val song = session?.lyricsTrack != null && vm.currentPlayerCard().isAudioStation()
+    val audio = audioStageInfo(session, vm.playOrigin, vm.sessionCoverUrl(session), pb.isPlaying, pb.buffering, pb.biliAudioOnly, song)
+    val lyrics = rememberLyrics(vm, session.takeIf { audio != null })
     val root = remember { FocusRequester() }
     val phase = state.phase
     val overlayBlocking = vm.remote is RemoteState.Modal || vm.sleepTimer.state.isExpired
@@ -667,19 +673,29 @@ fun LongPlayerScreen(vm: AppViewModel, state: RemoteState.LongPlayer) {
                     if (vm.settings.subtitlesEnabled) EmbeddedSubtitleLayer(pb, vm.settings, Modifier.align(alignment).size(video))
                 } else {
                     val station = vm.currentPlayerCard()?.takeIf { session?.source?.id == "radio" }
-                    AudioPlayerStage(audio, vm.settings.oledPureBlack, Modifier.fillMaxSize()) {
+                    val words: (@Composable (Modifier) -> Unit)? =
+                        if (lyrics.isEmpty()) null else { m -> LyricsColumn(lyrics, pb, large = true, modifier = m) }
+                    AudioPlayerStage(audio, vm.settings.oledPureBlack, Modifier.fillMaxSize(), words) {
                         // The stage has no buttons to focus, so it names the key that reaches 本地收藏 (#1403).
                         if (station != null) KeyHint("菜单", vm.bookmarkLabel(station), onClick = vm::togglePlayerBookmark)
                     }
                 }
                 if (showFloatingDanmaku && !pb.biliAudioOnly) {
-                    DanmakuLayer(pb, vm.settings, state.live, Modifier.align(Alignment.TopCenter).padding(top = TvDims.overscanV))
+                    OwnTextSize { DanmakuLayer(pb, vm.settings, state.live, Modifier.align(Alignment.TopCenter).padding(top = TvDims.overscanV)) }
                 }
-                if (!pb.biliAudioOnly) SubtitleLayer(pb, vm.settings, Modifier.align(Alignment.BottomCenter).padding(bottom = if (phase == LongPhase.BottomDrawer) 230.dp else 64.dp, start = 96.dp, end = 96.dp))
+                val captionLift = if (phase == LongPhase.BottomDrawer) LocalUiSize.current.forText(230.dp) else 64.dp
+                if (!pb.biliAudioOnly && lyrics.isEmpty()) OwnTextSize {
+                    SubtitleLayer(pb, vm.settings, Modifier.align(Alignment.BottomCenter).padding(bottom = captionLift, start = 96.dp, end = 96.dp))
+                }
                 if (session == null) {
                     if (audio == null) StatusMessage("正在解析播放地址…", Modifier.align(Alignment.Center))
                 } else {
-                    if (pb.buffering && audio == null) Text("缓冲中…", color = TvColors.textDim, modifier = Modifier.align(Alignment.Center))
+                    if (pb.buffering && audio == null) {
+                        Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text("缓冲中…", color = TvColors.textDim)
+                            if (!chrome && !panelOpen) TvMediaInfo(pb)
+                        }
+                    }
                     pb.error?.let {
                         if (state.live && audio == null) {
                             LiveErrorOverlay(
@@ -758,6 +774,28 @@ fun LongPlayerScreen(vm: AppViewModel, state: RemoteState.LongPlayer) {
     }
 }
 
+@OptIn(UnstableApi::class)
+@Composable
+private fun TvMediaInfo(pb: PlaybackController) {
+    val player = pb.player ?: return
+    if (pb.switching || pb.error != null) return
+    val sessionId = pb.session?.sessionId
+    var info by remember(player, sessionId) { mutableStateOf("") }
+    LaunchedEffect(player, sessionId) {
+        while (true) {
+            info = tvMediaInfo(player.videoFormat, player.audioFormat)
+            delay(500)
+        }
+    }
+    if (info.isNotEmpty()) {
+        Text(
+            info, style = MaterialTheme.typography.titleSmall, color = Color.White, maxLines = 1,
+            modifier = Modifier.padding(top = 6.dp).background(Color(0x99000000), RoundedCornerShape(6.dp))
+                .padding(horizontal = 10.dp, vertical = 4.dp),
+        )
+    }
+}
+
 @Composable
 private fun rememberPlaybackPosition(pb: PlaybackController, sessionId: String): Long {
     var pos by remember { mutableLongStateOf(0L) }
@@ -833,9 +871,11 @@ internal fun audioStageInfo(
     isPlaying: Boolean,
     buffering: Boolean,
     biliAudioOnly: Boolean = false,
+    /** An audio plugin's song with lyrics (#1918). */
+    song: Boolean = false,
 ): AudioStageInfo? {
     val source = session?.source ?: origin?.source
-    if (!biliAudioOnly && source != Mode.XIMALAYA && source?.id != "radio") return null
+    if (!biliAudioOnly && !song && source != Mode.XIMALAYA && source?.id != "radio") return null
     val album = session?.title?.takeIf { it.isNotBlank() }
         ?: origin?.title?.takeIf { it.isNotBlank() }
         ?: if (source?.id == "radio") "网络电台" else source?.fallbackLabel.orEmpty()
@@ -846,7 +886,7 @@ internal fun audioStageInfo(
             .orEmpty()
     val episode = if (rawEp == album) "" else rawEp
     val author = (session?.author?.takeIf { it.isNotBlank() } ?: origin?.author.orEmpty())
-        .let { if (biliAudioOnly || it.isBlank()) it else "主播 · $it" }
+        .let { if (biliAudioOnly || song || it.isBlank()) it else "主播 · $it" }
     val status = when {
         session == null -> "正在解析音频…"
         buffering -> "缓冲中…"
@@ -873,7 +913,13 @@ internal fun audioStageInfo(
 internal const val TV_AUDIO_STAGE_TAG = "tv_audio_stage"
 
 @Composable
-private fun AudioPlayerStage(info: AudioStageInfo, oledPureBlack: Boolean, modifier: Modifier = Modifier, hint: @Composable () -> Unit = {}) {
+private fun AudioPlayerStage(
+    info: AudioStageInfo,
+    oledPureBlack: Boolean,
+    modifier: Modifier = Modifier,
+    lyrics: (@Composable (Modifier) -> Unit)? = null,
+    hint: @Composable () -> Unit = {},
+) {
     val coral = Color(0xFFF86442)
     BoxWithConstraints(modifier.testTag(TV_AUDIO_STAGE_TAG).background(Color(0xFF0A0706))) {
         if (!oledPureBlack && info.coverUrl.isNotEmpty()) {
@@ -899,7 +945,17 @@ private fun AudioPlayerStage(info: AudioStageInfo, oledPureBlack: Boolean, modif
             )
         }
         val wide = maxWidth >= 540.dp && maxHeight >= 300.dp
-        if (wide) {
+        if (lyrics != null) {
+            Row(
+                Modifier.fillMaxSize().padding(horizontal = TvDims.overscanH),
+                horizontalArrangement = Arrangement.spacedBy(40.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                AudioStageStack(info, minOf(212.dp, this@BoxWithConstraints.maxHeight * 0.36f), coral, Modifier.weight(0.38f), hint)
+                // Clear of the progress bar and key hints below.
+                lyrics(Modifier.weight(0.62f).fillMaxHeight().padding(top = TvDims.overscanV, bottom = 108.dp))
+            }
+        } else if (wide) {
             val artSize = minOf(188.dp, maxHeight * 0.36f).coerceAtLeast(112.dp)
             Row(
                 Modifier.align(Alignment.Center)
@@ -942,43 +998,46 @@ private fun AudioPlayerStage(info: AudioStageInfo, oledPureBlack: Boolean, modif
             }
         } else {
             val artSize = minOf(212.dp, maxWidth * 0.54f, maxHeight * 0.34f).coerceAtLeast(108.dp)
-            Column(
-                Modifier.align(Alignment.Center).safeDrawingPadding().padding(horizontal = 28.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                AudioArtworkCard(info.coverUrl, artSize, showVinyl = false)
-                AudioStatusRow(info, coral)
-                Text(
-                    info.albumTitle,
-                    style = MaterialTheme.typography.titleLarge,
-                    color = Color.White,
-                    textAlign = TextAlign.Center,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (info.episodeTitle.isNotEmpty()) {
-                    Text(
-                        info.episodeTitle,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = Color(0xFFFFD8C9),
-                        textAlign = TextAlign.Center,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                if (info.authorLine.isNotEmpty()) {
-                    Text(
-                        info.authorLine,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = TvColors.textDim,
-                        textAlign = TextAlign.Center,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
+            AudioStageStack(info, artSize, coral, Modifier.align(Alignment.Center).safeDrawingPadding().padding(horizontal = 28.dp))
         }
+    }
+}
+
+/** The artwork over its titles, centred. */
+@Composable
+private fun AudioStageStack(info: AudioStageInfo, artSize: Dp, coral: Color, modifier: Modifier, hint: @Composable () -> Unit = {}) {
+    Column(modifier, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        AudioArtworkCard(info.coverUrl, artSize, showVinyl = false)
+        AudioStatusRow(info, coral)
+        Text(
+            info.albumTitle,
+            style = MaterialTheme.typography.titleLarge,
+            color = Color.White,
+            textAlign = TextAlign.Center,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (info.episodeTitle.isNotEmpty()) {
+            Text(
+                info.episodeTitle,
+                style = MaterialTheme.typography.titleMedium,
+                color = Color(0xFFFFD8C9),
+                textAlign = TextAlign.Center,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (info.authorLine.isNotEmpty()) {
+            Text(
+                info.authorLine,
+                style = MaterialTheme.typography.bodyMedium,
+                color = TvColors.textDim,
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        hint()
     }
 }
 
@@ -1095,6 +1154,7 @@ private fun PlayerChrome(
             Text(s.title, style = MaterialTheme.typography.headlineSmall, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
             val sub = listOf(s.subtitle, s.author).filter { it.isNotEmpty() }.joinToString(" · ")
             if (sub.isNotEmpty()) Text(sub, style = MaterialTheme.typography.bodyMedium, color = TvColors.textDim)
+            if (!pb.isPlaying) TvMediaInfo(pb)
         }
         Column(
             Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(BottomScrim)
@@ -1941,7 +2001,7 @@ private fun TvShortFeed(vm: AppViewModel, state: RemoteState.ShortFeed) {
                     )
                     // Over the whole screen, not the narrow stage of a 9:16 video (#1017).
                     if (showFloatingDanmaku) {
-                        DanmakuLayer(pb, vm.settings, session?.isLive == true, Modifier.align(Alignment.TopCenter).padding(top = TvDims.overscanV))
+                        OwnTextSize { DanmakuLayer(pb, vm.settings, session?.isLive == true, Modifier.align(Alignment.TopCenter).padding(top = TvDims.overscanV)) }
                     }
 
                     FadingPanel(infoShown || docked, Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
@@ -1950,6 +2010,7 @@ private fun TvShortFeed(vm: AppViewModel, state: RemoteState.ShortFeed) {
                                 .padding(start = layout.edgeH, end = layout.edgeH, top = 40.dp, bottom = layout.edgeV + 10.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
+                            if (infoShown && !pb.isPlaying) TvMediaInfo(pb)
                             if (!cleanScreen) ShortInfo(vm, session)
                             if (docked) {
                                 ActionDock(vm, buttons, Modifier.weight(1f, fill = false), if (sidebarSupported) toggleLiveSidebar else null) {
@@ -2119,15 +2180,17 @@ private fun ShortVideoStage(
                 ),
             )
         }
-        SubtitleLayer(
-            pb, vm.settings,
-            Modifier.align(Alignment.BottomCenter)
-                .then(
-                    if (isTv) Modifier
-                    else Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal)),
-                )
-                .padding(bottom = subtitleInset, start = 12.dp, end = 12.dp),
-        )
+        OwnTextSize {
+            SubtitleLayer(
+                pb, vm.settings,
+                Modifier.align(Alignment.BottomCenter)
+                    .then(
+                        if (isTv) Modifier
+                        else Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal)),
+                    )
+                    .padding(bottom = subtitleInset, start = 12.dp, end = 12.dp),
+            )
+        }
         when (overlay) {
             ShortStageOverlay.NONE -> Unit
             ShortStageOverlay.SEAMLESS_LOADING -> {
@@ -2252,7 +2315,7 @@ private fun authorAvatarForPlayer(vm: AppViewModel, session: PlaySession?, card:
     return vm.client?.imageUrl(raw, src) ?: raw
 }
 
-/** [shortPostedText] with how long ago that was for the last month, "3天前 · 2026-12-20 · 广东" (#1792). */
+/** When and where a short video was posted, with how long ago that was for the last month, "3天前 · 2026-12-20 · 广东" (#1792). */
 internal fun tvPostedText(session: PlaySession, nowMs: Long = System.currentTimeMillis()): String {
     val day = SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).parse(session.pubTime, ParsePosition(0))
     val ago = when (val days = day?.let { (nowMs - it.time).floorDiv(DateUtils.DAY_IN_MILLIS) }) {
@@ -2261,7 +2324,7 @@ internal fun tvPostedText(session: PlaySession, nowMs: Long = System.currentTime
         in 2L..30L -> "${days}天前"
         else -> ""
     }
-    return listOf(ago, shortPostedText(session)).filter { it.isNotEmpty() }.joinToString(" · ")
+    return listOf(ago, session.pubTime, session.ipLabel).filter { it.isNotBlank() }.joinToString(" · ")
 }
 
 /** Who posted what plays and what it says, along the bottom of the TV feed (#736). */
@@ -2333,10 +2396,18 @@ private fun SideDrawer(vm: AppViewModel, s: PlaySession) {
     val tabs = remember(s.source, s.episodes.size, vm.playback.cues != null, relatedCount > 0) {
         shortDrawerTabs(s, vm.playback.cues != null, s.source == Mode.HONGGUO || relatedCount > 0)
     }
-    val activeTab = if (tabs.isNotEmpty()) {
-        vm.shortDrawerTab.takeIf { it in tabs } ?: tabs.first()
-    } else {
-        null
+    val mix = s.douyinMix
+    val mixList = mix?.takeIf { !it.active && vm.shortDrawerTab == ShortDrawerTab.MIX }
+    val activeTab = when {
+        mixList != null -> ShortDrawerTab.MIX
+        tabs.isNotEmpty() -> vm.shortDrawerTab.takeIf { it in tabs } ?: tabs.first()
+        else -> null
+    }
+    var mixAttempt by remember { mutableIntStateOf(0) }
+    var mixEpisodes by remember { mutableStateOf<Load<List<MediaCard>>>(Load.Loading) }
+    if (mixList != null) LaunchedEffect(mixList.id, mixAttempt) {
+        mixEpisodes = Load.Loading
+        mixEpisodes = vm.loadMix(mixList.id)
     }
     // ← walks left through the episode grid or tab row; only with nothing left of the focus does it close the drawer (#222).
     // A held ← stops at the edge instead of closing.
@@ -2355,14 +2426,13 @@ private fun SideDrawer(vm: AppViewModel, s: PlaySession) {
         Modifier
     }
     Column(Modifier.fillMaxSize().background(Color(0xE6101014), RoundedCornerShape(16.dp)).padding(16.dp).then(leftEdgeCloses)) {
-        val mix = s.douyinMix
-        if (mix != null) {
+        if (mix != null && mixList == null) {
             PillButton("从本集连播 · ${mix.name}", {
                 vm.switchRoute(mix.id)
                 vm.intent(UiIntent.PickedFromList)
             }, if (isTv) Modifier.focusRequester(first) else Modifier)
         }
-        if (tabs.size > 1) {
+        if (tabs.size > 1 && mixList == null) {
             LazyRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 contentPadding = PaddingValues(bottom = 12.dp),
@@ -2383,6 +2453,40 @@ private fun SideDrawer(vm: AppViewModel, s: PlaySession) {
             }
         }
         when {
+            mixList != null -> when (val shown = mixEpisodes) {
+                is Load.Ready -> {
+                    val cards = shown.value
+                    val playing = cards.indexOfFirst { it.id == s.id }
+                    Text(
+                        "${mixList.name} · 共 ${cards.size} 集",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = TvColors.text,
+                        maxLines = 1,
+                        overflow = TextOverflow.MiddleEllipsis,
+                        modifier = Modifier.padding(bottom = 10.dp),
+                    )
+                    LazyColumn(
+                        listModifier,
+                        state = rememberLazyListState((playing - 1).coerceAtLeast(0)),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        itemsIndexed(cards, key = { i, card -> "${card.id}:$i" }) { i, card ->
+                            RelatedWorkRow(
+                                card,
+                                if (isTv && i == playing.coerceAtLeast(0)) Modifier.focusRequester(first) else Modifier,
+                                title = card.title.ifBlank { card.mixEpisode.orEmpty() },
+                                meta = mixEpisodeMeta(card, i == playing),
+                                current = i == playing,
+                            ) { if (i == playing) vm.intent(UiIntent.PickedFromList) else vm.playMixEpisode(mixList.id, cards, i) }
+                        }
+                    }
+                }
+                is Load.Failed -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("合集加载失败：${shown.error.message}", color = TvColors.textDim)
+                    PillButton("重试", { mixAttempt++ }, if (isTv) Modifier.focusRequester(first) else Modifier)
+                }
+                Load.Loading -> Text("加载合集…", color = TvColors.textDim)
+            }
             activeTab == ShortDrawerTab.RELATED -> {
                 LaunchedEffect(s.id) { vm.loadRelatedWorks() }
                 if (tabs.size <= 1) {
@@ -2400,7 +2504,7 @@ private fun SideDrawer(vm: AppViewModel, s: PlaySession) {
                         LazyColumn(listModifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             itemsIndexed(rel.value, key = { i, it -> "${it.source.id}:${it.id}:$i" }) { i, card ->
                                 RelatedWorkRow(
-                                    card,
+                                    vm.hongguoReservations.marked(card),
                                     if (isTv && i == 0) Modifier.focusRequester(first) else Modifier,
                                 ) { vm.playRelatedCard(card) }
                             }
@@ -2447,7 +2551,7 @@ private fun SideDrawer(vm: AppViewModel, s: PlaySession) {
             }
         }
     }
-    if (isTv) LaunchedEffect(s.sessionId, vm.comments?.load is Load.Ready, vm.relatedWorks is Load.Ready) {
+    if (isTv) LaunchedEffect(s.sessionId, vm.comments?.load is Load.Ready, vm.relatedWorks is Load.Ready, mixEpisodes) {
         if (!drawerHasFocus || panelFocused) {
             withFrameNanos { }
             if (!runCatching { first.requestFocus(FocusDirection.Enter) }.getOrDefault(false)) {
@@ -2458,9 +2562,21 @@ private fun SideDrawer(vm: AppViewModel, s: PlaySession) {
 }
 
 @Composable
-private fun RelatedWorkRow(card: MediaCard, modifier: Modifier, onClick: () -> Unit) {
+private fun RelatedWorkRow(
+    card: MediaCard,
+    modifier: Modifier,
+    title: String = card.title,
+    meta: String = cardMeta(card),
+    current: Boolean = false,
+    onClick: () -> Unit,
+) {
     val accent = LocalAccent.current
-    dev.margbug.mydouyin.tv.ui.TvSurface(onClick = onClick, modifier = modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp)) {
+    dev.margbug.mydouyin.tv.ui.TvSurface(
+        onClick = onClick,
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(10.dp),
+        container = if (current) accent.copy(alpha = 0.3f) else TvColors.surface,
+    ) {
         Row(
             Modifier.fillMaxWidth().padding(8.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -2496,8 +2612,7 @@ private fun RelatedWorkRow(card: MediaCard, modifier: Modifier, onClick: () -> U
                         }
                     }
                 }
-                Text(card.title, style = MaterialTheme.typography.labelLarge, color = TvColors.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                val meta = cardMeta(card)
+                Text(title, style = MaterialTheme.typography.labelLarge, color = TvColors.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 if (meta.isNotEmpty()) {
                     Text(meta, style = MaterialTheme.typography.bodySmall, color = TvColors.textDim, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
@@ -2934,6 +3049,10 @@ internal fun shortDrawerButtons(s: PlaySession?, hasCues: Boolean, speed: Float)
     if (s.episodes.size <= 1 || ShortDrawerTab.COMMENTS in shortDrawerTabs(s, hasCues, hasRelated = false)) {
         val text = if (s.source == Mode.TIKTOK && hasCues) "双语文案" else commentTabLabel(s.actions.commentCount)
         add(DockButton("评论", DockAction.OpenDrawer(ShortDrawerTab.COMMENTS), text = text))
+    }
+    s.douyinMix?.takeIf { !it.active }?.let {
+        val name = if (it.name.length > 14) it.name.take(13) + "…" else it.name
+        add(DockButton("合集", DockAction.OpenDrawer(ShortDrawerTab.MIX), text = "合集：$name（合集列表）"))
     }
 }
 

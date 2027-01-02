@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"runtime"
@@ -248,12 +249,45 @@ func (c *Client) SearchLive(ctx context.Context, keyword string, page int) ([]Li
 	return out, len(out) > 0 && (payload.NumPages == 0 || page < int(payload.NumPages)), nil
 }
 
-// LiveRoomInfo fetches room title, live status, viewer count, and area details.
+// liveAnchor is the name and avatar of a room's host, which get_info and the
+// play info leave out. It takes short room IDs too.
+func (c *Client) liveAnchor(ctx context.Context, roomID int64, ref string) (name, face string, err error) {
+	data, _, err := c.getAPIAt(ctx, c.liveBaseURL, "/live_user/v1/UserInfo/get_anchor_in_room", map[string]string{
+		"roomid": strconv.FormatInt(roomID, 10),
+	}, false, ref)
+	if err != nil {
+		return "", "", err
+	}
+	var payload struct {
+		Info struct {
+			UName string `json:"uname"`
+			Face  string `json:"face"`
+		} `json:"info"`
+	}
+	if err := json.Unmarshal(data, &payload); err != nil {
+		return "", "", err
+	}
+	return strings.TrimSpace(payload.Info.UName), NormalizeImageURL(payload.Info.Face), nil
+}
+
+// LiveRoomInfo fetches room title, host, live status, viewer count, and area
+// details. UName and Face are empty when only the host could not be read.
 func (c *Client) LiveRoomInfo(ctx context.Context, roomID int64) (LiveRoom, error) {
 	if roomID <= 0 {
 		return LiveRoom{}, errors.New("bili: invalid live room id")
 	}
 	ref := fmt.Sprintf("https://live.bilibili.com/%d", roomID)
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	type anchor struct{ name, face string }
+	host := make(chan anchor, 1)
+	go func() {
+		name, face, err := c.liveAnchor(ctx, roomID, ref)
+		if err != nil && ctx.Err() == nil {
+			log.Printf("bili: host of live room %d: %v", roomID, err)
+		}
+		host <- anchor{name, face}
+	}()
 	data, _, err := c.getAPIAt(ctx, c.liveBaseURL, "/room/v1/Room/get_info", map[string]string{
 		"room_id": strconv.FormatInt(roomID, 10),
 	}, false, ref)
@@ -268,6 +302,7 @@ func (c *Client) LiveRoomInfo(ctx context.Context, roomID int64) (LiveRoom, erro
 		Keyframe       string    `json:"keyframe"`
 		Online         flexInt64 `json:"online"`
 		LiveStatus     flexInt64 `json:"live_status"`
+		LiveTime       string    `json:"live_time"`
 		AreaName       string    `json:"area_name"`
 		ParentAreaName string    `json:"parent_area_name"`
 	}
@@ -282,16 +317,53 @@ func (c *Client) LiveRoomInfo(ctx context.Context, roomID int64) (LiveRoom, erro
 	if rid == 0 {
 		rid = roomID
 	}
+	h := <-host
 	return LiveRoom{
 		RoomID:         rid,
 		UID:            int64(payload.UID),
 		Title:          cleanHTMLText(payload.Title),
+		UName:          h.name,
+		Face:           h.face,
 		Cover:          NormalizeImageURL(cover),
 		AreaName:       strings.TrimSpace(payload.AreaName),
 		ParentAreaName: strings.TrimSpace(payload.ParentAreaName),
 		Online:         int64(payload.Online),
 		LiveStatus:     int(payload.LiveStatus),
+		LiveTime:       payload.LiveTime,
 	}, nil
+}
+
+// liveRoomInfoTimeout is how long a stream may wait for its room's title and
+// host, from when it is asked for.
+const liveRoomInfoTimeout = 5 * time.Second
+
+// PlayLiveRoom is svc.LivePlayURL with the room's title, host and area, which
+// the play info leaves out (#1944). A room that does not say them still plays.
+func PlayLiveRoom(ctx context.Context, svc interface {
+	LiveRoomInfo(ctx context.Context, roomID int64) (LiveRoom, error)
+	LivePlayURL(ctx context.Context, roomID int64, qn int) (LivePlayback, error)
+}, roomID int64, qn int) (LivePlayback, error) {
+	infoCtx, cancel := context.WithTimeout(ctx, liveRoomInfoTimeout)
+	defer cancel()
+	room := make(chan LiveRoom, 1)
+	go func() {
+		r, err := svc.LiveRoomInfo(infoCtx, roomID)
+		if err != nil && infoCtx.Err() != context.Canceled {
+			log.Printf("bili: live room %d: %v", roomID, err)
+		}
+		room <- r
+	}()
+	pb, err := svc.LivePlayURL(ctx, roomID, qn)
+	if err != nil {
+		return pb, err
+	}
+	r := <-room
+	pb.UID = cmp.Or(pb.UID, r.UID)
+	pb.Title = cmp.Or(pb.Title, r.Title)
+	pb.UName = cmp.Or(pb.UName, r.UName)
+	pb.Face = cmp.Or(pb.Face, r.Face)
+	pb.AreaName = cmp.Or(pb.AreaName, r.AreaName, r.ParentAreaName)
+	return pb, nil
 }
 
 // LiveRoomStatusesBatch queries up to 30 live room IDs per request via
@@ -387,6 +459,7 @@ func (c *Client) LiveRoomStatusesBatch(ctx context.Context, roomIDs []int64) (ma
 				ShortID        flexInt64 `json:"short_id"`
 				UID            flexInt64 `json:"uid"`
 				LiveStatus     flexInt64 `json:"live_status"`
+				LiveTime       string    `json:"live_time"`
 				Title          string    `json:"title"`
 				UName          string    `json:"uname"`
 				Cover          string    `json:"cover"`
@@ -425,6 +498,7 @@ func (c *Client) LiveRoomStatusesBatch(ctx context.Context, roomIDs []int64) (ma
 				ParentAreaName: strings.TrimSpace(r.ParentAreaName),
 				Online:         int64(r.Online),
 				LiveStatus:     liveStatus,
+				LiveTime:       r.LiveTime,
 				Status:         status,
 			}
 			if info.RoomID > 0 {

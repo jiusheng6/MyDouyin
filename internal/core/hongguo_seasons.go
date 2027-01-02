@@ -477,11 +477,16 @@ func hgCoreGroupBySeason[T any](items []T, meta func(T) (id, title, seasonLabel,
 			}
 		})
 		for i := range members {
+			// One without a number, as a side story, comes after those with.
+			num := i + 1
+			if i > 0 {
+				num = max(num, members[i-1].SeasonNum+1)
+			}
 			if members[i].SeasonLabel == "" {
-				members[i].SeasonLabel = hgCoreFormatSeasonLabel(i+1, groupUnit)
+				members[i].SeasonLabel = hgCoreFormatSeasonLabel(num, groupUnit)
 			}
 			if members[i].SeasonNum <= 0 {
-				members[i].SeasonNum = i + 1
+				members[i].SeasonNum = num
 			}
 		}
 
@@ -652,8 +657,8 @@ func hgCoreWatchSubtitle(status hgCoreWatchStatus, activeEntry hg.WatchEntry, se
 		if status == hgCoreStatusFollowed {
 			text += " · 新季已预约"
 		}
-		if multi {
-			return fmt.Sprintf("共%d季 · %s", seasonCount, text)
+		if multi && seasonLabel != "" { // the badge counts the seasons
+			return seasonLabel + " · " + text
 		}
 		return text
 	default:
@@ -690,6 +695,9 @@ func (h *hongguoMode) foldedTrackCard(
 		card.Extra["contentType"] = contentType
 	}
 	card.Subtitle = hgCoreWatchSubtitle(status, active.Item.entry, active.SeasonLabel, len(g.Members))
+	if later := h.laterSeasonLabel(g); later != "" {
+		card.Subtitle = strings.TrimSuffix(card.Subtitle, " · 新季已预约") + " · 更新至" + later
+	}
 	card.Extra["watchStatus"] = status.label()
 	card.Extra["watchStatusCode"] = status.code()
 

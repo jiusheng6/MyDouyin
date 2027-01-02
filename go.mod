@@ -14,6 +14,7 @@ require (
 	github.com/gen2brain/h265 v0.2.7
 	github.com/margbug01/opendy v0.0.0-00010101000000-000000000000
 	github.com/skip2/go-qrcode v0.0.0-20200617195104-da1b6568686e
+	github.com/tetratelabs/wazero v1.12.0
 	golang.org/x/crypto/x509roots/fallback v0.0.0-20261202032733-168022f7de66
 	golang.org/x/image v0.46.0
 	golang.org/x/mod v0.41.0

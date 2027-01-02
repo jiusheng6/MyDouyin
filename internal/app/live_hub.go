@@ -314,7 +314,7 @@ type liveService interface {
 	CheckStatus(ctx context.Context, platform livepkg.Platform, roomID string) (livepkg.RoomStatus, error)
 	CheckStatuses(ctx context.Context, channels []livepkg.Channel) map[string]livepkg.RoomStatus
 	ResolveStream(ctx context.Context, req livepkg.StreamRequest) (livepkg.StreamPlan, error)
-	Search(ctx context.Context, keyword string, platform livepkg.Platform) ([]livepkg.SearchRoom, error)
+	Search(ctx context.Context, keyword string, platform livepkg.Platform, skip ...livepkg.Platform) ([]livepkg.SearchRoom, error)
 	PandaLiveCatalog(ctx context.Context, keyword string, page int) ([]livepkg.SearchRoom, bool, error)
 	PandaLiveRooms(ctx context.Context, page int) ([]livepkg.SearchRoom, bool, error)
 	PandaLiveFollowing(ctx context.Context, page int) ([]livepkg.SearchRoom, bool, error)
@@ -329,8 +329,8 @@ type liveService interface {
 	ConnectDanmaku(ctx context.Context, platform livepkg.Platform, roomID string, onMsg func(livepkg.DanmakuMsg)) error
 	CanSendDanmaku(platform livepkg.Platform) bool
 	SendDanmaku(ctx context.Context, platform livepkg.Platform, roomID, text string) (livepkg.DanmakuMsg, error)
-	AccountFollows(ctx context.Context) []livepkg.AccountFollows
-	Hot(ctx context.Context, platform livepkg.Platform) dy.Pager[livepkg.SearchRoom]
+	AccountFollows(ctx context.Context, skip ...livepkg.Platform) []livepkg.AccountFollows
+	Hot(ctx context.Context, platform livepkg.Platform, skip ...livepkg.Platform) dy.Pager[livepkg.SearchRoom]
 	Areas(ctx context.Context, platform livepkg.Platform) ([]livepkg.Area, error)
 	AreaRooms(ctx context.Context, platform livepkg.Platform, area string) dy.Pager[livepkg.SearchRoom]
 }
@@ -461,11 +461,21 @@ type liveApp struct {
 	pandaSignedIn        bool
 	pandaSessionVerified bool
 
-	hot  liveHot  // live_hot_1494.go
-	hall liveHall // live_hall_1680.go
+	shelf       int     // what the sidebar lists: liveDockFollows, liveDockHot or liveDockHistory
+	hot         liveHot // live_hot_1494.go
+	historyList ui.ListState
+	hall        liveHall // live_hall_1680.go
+
+	off          []livepkg.Platform // the platforms switched off (live_platforms_1945.go)
+	listedOff    []livepkg.Platform // those the lists were last loaded without
+	platformMenu bool
 
 	// Drag-to-partition state
 	drag liveChanDragTrack
+
+	// A room dropped on another pane, moved there as the next frame begins
+	moveCell *liveCell
+	moveTo   int
 
 	drawer liveDrawer // 快速换台 in 全屏 (live_hub_drawer.go)
 
@@ -486,6 +496,8 @@ type liveApp struct {
 // newLiveGrid restores each slot's volume and the 全部弹幕 preference (#1193).
 func (a *app) newLiveGrid() *liveApp {
 	l := newLiveApp(!a.liveDanmakuOff)
+	l.off = a.livePlatformsOff()
+	l.listedOff = l.off
 	for i, cell := range l.cells {
 		cell.volume = a.liveInitialVolume(i)
 	}
@@ -885,13 +897,13 @@ func (a *app) liveEnsureActiveLoaded() {
 	}
 	wasSuspended := l.modeSuspended
 	l.modeSuspended = false
-	if !l.discoverOpen && !l.hot.open {
+	if !l.discoverOpen && l.shelf != liveDockHot {
 		if l.initialLoaded {
 			a.landInstance(l)
 		} else {
 			a.startInstance(l)
 		}
-		if l.hot.open { // 启动页, or 我的订阅 is hidden
+		if l.shelf == liveDockHot { // 启动页, or 我的订阅 is hidden
 			a.liveReloadHot(l)
 		}
 	}
@@ -1132,7 +1144,7 @@ func (a *app) livePageRefresh() (string, bool, func()) {
 	if l.hall.open {
 		return "刷新直播大厅", l.hall.rooms.busy, func() { a.liveReloadHall(l) }
 	}
-	if l.hot.open {
+	if l.shelf == liveDockHot {
 		return "刷新热门直播", l.hot.busy, func() { a.liveReloadHot(l) }
 	}
 	return "刷新开播状态", l.checking, a.liveRefreshStatuses
@@ -1224,7 +1236,7 @@ func (a *app) liveKeys(c *ui.Context) {
 			}
 		})
 	}
-	a.volumeKeys(c, false, func(d float64) { a.liveNudgeCellVolume(l.focusedPlaySlot(), d) })
+	a.volumeKeys(c, !a.arrowsRebound(), func(d float64) { a.liveNudgeCellVolume(l.focusedPlaySlot(), d) })
 }
 
 // leaveDiscover goes from 全网搜索's results back to the subscriptions, the
@@ -1285,7 +1297,7 @@ func (l *liveApp) service() liveService {
 
 func (a *app) liveHasFollowAccount(l *liveApp) bool {
 	return slices.ContainsFunc(liveAccountPlatforms, func(p livepkg.Platform) bool {
-		return p != livepkg.PlatformTwitch && p != livepkg.PlatformSOOP && a.livePlatformLoggedIn(l, p)
+		return a.livePlatformLoggedIn(l, p)
 	})
 }
 
@@ -1303,8 +1315,12 @@ func (a *app) liveRefreshStatuses() {
 	if svc == nil || l.follows == nil || l.checking {
 		return
 	}
-	channels := l.follows.List()
+	off := a.livePlatformsOff()
+	channels := slices.DeleteFunc(l.follows.List(), func(ch livepkg.Channel) bool { return slices.Contains(off, ch.Platform) })
 	pandaName, pandaVerified, pandaRemote := l.pandaAccount(), l.pandaVerified(), l.pandaRemote.enabled
+	if slices.Contains(off, livepkg.PlatformPandaLive) {
+		pandaName = ""
+	}
 	l.checking = true
 	l.checkGen++
 	gen := l.checkGen
@@ -1326,7 +1342,7 @@ func (a *app) liveRefreshStatuses() {
 		}
 		var followed []livepkg.AccountFollows
 		if includeAccounts {
-			followed = svc.AccountFollows(ctx)
+			followed = svc.AccountFollows(ctx, off...)
 		}
 		wg.Wait()
 		cancel()
@@ -1406,7 +1422,7 @@ func (a *app) liveFilterPlatform(p livepkg.Platform) {
 	if l.discoverOpen {
 		l.leaveDiscover()
 	}
-	if l.hot.open && l.hot.platform != p {
+	if l.shelf == liveDockHot && l.hot.platform != p {
 		a.liveReloadHot(l)
 	}
 }
@@ -1462,7 +1478,7 @@ func (a *app) liveLoadDiscover(keyword string, pandaPage int) {
 		l.leaveDiscover()
 		return
 	}
-	plat := l.platformFilter
+	plat, off := l.platformFilter, a.livePlatformsOff()
 	adultOnly := plat == livepkg.PlatformPandaLive && !following && l.pandaAdultOnly
 	if adultOnly {
 		pandaPage = max(1, pandaPage)
@@ -1524,7 +1540,7 @@ func (a *app) liveLoadDiscover(keyword string, pandaPage int) {
 		} else if pandaPage > 0 {
 			rooms, more, err = svc.PandaLiveRooms(ctx, pandaPage)
 		} else {
-			rooms, err = svc.Search(ctx, kw, plat)
+			rooms, err = svc.Search(ctx, kw, plat, off...)
 		}
 		cancel()
 		a.post(func() {
@@ -1815,11 +1831,12 @@ func (a *app) liveCommitParsedInput(parsed livepkg.ParsedInput, subscribe bool) 
 		saved, added, err := l.follows.Add(ch)
 		if err == nil {
 			ch = saved
-			if !added {
-				l.inputHint = ""
+			l.inputHint = ""
+			switch {
+			case l.platformOff(ch.Platform):
+				a.toast = "这个平台已关闭：直播间照常打开，订阅在开启平台后显示"
+			case !added:
 				a.toast = "已在关注列表，已为你切入直播间"
-			} else {
-				l.inputHint = ""
 			}
 		}
 	}
@@ -2097,7 +2114,7 @@ func (l *liveApp) channelSelection(countOnly bool) []livepkg.Channel {
 	q := strings.ToLower(l.filterKeyword())
 	out := make([]livepkg.Channel, 0, len(all))
 	for _, ch := range all {
-		if !livepkg.IsLivePlatform(ch.Platform) {
+		if !livepkg.IsLivePlatform(ch.Platform) || l.platformOff(ch.Platform) {
 			continue
 		}
 		if l.platformFilter == livepkg.PlatformPandaLive && ch.FromAccount || l.platformFilter != "" && ch.Platform != l.platformFilter {
@@ -2194,8 +2211,10 @@ func (a *app) liveSidebar(c *ui.Context, l *liveApp) {
 			if l.pendingRoomID != "" {
 				ui.Row(c.Key("live-pending-plat")).Gap(4).AlignItems(ui.Center).Wrap().Children(func() {
 					ui.Text(c, tl("选择平台：")).FontSize(11.5).TextColor(pal.muted)
-					for _, p := range livePlatforms {
-						plat := p
+					for _, plat := range livePlatforms {
+						if l.platformOff(plat) {
+							continue
+						}
 						liveFilterChip(c, "pick-plat:"+string(plat), plat, livePlatformLabel(plat), false, livePlatformColor(plat), func() {
 							a.livePickPendingPlatform(plat)
 						})
@@ -2252,7 +2271,13 @@ func (a *app) liveSidebar(c *ui.Context, l *liveApp) {
 						a.livePandaPager(c, l)
 						return
 					}
-					back := onOff(l.hot.open, "返回热门", "返回订阅")
+					back := "返回订阅"
+					switch l.shelf {
+					case liveDockHot:
+						back = "返回热门"
+					case liveDockHistory:
+						back = "返回历史"
+					}
 					backBtn := ui.ButtonBase(c.Key("live-discover-close")).Row().Height(24).PaddingX(8).Gap(4).Radius(6).
 						AlignItems(ui.Center).FocusRing(false).Background(pal.pillBg).Border(1, pal.pillBorder).
 						Label(tl(back))
@@ -2268,7 +2293,11 @@ func (a *app) liveSidebar(c *ui.Context, l *liveApp) {
 				})
 				return
 			}
-			if l.hot.open {
+			if l.shelf == liveDockHistory {
+				a.liveHistoryBar(c, l)
+				return
+			}
+			if l.shelf == liveDockHot {
 				ui.Row(c.Key("live-hot-bar")).Height(24).AlignItems(ui.Center).Children(func() {
 					ui.Text(c, tl("各平台正在热播，点击即看")).FontSize(11.5).TextColor(pal.muted).SingleLine().Grow(1).Shrink(1).MinWidth(0)
 					if iconButton(c.Key("live-hot-refresh"), iconRefresh, 12, pal.muted, "刷新热门直播").Clicked() {
@@ -2286,10 +2315,14 @@ func (a *app) liveSidebar(c *ui.Context, l *liveApp) {
 		ui.Box(c).Height(1).Background(pal.hairline)
 
 		// 3. Scrollable Shelf: Live Cross-Platform Search Results OR Followed Channels
-		if l.discoverOpen {
+		if l.allPlatformsOff() {
+			a.liveAllPlatformsOff(c, "live-side")
+		} else if l.discoverOpen {
 			a.liveDiscoverShelf(c, l)
-		} else if l.hot.open {
+		} else if l.shelf == liveDockHot {
 			a.liveHotShelf(c, l)
+		} else if l.shelf == liveDockHistory {
+			a.liveHistoryShelf(c, l)
 		} else {
 			if !l.pandaFollowsOpen() {
 				a.liveAccountNotices(c, l)
@@ -2469,7 +2502,7 @@ func (a *app) liveDiscoverRow(c *ui.Context, l *liveApp, rm livepkg.SearchRoom) 
 			Drag(dragPayload).ContextMenu(a.liveRoomMenu(dragPayload, openInTab))
 		a.browserCardInput(openBtn, openInTab)
 		openBtn.Children(func() {
-			if l.hot.open && !l.discoverOpen {
+			if l.shelf == liveDockHot && !l.discoverOpen {
 				liveRoomThumb(c, l, rm)
 			} else if rm.Platform == livepkg.PlatformPandaLive && !rm.Locked {
 				a.pandaAvatarLink(c, l, key, rm.RoomID, rm.Avatar, rm.Cover, 33)
@@ -2482,7 +2515,7 @@ func (a *app) liveDiscoverRow(c *ui.Context, l *liveApp, rm livepkg.SearchRoom) 
 			ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
 				ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
 					a.pandaNameLink(c, l, key, rm.RoomID, firstNonEmptyStr(rm.Anchor, rm.Title), rm.Platform == livepkg.PlatformPandaLive && !rm.Locked, onOff(playing, liveRailInk(), onOff(isLive, pal.strong, pal.muted)))
-					if rm.Platform == livepkg.PlatformPandaLive && rm.IsAdult {
+					if rm.IsAdult {
 						liveRailAge(c)
 					}
 					if rm.Platform == livepkg.PlatformPandaLive && rm.Locked {
@@ -2546,6 +2579,10 @@ func (a *app) liveChannelRow(c *ui.Context, l *liveApp, ch livepkg.Channel) {
 	st, _ := l.roomStatus(ch)
 	isLive := st.State == livepkg.StateLive
 	isReplay := st.State == livepkg.StateReplay
+	onAirFor := ""
+	if isLive {
+		onAirFor = liveOnAirFor(st.StartedAt, a.clockNow())
+	}
 
 	if l.editingChanID == ch.ID {
 		ui.Column(c.Key("chan-edit:"+ch.ID)).Margin(2, 0).Padding(8, 10).Gap(7).Radius(9).
@@ -2617,10 +2654,14 @@ func (a *app) liveChannelRow(c *ui.Context, l *liveApp, ch livepkg.Channel) {
 	}
 	l.liveRailContent(c, wrap, room, tags, open, func() {
 		openInTab := a.liveRoomTabOpener(l, dragPayload, st.PandaRoomType, st.PasswordRequired, false)
+		tip := tl(onOff(playing, "切回正在观看的直播间", "点击切换，或拖动到右侧画面自动分屏"))
+		if onAirFor != "" {
+			tip = tl(st.StartedAt.Local().Format("2006-01-02 15:04")+" 开播") + "\n" + tip
+		}
 		mainBtn := ui.ButtonBase(c.Key("chan-open:" + ch.ID)).Row().Grow(1).MinWidth(0).Height(48).Gap(9).
 			AlignItems(ui.Center).Justify(ui.Start).FocusRing(false).
 			Label(rawStr(ch.Name)).
-			Tooltip(tl(onOff(playing, "切回正在观看的直播间", "点击切换，或拖动到右侧画面自动分屏"))).
+			Tooltip(rawStr(tip)).
 			Drag(dragPayload).ContextMenu(a.liveRoomMenu(dragPayload, openInTab))
 		a.browserCardInput(mainBtn, openInTab)
 		mainBtn.Children(func() {
@@ -2694,10 +2735,15 @@ func (a *app) liveChannelRow(c *ui.Context, l *liveApp, ch livepkg.Channel) {
 					_, _ = l.follows.Remove(ch.ID)
 				})
 			})
-		} else if !playing {
+		} else if !playing || onAirFor != "" { // the title's line says 播放中
 			switch {
 			case tags.recorded || tags.possible:
 				// The replay badge is already shown next to the room title.
+			case onAirFor != "": // about as wide as 未开播, for the name to keep its room
+				ui.Column(c.Key("chan-since:" + ch.ID)).Shrink(0).Gap(2).AlignItems(ui.End).Children(func() {
+					ui.Text(c, tl("已播")).FontSize(10.5).TextColor(pal.faint).SingleLine()
+					rawText(c, onAirFor).FontSize(10.5).FontWeight(boldWeight(600)).FontFeatures(digitFeatures(c)).TextColor(ui.Hex("#10b981")).SingleLine()
+				})
 			case isLive:
 				if panda { // the others' avatars have a dot
 					ui.Text(c, tl("直播中")).FontSize(11).FontWeight(550).TextColor(liveRailInk()).SingleLine().Shrink(0)

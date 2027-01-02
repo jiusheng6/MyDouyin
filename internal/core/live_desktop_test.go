@@ -72,12 +72,21 @@ func TestDesktopLiveFollowsStayPersistedButHiddenOnTV(t *testing.T) {
 	if code := call(t, c, http.MethodGet, "/api/v1/modes/live/channels", nil, &tabs); code != http.StatusOK {
 		t.Fatalf("channels HTTP %d", code)
 	}
-	groupFound := false
 	for _, tab := range tabs.Channels {
-		if tab.ID == "youtube" || tab.ID == "group:Desktop only" {
+		if tab.ID == "youtube" {
 			t.Errorf("desktop tab exposed: %+v", tab)
 		}
-		groupFound = groupFound || tab.ID == "group:TV group"
+	}
+	var followed FeedPage
+	if code := call(t, c, http.MethodGet, "/api/v1/modes/live/feed?channel=live&filter="+url.QueryEscape("follow=group:TV group"), nil, &followed); code != 200 || len(followed.Items) != 1 || len(followed.Filters) != 1 {
+		t.Fatalf("follow group: %d %+v", code, followed)
+	}
+	groupFound := false
+	for _, opt := range followed.Filters[0].Options {
+		if opt.Value == "group:Desktop only" {
+			t.Errorf("desktop group exposed: %+v", opt)
+		}
+		groupFound = groupFound || opt.Value == "group:TV group"
 	}
 	if !groupFound {
 		t.Fatal("TV follow group missing")

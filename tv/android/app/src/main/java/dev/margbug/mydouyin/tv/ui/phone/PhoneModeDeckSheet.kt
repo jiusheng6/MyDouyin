@@ -213,6 +213,16 @@ internal fun PhoneModeDeckSheet(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     PhoneText("切换平台", Modifier.weight(1f), style = PhoneTypography.sectionTitle, maxLines = 1)
+                    PhoneText(
+                        "添加到桌面",
+                        Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(role = Role.Button) { sheet.dismiss(vm::openModeShortcuts) }
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        style = PhoneTypography.meta,
+                        color = tokens.textSecondary,
+                        maxLines = 1,
+                    )
                     val arranged = !vm.modeOrder.isDefault(vm.modes)
                     PhoneText(
                         if (arranged) "恢复默认顺序" else "长按拖动排序",

@@ -51,7 +51,7 @@ func TestPageRefreshTopBar(t *testing.T) {
 			btn, ok := tt.Find("刷新")
 			search, found := tt.Find("搜索 " + p.displayLabel())
 			for _, label := range []string{"切换到 MyRenren", "切换到 MyTV", "切换到 MyDongpian", "更多 · 影视剧集"} {
-				if sib, visible := tt.Find(label); visible && (sib.X < btn.X+btn.W || sib.X+sib.W > search.X) {
+				if sib, visible := tt.Find(label); visible && sib.Y < btn.Y+btn.H && (sib.X < btn.X+btn.W || sib.X+sib.W > search.X) { // the hover panel is below the bar
 					t.Errorf("%d: %s overlaps refresh/search (%+v, %+v, %+v)", width, label, btn, sib, search)
 				}
 			}

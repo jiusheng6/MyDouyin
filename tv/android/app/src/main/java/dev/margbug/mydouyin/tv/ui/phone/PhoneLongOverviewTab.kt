@@ -62,6 +62,7 @@ import dev.margbug.mydouyin.tv.player.LiveGridMode
 import dev.margbug.mydouyin.tv.player.activeChapterIndex
 import dev.margbug.mydouyin.tv.ui.AppViewModel
 import dev.margbug.mydouyin.tv.ui.LocalCoverUrl
+import dev.margbug.mydouyin.tv.ui.creatorModeOf
 import dev.margbug.mydouyin.tv.ui.designsystem.AvatarBadgeView
 import dev.margbug.mydouyin.tv.ui.designsystem.MediaArtworkView
 import dev.margbug.mydouyin.tv.ui.designsystem.MyDouyinColors
@@ -345,22 +346,44 @@ private fun CinemaHeader(vm: AppViewModel, s: PlaySession, detail: Detail?, info
     }
 }
 
+/** The number a room is found by on its site, "" where it goes by a name, or is a channel of MyTV. */
+internal fun liveRoomNumber(s: PlaySession): String {
+    val id = s.id.substringAfter(':', "")
+    return if ((s.source == Mode.LIVE || s.source == Mode.BILI) && id.isNotEmpty() && id.all(Char::isDigit)) id else ""
+}
+
 @Composable
 private fun LiveHeader(vm: AppViewModel, s: PlaySession, info: MediaCard?) {
     val tokens = MyDouyinColors.current
     val name = s.author.ifBlank { info?.author.orEmpty() }.ifBlank { s.title }
     val avatar = s.authorAvatar.ifBlank { info?.authorAvatarUrl.orEmpty() }
+    val room = liveRoomNumber(s)
+    // Only B站 has the host's own page in the app.
+    val host = creatorModeOf(s.source, s.id).takeIf { it == Mode.BILI && vm.authorIdOf(s).isNotEmpty() }
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        AvatarBadgeView(name, url = vm.client?.imageUrl(avatar, s.source) ?: avatar, size = 46.dp, live = true, ringColor = LocalAccent.current)
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            PhoneText(name, style = PhoneTypography.label.copy(fontWeight = FontWeight.SemiBold), maxLines = 1)
-            if (s.title.isNotBlank() && s.title != name) PhoneText(s.title, style = PhoneTypography.caption, color = tokens.textSecondary, maxLines = 2)
-            val meta = listOf("● 直播中", info?.subtitle.orEmpty()).filter { it.isNotBlank() }.joinToString(" · ")
-            PhoneText(meta, style = PhoneTypography.meta, color = tokens.positive, maxLines = 1)
+        Row(
+            Modifier.weight(1f).then(
+                if (host == null) Modifier
+                else Modifier.clip(RoundedCornerShape(MyDouyinRadius.control)).clickable(role = Role.Button) { vm.openCurrentPlayerCreator() }
+                    .semantics { contentDescription = "UP主主页 $name" },
+            ),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            AvatarBadgeView(name, url = vm.client?.imageUrl(avatar, s.source) ?: avatar, size = 46.dp, live = true, ringColor = LocalAccent.current)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    PhoneText(name, Modifier.weight(1f, fill = false), style = PhoneTypography.label.copy(fontWeight = FontWeight.SemiBold), maxLines = 1)
+                    if (room.isNotEmpty()) PhoneText(room, style = PhoneTypography.meta, color = tokens.textTertiary, maxLines = 1)
+                }
+                if (s.title.isNotBlank() && s.title != name) PhoneText(s.title, style = PhoneTypography.caption, color = tokens.textSecondary, maxLines = 2)
+                val meta = listOf("● 直播中", info?.subtitle.orEmpty().ifBlank { s.subtitle }).filter { it.isNotBlank() }.joinToString(" · ")
+                PhoneText(meta, style = PhoneTypography.meta, color = tokens.positive, maxLines = 1)
+            }
         }
         if (s.source.id == "radio" && s.actions.canCollect) {
             if (s.actions.collected) PhoneSecondaryButton("已收藏", vm::collectFromPlayer, height = 32.dp)

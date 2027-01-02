@@ -108,6 +108,7 @@ class PlaybackStabilityAndDiagnosticsTest {
     private lateinit var vm: AppViewModel
 
     @Before fun setUp() {
+        androidx.media3.exoplayer.mediacodec.MediaCodecUtil.clearDecoderInfoCache()
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 val path = request.requestUrl!!.encodedPath
@@ -189,6 +190,7 @@ class PlaybackStabilityAndDiagnosticsTest {
 
     @After fun tearDown() {
         finishReadingB.countDown()
+        androidx.media3.exoplayer.mediacodec.MediaCodecUtil.clearDecoderInfoCache()
         releaseB.countDown()
         if (::vm.isInitialized) vm.playback.close()
         server.shutdown()
@@ -866,6 +868,10 @@ class PlaybackStabilityAndDiagnosticsTest {
         vm.play(PlayRequest(Mode.DOUYIN, "live:1"), live = true)
         val pb = vm.playback
         waitFor { pb.session?.sessionId == "sid-live:1-原画" }
+        // The first cut opens the room again as it was (#1959), the next steps down.
+        pb.handlePlayerError(PlaybackException("cut", null, PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED))
+        waitFor { !pb.switching }
+        assertEquals("sid-live:1-原画", pb.session?.sessionId)
         pb.handlePlayerError(PlaybackException("cut", null, PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED))
         waitFor { pb.session?.sessionId == "sid-live:1-高清" }
         assertFalse(with(pb) { pb.session.decodesInSoftware })
@@ -1022,9 +1028,28 @@ class PlaybackStabilityAndDiagnosticsTest {
         assertFalse("decoder_size_unsupported" in pb.diagnostics.report(RuntimeEnvironment.getApplication()))
     }
 
+    @Test fun amlogicKeepsPlayingWhenGoogleAvcAlsoRejectsTheSize() {
+        val hardware = "OMX.amlogic.avc.decoder.awesome"
+        val software = "OMX.google.h264.decoder"
+        addVideoDecoder(hardware, maxWidth = 1280, maxHeight = 720)
+        addVideoDecoder(software, maxWidth = 1280, maxHeight = 720)
+        for (name in listOf(hardware, software)) {
+            assertEquals(false, decoderTakesSize(name, MimeTypes.VIDEO_H264, 1920, 960))
+            assertEquals(false, decoderTakesSize(name, MimeTypes.VIDEO_H264, 960, 1920))
+        }
+        vm.play(PlayRequest(Mode.DOUYIN, "dy1080-1"), live = false)
+        val pb = vm.playback
+        waitFor { pb.session?.sessionId == "sid-dy1080-1-智能" }
+        val player = checkNotNull(pb.player)
+        decodeOn(hardware, avc(1920, 960).buildUpon().setCodecs("avc1.640028").build())
+        assertSame(player, pb.player)
+        assertFalse("decoder_software_fallback" in pb.diagnostics.report(RuntimeEnvironment.getApplication()))
+    }
+
     @Test fun portraitBeyondADecoderOnEitherSideStillDecodesInSoftware() {
         val rk = "OMX.rk.video_decoder.avc"
         addVideoDecoder(rk, maxWidth = 1280, maxHeight = 720)
+        addVideoDecoder("OMX.google.h264.decoder")
         vm.play(PlayRequest(Mode.DOUYIN, "dy1080-1"), live = false)
         val pb = vm.playback
         waitFor { pb.session?.sessionId == "sid-dy1080-1-智能" }

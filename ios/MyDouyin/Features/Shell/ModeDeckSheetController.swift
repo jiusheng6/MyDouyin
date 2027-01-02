@@ -153,6 +153,23 @@ extension ModeDeckSheetController: UICollectionViewDataSource, UICollectionViewD
         return cell
     }
 
+    /// A held card gives the link that opens its platform, for 快捷指令 to put on the home screen (#1998).
+    func collectionView(
+        _ collectionView: UICollectionView, contextMenuConfigurationForItemAt indexPath: IndexPath, point: CGPoint
+    ) -> UIContextMenuConfiguration? {
+        let mode = groups[indexPath.section].modes[indexPath.item]
+        return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in
+            UIMenu(title: mode.label, children: [
+                UIAction(title: "复制直达链接", image: UIImage(systemName: "link")) { [weak self] _ in self?.copyLink(to: mode) },
+            ])
+        }
+    }
+
+    func copyLink(to mode: ModeID) {
+        UIPasteboard.general.string = HomeScreenShortcuts.link(to: mode).absoluteString
+        ToastPresenter.show("已复制。在「快捷指令」里新建「打开 URL」并粘贴，再添加到主屏幕", in: self)
+    }
+
     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         store.selectMode(groups[indexPath.section].modes[indexPath.item])

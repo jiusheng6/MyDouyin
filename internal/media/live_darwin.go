@@ -984,6 +984,60 @@ func (l *Live) ready() (int, int, bool, bool, error) {
 	return 0, 0, false, l.hls, nil
 }
 
+// AVPlayer numbers options within the current item here, starting at one to
+// reserve zero for no selection. Query only after the item has become ready.
+func (l *Live) audibleGroupLocked() objc.ID {
+	if l.closed || l.item == 0 || objc.Send[int](l.item, sel("status")) != 1 {
+		return 0
+	}
+	return l.item.Send(sel("asset")).Send(sel("mediaSelectionGroupForMediaCharacteristic:"), nsString("AVMediaCharacteristicAudible"))
+}
+
+func (l *Live) NativeAudioTracks() ([]AudioTrack, uint64) {
+	defer autorelease()()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	group := l.audibleGroupLocked()
+	if group == 0 {
+		return nil, 0
+	}
+	options := group.Send(sel("options"))
+	selected := l.item.Send(sel("currentMediaSelection")).Send(sel("selectedMediaOptionInMediaSelectionGroup:"), group)
+	var tracks []AudioTrack
+	var active uint64
+	for i := range objc.Send[int](options, sel("count")) {
+		opt := options.Send(sel("objectAtIndex:"), i)
+		if !objc.Send[bool](opt, sel("isPlayable")) {
+			continue
+		}
+		num := uint64(i + 1)
+		if objc.Send[bool](opt, sel("isEqual:"), selected) {
+			active = num
+		}
+		label := objc.Send[string](opt.Send(sel("displayName")), sel("UTF8String"))
+		tracks = append(tracks, AudioTrack{TrackNum: num, Label: label})
+	}
+	return tracks, active
+}
+
+func (l *Live) SelectNativeAudio(num uint64) bool {
+	defer autorelease()()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	group := l.audibleGroupLocked()
+	if group == 0 || num == 0 {
+		return false
+	}
+	options := group.Send(sel("options"))
+	if num > objc.Send[uint64](options, sel("count")) {
+		return false
+	}
+	opt := options.Send(sel("objectAtIndex:"), num-1)
+	l.item.Send(sel("selectMediaOption:inMediaSelectionGroup:"), opt, group)
+	selected := l.item.Send(sel("currentMediaSelection")).Send(sel("selectedMediaOptionInMediaSelectionGroup:"), group)
+	return objc.Send[bool](opt, sel("isEqual:"), selected)
+}
+
 func itemAudioOnly(item objc.ID) bool {
 	tracks := item.Send(sel("tracks"))
 	if tracks == 0 {
