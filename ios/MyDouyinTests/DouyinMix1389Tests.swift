@@ -68,6 +68,15 @@ struct DouyinHarness {
     }
 }
 
+/// Keeps what `view` shows as a picture where MYDOUYIN_SHOTS names a folder (TEST_RUNNER_MYDOUYIN_SHOTS to xcodebuild).
+@MainActor
+func saveShot(_ view: UIView, _ name: String) async {
+    guard let dir = ProcessInfo.processInfo.environment["MYDOUYIN_SHOTS"] else { return }
+    try? await Task.sleepCompat(seconds: 1) // for what it shows to be drawn
+    let image = UIGraphicsImageRenderer(bounds: view.bounds).image { view.layer.render(in: $0.cgContext) }
+    try? image.pngData()?.write(to: URL(fileURLWithPath: dir).appendingPathComponent("\(name).png"))
+}
+
 @MainActor
 func waitFor(_ what: String, in window: UIWindow?, timeout: TimeInterval = 4, file: StaticString = #filePath, line: UInt = #line, _ condition: () -> Bool) async {
     let deadline = Date().addingTimeInterval(timeout)

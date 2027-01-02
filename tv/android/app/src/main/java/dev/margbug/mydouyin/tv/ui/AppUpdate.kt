@@ -80,7 +80,7 @@ internal fun plainNotes(notes: String): String = notes.replace("**", "").replace
 
 /** 0.2.91 · 标准版 · arm64-v8a */
 fun appVersionLine(context: Context): String {
-    val variant = if (BuildConfig.APPLICATION_ID.endsWith(".legacy")) "API 22 兼容版" else "标准版"
+    val variant = if (BuildConfig.APPLICATION_ID.endsWith(".legacy")) "Android 5.0+ 兼容版" else "标准版"
     return listOfNotNull(BuildConfig.VERSION_NAME.substringBefore('-'), variant, runningAbi(context)).joinToString(" · ")
 }
 

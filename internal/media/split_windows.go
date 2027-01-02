@@ -45,6 +45,8 @@ type splitAudio struct {
 	// native is the stream with its sound, which Media Foundation plays
 	// once the split one fails (restoreNative); "" for none.
 	native string
+	// whole: Play has the rest of mp4's file downloaded.
+	whole bool
 
 	// Clock sync state for following the video playhead without rewinding
 	// over already-played dialogue during continuous forward playback (#507).

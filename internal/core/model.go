@@ -254,12 +254,15 @@ type Comment struct {
 
 // CommentSegment is a run of a comment's text. Kind is "text", "emote"
 // (Text such as [doge], drawn from URL), "mention" (@name), "url" (a link
-// to URL) or "search" (a word the site links to its search).
+// to URL) or "search" (a word the site links to its search). A creator's
+// extra["signatureSegments"] is their signature in the same runs, where a
+// mention's AuthorID opens the account named as author:<AuthorID>.
 type CommentSegment struct {
-	Kind string `json:"kind"`
-	Text string `json:"text"`
-	URL  string `json:"url,omitempty"`
-	Size int    `json:"size,omitempty"`
+	Kind     string `json:"kind"`
+	Text     string `json:"text"`
+	URL      string `json:"url,omitempty"`
+	Size     int    `json:"size,omitempty"`
+	AuthorID string `json:"authorId,omitempty"`
 }
 
 // EmotePackage is a tab of a mode's comment emote panel; in a Text tab
@@ -278,11 +281,13 @@ type Emote struct {
 }
 
 // CommentLikeRequest is POST /modes/{mode}/comments/like: comment
-// CommentID under the item ID.
+// CommentID under the item ID. Reply tells it is a reply in a comment's
+// thread, which Douyin likes apart from a top-level comment.
 type CommentLikeRequest struct {
 	ID        string `json:"id"`
 	CommentID string `json:"commentId"`
 	Like      bool   `json:"like"`
+	Reply     bool   `json:"reply,omitempty"`
 }
 
 // CommentTranslation is the body of POST /modes/{mode}/comments/translate,
@@ -314,7 +319,10 @@ type CommentPage struct {
 	NextCursor string    `json:"nextCursor"`
 	HasMore    bool      `json:"hasMore"`
 	// CanPost is whether POST /modes/{mode}/comments takes a comment here.
-	CanPost bool  `json:"canPost,omitempty"`
+	CanPost bool `json:"canPost,omitempty"`
+	// CanLike is whether POST /modes/{mode}/comments/like likes these comments
+	// and their replies; without it a client shows the count and no button.
+	CanLike bool  `json:"canLike,omitempty"`
 	Total   int64 `json:"total,omitempty"`
 	// SearchWord is what Douyin suggests searching atop a video's comments
 	// (大家都在搜), on the first page; "" when it suggests nothing.
@@ -435,7 +443,10 @@ type PlaySession struct {
 	IsVertical          bool              `json:"isVertical"`
 	AspectRatio         float64           `json:"aspectRatio"`
 	StreamURL           string            `json:"streamUrl"`
-	StreamType          string            `json:"streamType"` // hls dash progressive
+	StreamType          string            `json:"streamType"`               // hls dash progressive
+	WebURL              string            `json:"webUrl,omitempty"`         // a live room's page on its site, to share
+	StreamHost          string            `json:"streamHost,omitempty"`     // the CDN node a live stream comes from, which StreamURL, on this device, does not say
+	StreamProtocol      string            `json:"streamProtocol,omitempty"` // flv or hls, as that node sends it
 	VideoCodec          string            `json:"videoCodec,omitempty"`
 	Headers             map[string]string `json:"headers"`
 	AudioURL            string            `json:"audioUrl"`
@@ -459,6 +470,9 @@ type PlaySession struct {
 	// SeekPreviewEndpoint is where the frames shown over the progress bar
 	// while seeking come from (GET, a SeekPreview), "" when there are none.
 	SeekPreviewEndpoint string `json:"seekPreviewEndpoint,omitempty"`
+	// LiveGuestsEndpoint is where who is on mic in the live room comes from
+	// (GET, LiveGuests), "" on a platform that does not tell (#1973).
+	LiveGuestsEndpoint string `json:"liveGuestsEndpoint,omitempty"`
 	// SkipSegments are the stretches the SponsorBlock community marked
 	// (YouTube, and B站 with 空降助手 on, #1140), for clients to skip, offer or
 	// color by Category.

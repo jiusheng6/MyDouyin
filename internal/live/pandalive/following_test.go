@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 	"testing"
+	"time"
 
 	"douyin/internal/live"
 )
@@ -121,7 +123,7 @@ func TestFollowingIncludesOfflineAndAccessibleLiveRooms(t *testing.T) {
 				]}`)
 			case "20":
 				return reply(`{"result":true,"page":{"total":21},"list":[
-					{"userId":"host","userNick":"샘플","userImg":"https://invalid.example.org/1","media":` + ratedMedia + `}
+					{"userId":"host","userNick":"샘플","userImg":"https://invalid.example.org/1","media":` + strings.Replace(ratedMedia, "{", `{"startTime":"2027-01-02 20:30:00",`, 1) + `}
 				]}`)
 			}
 		}
@@ -158,6 +160,9 @@ func TestFollowingIncludesOfflineAndAccessibleLiveRooms(t *testing.T) {
 	if err != nil || more || len(rooms) != 1 || !rooms[0].IsAdult || rooms[0].Avatar != "https://cdn.pandalive.co.kr/avatar" ||
 		rooms[0].Cover != "https://cdn.pandalive.co.kr/cover" {
 		t.Fatalf("verified last page=%v more=%v err=%v", rooms, more, err)
+	}
+	if want := time.Date(2027, 1, 2, 11, 30, 0, 0, time.UTC); !rooms[0].StartedAt.Equal(want) {
+		t.Fatalf("on air since %v, want %v", rooms[0].StartedAt, want)
 	}
 	login = guest
 	if rooms, _, err = p.Following(ctx, 1); !errors.Is(err, errExpired) || len(rooms) != 0 {

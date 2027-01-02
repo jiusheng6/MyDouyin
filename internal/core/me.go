@@ -2,15 +2,21 @@ package core
 
 import (
 	"context"
+	"errors"
 	"net/http"
+	"net/url"
+	"slices"
 	"strings"
+	"sync"
 
 	"douyin/internal/dy"
 	"douyin/internal/tiktok"
 )
 
 // MyProfile is GET /api/v1/modes/{mode}/me: the signed-in user's own page. Its
-// works are the feed channels me:posts, me:likes and me:collect.
+// works are the feed channels me:posts, me:likes and me:collect, the accounts
+// behind its counts me:following and me:followers, and on Douyin what it
+// watched is me:history.
 type MyProfile struct {
 	ID        string `json:"id"`
 	Name      string `json:"name"`
@@ -51,31 +57,36 @@ type PrivacySettings struct {
 	Settings []dy.PrivacySetting `json:"settings"`
 }
 
-// selfManager is a mode whose signed-in user can see and change their own page.
-type selfManager interface {
+// selfReader is a mode that says who is signed in.
+type selfReader interface {
 	Me(ctx context.Context) (MyProfile, error)
+}
+
+// selfManager is a mode whose signed-in user can change their own page too.
+type selfManager interface {
+	selfReader
 	EditMe(ctx context.Context, e dy.ProfileEdit) (note string, err error)
 	Privacy(ctx context.Context) ([]dy.PrivacySetting, error)
 	SetPrivacy(ctx context.Context, key string, value int) error
 }
 
-func (c *Core) selfMode(r *http.Request) (selfManager, error) {
+func selfMode[T any](c *Core, r *http.Request) (s T, err error) {
 	_, a, err := c.pathMode(r)
 	if err != nil {
-		return nil, err
+		return s, err
 	}
-	s, ok := a.(selfManager)
+	s, ok := a.(T)
 	if !ok {
-		return nil, ErrUnsupported("该平台没有可管理的个人主页")
+		return s, ErrUnsupported("该平台没有可管理的个人主页")
 	}
 	if !a.Auth(r.Context()).SignedIn {
-		return nil, ErrNeedLogin("登录后查看自己的主页")
+		return s, ErrNeedLogin("登录后查看自己的主页")
 	}
 	return s, nil
 }
 
 func (c *Core) getMe(r *http.Request) (any, error) {
-	s, err := c.selfMode(r)
+	s, err := selfMode[selfReader](c, r)
 	if err != nil {
 		return nil, err
 	}
@@ -83,7 +94,7 @@ func (c *Core) getMe(r *http.Request) (any, error) {
 }
 
 func (c *Core) editMe(r *http.Request) (any, error) {
-	s, err := c.selfMode(r)
+	s, err := selfMode[selfManager](c, r)
 	if err != nil {
 		return nil, err
 	}
@@ -99,7 +110,7 @@ func (c *Core) editMe(r *http.Request) (any, error) {
 }
 
 func (c *Core) getPrivacy(r *http.Request) (any, error) {
-	s, err := c.selfMode(r)
+	s, err := selfMode[selfManager](c, r)
 	if err != nil {
 		return nil, err
 	}
@@ -108,7 +119,7 @@ func (c *Core) getPrivacy(r *http.Request) (any, error) {
 }
 
 func (c *Core) setPrivacy(r *http.Request) (any, error) {
-	s, err := c.selfMode(r)
+	s, err := selfMode[selfManager](c, r)
 	if err != nil {
 		return nil, err
 	}
@@ -155,6 +166,32 @@ func (m *dyMode) SetPrivacy(_ context.Context, key string, value int) error {
 	return m.writeErr(m.c.SetPrivacy(key, value))
 }
 
+// Me is the 红果 account. Its interfaces give no counts of follows, fans or
+// likes, so they stay 0 and the phone leaves them out (#1987).
+func (h *hongguoMode) Me(context.Context) (MyProfile, error) {
+	a := h.acct.CurrentAccount()
+	return MyProfile{ID: a.UserID, Name: a.Name, Avatar: h.e.ImageURL(ModeHongguo, a.AvatarURL)}, nil
+}
+
+// hgMyTracks is the phone's own 红果 page (#1987), each list a tab of 追剧.
+// 追更 is the dramas followed that have episodes or a season not seen yet.
+var hgMyTracks = map[string]string{
+	"history": "recent", "favorites": "favorites", "updates": "favorites", "reservations": "reservations", "producers": "producers",
+}
+
+func (h *hongguoMode) myFeed(ctx context.Context, list string, filter url.Values) (FeedPage, error) {
+	track, ok := hgMyTracks[list]
+	if !ok {
+		return FeedPage{}, errNotFound("红果「我的」没有这个列表：" + list)
+	}
+	page, err := h.track(ctx, url.Values{"track": {track}, "status": {filter.Get("status")}})
+	page.Filters = nil
+	if list == "updates" {
+		page.Items = slices.DeleteFunc(page.Items, func(c MediaCard) bool { return c.Extra["update"] == nil })
+	}
+	return page, err
+}
+
 func (m *ttMode) Me(context.Context) (MyProfile, error) {
 	u, err := m.c.Self()
 	if err != nil {
@@ -183,10 +220,115 @@ func (m *ttMode) SetPrivacy(_ context.Context, key string, value int) error {
 	return m.err(m.c.SetPrivacy(key, value))
 }
 
+// myPeople is the accounts the signed-in user follows, or those following
+// them (#1986). The lists seldom say who is on air, so the rooms of those
+// followed are read beside the first page: their accounts lead 关注, each with
+// its room, and are left out of the pages they belong in.
+func (m *dyMode) myPeople(ctx context.Context, tab, cursor string) (FeedPage, error) {
+	if !m.signedIn() {
+		return FeedPage{}, ErrNeedLogin("登录抖音后查看自己的主页")
+	}
+	secUID, err := m.selfSecUIDForFeed(ctx)
+	if err != nil {
+		return FeedPage{}, m.readErr(err)
+	}
+	var rooms []dy.Video
+	var reading sync.WaitGroup
+	if cursor == "" {
+		reading.Go(func() {
+			liveCtx, cancel := context.WithTimeout(ctx, dyFollowLiveTimeout)
+			defer cancel()
+			rooms, _ = m.fetchFollowLive(liveCtx) // without them the list is still whole
+			rooms = slices.DeleteFunc(slices.Clone(rooms), func(r dy.Video) bool { return r.Live == nil || r.AuthorID == "" })
+		})
+	}
+	us, next, err := m.ensureUserPages().page(ctx, "me:"+tab, cursor, func() dy.Pager[dy.User] {
+		if tab == "followers" {
+			return m.api().Followers(secUID)
+		}
+		return m.api().Following(secUID)
+	})
+	reading.Wait()
+	if err != nil {
+		if errors.Is(err, dy.ErrNeedLogin) {
+			m.clearSelfSecUID()
+		}
+		return FeedPage{}, m.readErr(err)
+	}
+	m.mu.Lock()
+	if cursor == "" {
+		m.onAir = rooms
+	}
+	rooms = m.onAir
+	m.mu.Unlock()
+	roomOf := func(id string) int {
+		return slices.IndexFunc(rooms, func(r dy.Video) bool { return r.AuthorID == id })
+	}
+	var live, rest []dy.User
+	if tab == "following" && cursor == "" {
+		for i, r := range rooms {
+			u := dy.User{ID: r.AuthorID, UID: r.AuthorUID, Name: r.Author, Avatar: r.Avatar}
+			if at := slices.IndexFunc(us, func(u dy.User) bool { return u.ID == r.AuthorID }); at >= 0 {
+				u = us[at]
+			}
+			u.Live = &rooms[i]
+			live = append(live, u)
+		}
+	}
+	for _, u := range us {
+		at := roomOf(u.ID)
+		if at >= 0 && tab == "following" {
+			continue // among live, on the first page
+		}
+		if at >= 0 {
+			u.Live = &rooms[at]
+		}
+		rest = append(rest, u)
+	}
+	us = append(live, rest...)
+	items := make([]MediaCard, 0, len(us))
+	for _, u := range us {
+		if u.ID == "" {
+			continue
+		}
+		if tab == "following" {
+			u.FollowStatus = max(u.FollowStatus, 1)
+		}
+		card := dyUserCard(m.e, m.videos, m.users, u, true)
+		if u.OnAir {
+			card.Badge = "直播中" // its room unknown, the account's page has it
+		}
+		items = append(items, card)
+	}
+	return FeedPage{Items: items, NextCursor: next, HasMore: next != ""}, nil
+}
+
+// myPeople is the same on TikTok, which does not say who is on air.
+func (m *ttMode) myPeople(ctx context.Context, tab, cursor string) (FeedPage, error) {
+	start := m.c.Following
+	if tab == "followers" {
+		start = m.c.Followers
+	}
+	us, next, err := m.people.page(ctx, "me:"+tab, cursor, start)
+	if err != nil {
+		return FeedPage{}, m.readErr(err)
+	}
+	items := make([]MediaCard, 0, len(us))
+	for _, u := range us {
+		extra := creatorExtra(tab == "following" || u.FollowStatus > 0, true, u.Signature, u.Followers, int64(u.Liked), int64(u.Works))
+		extra["uid"], extra["handle"] = u.UID, u.Handle
+		items = append(items, *authorHero(m.e, ModeTikTok, u.ID, u.Name, u.Avatar, "@"+u.Handle, extra))
+	}
+	return FeedPage{Items: items, NextCursor: next, HasMore: next != ""}, nil
+}
+
 // myFeed is a list of the signed-in user's own page.
 func (m *ttMode) myFeed(ctx context.Context, tab, cursor string) (FeedPage, error) {
 	if !m.c.HasSession() {
 		return FeedPage{}, ErrNeedLogin("登录 TikTok 后查看自己的主页")
+	}
+	if tab == "following" || tab == "followers" {
+		return m.myPeople(ctx, tab, cursor)
 	}
 	var start func() dy.Pager[dy.Video]
 	switch {

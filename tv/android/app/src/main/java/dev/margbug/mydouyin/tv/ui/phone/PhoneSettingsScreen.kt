@@ -206,7 +206,7 @@ private fun settingsDiagnosticsReport(vm: AppViewModel, coreSummary: String, hea
         外观主题: ${vm.themeMode.label} | 竖屏氛围光: ${onOff(!s.oledPureBlack)} | 屏幕方向: ${vm.touchOrientation.label} | 界面缩放: ${uiScaleLabel(vm.uiScale)}
         当前平台: ${vm.modeInfo().label} (${vm.mode.id}) | 默认启动: ${vm.modeInfo(s.defaultMode).label}
         平台可见: $visible/${all.size} | 新增默认隐藏: ${if (s.newModesDisabled) "是" else "否"}
-        播放偏好: ${speedLabel(PlaybackController.normalizeDefaultSpeed(s.defaultSpeed))} | 连播:${onOff(s.autoplayNext)} | 跳片头:${onOff(s.skipIntroOutro)} | 响度均衡:${onOff(s.loudnessNorm)}
+        播放偏好: ${speedLabel(PlaybackController.normalizeDefaultSpeed(s.defaultSpeed))} | 连播:${onOff(s.autoplayNext)} | 红果连播:${onOff(vm.hongguoAutoplayNext)} | 跳片头:${onOff(s.skipIntroOutro)} | 响度均衡:${onOff(s.loudnessNorm)}
         弹幕字幕: 弹幕${onOff(s.danmakuEnabled)}(密度${formatPct(s.danmakuDensity)}/字号${formatPct(s.danmakuFontScale)}/透明${formatPct(s.danmakuOpacity)}/区域${formatPct(s.danmakuArea)}/屏蔽${s.danmakuBlock.size}) | 字幕${onOff(s.subtitlesEnabled)}(双语:${onOff(s.subtitlesBilingual)})
         网络代理: ${s.proxyUrl.ifEmpty { "未配置" }} | MyTV代理:${onOff(s.tvboxUseProxy)} | T3 DEX:${onOff(s.tvboxLocalT3)} | TikTok地区:${s.tiktokRegion}
         已登录平台: $signedIn
@@ -263,6 +263,7 @@ internal fun PhoneSettingsScreen(vm: AppViewModel) {
             when (current) {
                 SettingsSubpage.DANMAKU -> PhoneDanmakuSettingsPage(vm, pop, openPicker)
                 SettingsSubpage.PLATFORMS -> PhonePlatformManagementPage(vm, pop)
+                SettingsSubpage.SHORTCUTS -> PhoneModeShortcutsPage(vm, pop)
                 SettingsSubpage.TABS -> PhoneTabsSettingsPage(vm, pop)
                 SettingsSubpage.ACCOUNTS -> PhoneAccountsProxyPage(vm, pop, openPicker)
                 SettingsSubpage.PLUGINS -> PhonePluginMarketScreen(vm, pop)
@@ -412,6 +413,13 @@ private fun SettingsMainList(
                 SettingsValueRow(PhoneIcons.Pause, "暂停手势", s.tapToPause.label) { openPicker(tapToPausePicker(vm)) }
                 PhoneHairlineDivider()
                 SettingsSwitchRow(
+                    PhoneIcons.Play,
+                    "暂停时显示居中播放图标",
+                    vm.pauseIconShown,
+                    subtitle = if (vm.pauseIconShown) "短视频、短剧暂停时画面中央显示三角" else "已关闭 · 暂停画面不挡内容，方便截屏；点画面照常继续播放",
+                ) { on -> vm.updatePauseIconShown(on) }
+                PhoneHairlineDivider()
+                SettingsSwitchRow(
                     PhoneIcons.Heart,
                     "双击点赞",
                     s.doubleTapLike,
@@ -442,8 +450,12 @@ private fun SettingsMainList(
                 SettingsValueRow(PhoneIcons.EyeOff, SettingsSubpage.INCOGNITO.title, incognitoSourcesSummary(s)) { push(SettingsSubpage.INCOGNITO) }
                 PhoneHairlineDivider()
                 SettingsSwitchRow(
-                    PhoneIcons.SkipForward, "自动连播下一集", s.autoplayNext, subtitle = "B 站和 YouTube 接着播列表里的下一个视频",
+                    PhoneIcons.SkipForward, "自动连播下一集", s.autoplayNext, subtitle = "短视频播完自动划到下一条；长剧、B 站、YouTube 和听书接着播下一个",
                 ) { on -> set { it.copy(autoplayNext = on) } }
+                PhoneHairlineDivider()
+                SettingsSwitchRow(
+                    PhoneIcons.SkipForward, "红果短剧自动连播下一集", vm.hongguoAutoplayNext, subtitle = "只管红果短剧，与上面的「自动连播下一集」互不影响",
+                ) { on -> vm.updateHongguoAutoplayNext(on) }
                 PhoneHairlineDivider()
                 SettingsSwitchRow(
                     PhoneIcons.Refresh, "随机连播", s.autoNextShuffle, enabled = s.autoplayNext,
@@ -453,7 +465,12 @@ private fun SettingsMainList(
                 SettingsSwitchRow(
                     PhoneIcons.Pause, stringResource(R.string.dy_pause_at_end), s.douyinPauseAtEnd,
                     subtitle = stringResource(R.string.dy_pause_at_end_hint),
-                ) { on -> set { it.copy(douyinPauseAtEnd = on) } }
+                ) { on -> set { it.withDouyinPauseAtEnd(on) } }
+                PhoneHairlineDivider()
+                SettingsSwitchRow(
+                    PhoneIcons.Refresh, stringResource(R.string.dy_loop_single), s.douyinLoopSingle,
+                    subtitle = stringResource(R.string.dy_loop_single_hint),
+                ) { on -> set { it.withDouyinLoopSingle(on) } }
                 PhoneHairlineDivider()
                 SettingsSwitchRow(
                     PhoneIcons.More, stringResource(R.string.dy_compact_rail), s.douyinCompactRail,
@@ -512,9 +529,21 @@ private fun SettingsMainList(
                 SettingsValueRow(PhoneIcons.Grid, SettingsSubpage.PLATFORMS.title, "$visibleModeCount/${allModes.size}") { push(SettingsSubpage.PLATFORMS) }
                 PhoneHairlineDivider()
                 SettingsValueRow(
+                    PhoneIcons.Plus, SettingsSubpage.SHORTCUTS.title, "",
+                    subtitle = "把常看的平台放到手机桌面，点开直达",
+                ) { push(SettingsSubpage.SHORTCUTS) }
+                PhoneHairlineDivider()
+                SettingsValueRow(
                     PhoneIcons.ListIcon, SettingsSubpage.TABS.title, "",
                     subtitle = "把常看的标签排到前面，不看的关掉",
                 ) { push(SettingsSubpage.TABS) }
+                PhoneHairlineDivider()
+                SettingsSwitchRow(
+                    PhoneIcons.Search, "隐藏搜索热搜", vm.hidesHotSearch,
+                    subtitle = "所有平台的搜索页都不显示热搜",
+                ) { on -> vm.updateHidesHotSearch(on) }
+                PhoneHairlineDivider()
+                SettingsValueRow(PhoneIcons.Search, "搜索默认范围", if (vm.searchTabInMode) "当前所在平台" else "全局搜索") { openPicker(searchScopePicker(vm)) }
                 PhoneHairlineDivider()
                 SettingsValueRow(PhoneIcons.User, SettingsSubpage.ACCOUNTS.title, "$signedInCount 已登录") { push(SettingsSubpage.ACCOUNTS) }
                 PhoneHairlineDivider()

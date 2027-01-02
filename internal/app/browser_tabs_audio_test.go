@@ -29,6 +29,7 @@ func TestBrowserTabsSimultaneousPlaybackAndVisualDetach(t *testing.T) {
 	a.now = func() time.Time { return baseNow }
 	a.volume = 0.75
 	a.setBrowserMode(true)
+	a.browser.playBehind = true
 
 	// Mount a Live tab with an active room and verify switching away detaches ONLY visuals
 	// without setting modeSuspended or closing the cell's player.
@@ -129,6 +130,7 @@ func TestBrowserTabsIndependentVolumeAndMuteAllModes(t *testing.T) {
 	a.volumeBoost = true
 	a.muted = false
 	a.setBrowserMode(true)
+	a.browser.playBehind = true
 
 	dyTab := a.browser.tabs[0]
 	dyFP := &fakeHGVideoPlayer{playing: true}
@@ -187,6 +189,7 @@ func TestBrowserTabsBackgroundTickAndIdleAutoSleep(t *testing.T) {
 	now := time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC)
 	a.now = func() time.Time { return now }
 	a.setBrowserMode(true)
+	a.browser.playBehind = true
 	a.browser.sleepMinutes = 5
 
 	idleTab := a.openModeBrowserTab(modeBili, false)
@@ -641,6 +644,7 @@ func TestBrowserTabsBackgroundTickAutoNextAndProgressSync(t *testing.T) {
 	a.volume = 0.8
 	a.biliAutoNext = true
 	a.setBrowserMode(true)
+	a.browser.playBehind = true
 
 	// 1. Background Bili multi-part tab.
 	bPartTab := a.openModeBrowserTab(modeBili, false)
@@ -817,6 +821,7 @@ func TestBrowserTabsPerTabVolumeScaleMixing(t *testing.T) {
 	a.volume = 0.8
 	a.muted = false
 	a.setBrowserMode(true)
+	a.browser.playBehind = true
 
 	bTab := a.openModeBrowserTab(modeBili, false)
 	bFP := &fakeHGVideoPlayer{playing: true}

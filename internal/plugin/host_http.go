@@ -687,7 +687,47 @@ func (h *pluginNetHost) routes(req *http.Request) ([]*url.URL, error) {
 // proxy that went away after startup (proxy software quit, stale system proxy
 // cache, saved overseas ProxyURL while the proxy is off) would fail every
 // request until the app restarts (#1305).
+//
+// An idempotent request answered by a Cloudflare challenge page is sent again
+// a couple of times: clearance depends on the visitor's device and on ongoing
+// behaviour checks (Precursor), so one challenge does not mean the next request
+// meets the same verdict. The official header is cf-mitigated: challenge.
 func (h *pluginNetHost) roundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := h.roundTripRoutes(req)
+	if err != nil || !isCloudflareChallenge(resp) || (req.Method != http.MethodGet && req.Method != http.MethodHead) ||
+		(req.Body != nil && req.Body != http.NoBody) {
+		return resp, err
+	}
+	for _, delay := range cfChallengeRetryDelays {
+		timer := time.NewTimer(delay)
+		select {
+		case <-req.Context().Done():
+			timer.Stop()
+			return resp, nil
+		case <-timer.C:
+		}
+		retry := req.Clone(req.Context())
+		next, retryErr := h.roundTripRoutes(retry)
+		if retryErr != nil {
+			return resp, nil
+		}
+		if isCloudflareChallenge(next) {
+			next.Body.Close()
+			continue
+		}
+		resp.Body.Close()
+		return next, nil
+	}
+	return resp, nil
+}
+
+func isCloudflareChallenge(resp *http.Response) bool {
+	return resp != nil && strings.EqualFold(strings.TrimSpace(resp.Header.Get("Cf-Mitigated")), "challenge")
+}
+
+var cfChallengeRetryDelays = []time.Duration{200 * time.Millisecond, 600 * time.Millisecond}
+
+func (h *pluginNetHost) roundTripRoutes(req *http.Request) (*http.Response, error) {
 	if _, pinned := req.Context().Value(routeKey{}).(*url.URL); pinned {
 		return h.roundTripOnce(req)
 	}

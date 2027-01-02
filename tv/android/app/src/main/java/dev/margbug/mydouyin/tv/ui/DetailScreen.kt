@@ -9,6 +9,7 @@ import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -253,6 +254,14 @@ private fun WideDetailScreen(
     }
 }
 
+/** The buttons under the head: more than a line of them wraps on a TV and scrolls under a finger. */
+@Composable
+private fun DetailActions(buttons: @Composable () -> Unit) {
+    val spacing = Arrangement.spacedBy(12.dp)
+    if (LocalIsTv.current) FlowRow(Modifier.focusRestorer(), spacing, spacing) { buttons() }
+    else Row(Modifier.horizontalScroll(rememberScrollState()), spacing) { buttons() }
+}
+
 private fun androidx.compose.foundation.lazy.LazyListScope.detailBody(
     vm: AppViewModel,
     ui: DetailUi,
@@ -286,9 +295,13 @@ private fun androidx.compose.foundation.lazy.LazyListScope.detailBody(
     // With no site open yet there is nothing to play: the remote starts on the sites.
     val unopened = det.routes.isEmpty() && det.sources.isNotEmpty()
     if (!unopened) item("actions") {
-        val modifier = if (LocalIsTv.current) Modifier.focusRestorer() else Modifier.horizontalScroll(rememberScrollState())
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = modifier) {
-            PillButton(
+        DetailActions {
+            if (isTv && card.hongguoUpcoming) PillButton(
+                if (vm.hongguoReservations.waiting(card) != null) "已预约" else "预约上线提醒",
+                { vm.hongguoReservations.open(card) },
+                Modifier.focusRequester(play),
+                selected = true,
+            ) else PillButton(
                 when {
                     book && canResume -> "继续阅读 ${resumeEp.title}"
                     book -> "开始阅读"
@@ -364,6 +377,18 @@ private fun androidx.compose.foundation.lazy.LazyListScope.detailBody(
             }
         }
     }
+    val upcomingSeasons = if (isTv) det.related.filter { it.hongguoUpcoming && it.seasonLabel.isNotEmpty() } else emptyList()
+    if (upcomingSeasons.isNotEmpty()) item("upcoming_seasons") {
+        Column {
+            SectionTitle("待上线")
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(4.dp), modifier = Modifier.focusRestorer()) {
+                itemsIndexed(upcomingSeasons, key = { i, c -> "${c.id}:$i" }) { _, c ->
+                    val booked = vm.hongguoReservations.waiting(c) != null
+                    PillButton("${c.seasonLabel} · ${if (booked) "已预约" else "预约上线提醒"}", { vm.hongguoReservations.open(c) }, selected = booked)
+                }
+            }
+        }
+    }
     if (episodes.size > 1) {
         val episodeGroups = buildDetailEpisodeGroups(episodes, reversed = episodesReversed)
         val safeGroup = ui.group.coerceIn(0, (episodeGroups.size - 1).coerceAtLeast(0))
@@ -422,6 +447,8 @@ private fun androidx.compose.foundation.lazy.LazyListScope.detailBody(
                             PillButton(
                                 ep.title.ifEmpty { "第${ep.index + 1}集" },
                                 { vm.playFromDetail(ep.index, resume = source == Mode.HONGGUO || here) },
+                                // A long title wraps, so all of it is on the screen at once.
+                                if (LocalUiSize.current.far) Modifier.widthIn(max = 480.dp) else Modifier,
                                 selected = here,
                                 watched = ep.watched,
                             )
@@ -490,8 +517,8 @@ private fun androidx.compose.foundation.lazy.LazyListScope.detailBody(
                     itemsIndexed(det.related, key = { i, c -> "${c.source.id}:${c.id}:$i" }) { i, c ->
                         val key = "related/${c.id}/$i"
                         MediaCardView(
-                            c, if (c.aspect == Aspect.LANDSCAPE) Aspect.LANDSCAPE else Aspect.POSTER,
-                            onClick = { vm.openDetail(c) },
+                            vm.hongguoReservations.marked(c), if (c.aspect == Aspect.LANDSCAPE) Aspect.LANDSCAPE else Aspect.POSTER,
+                            onClick = { if (isTv && c.hongguoUpcoming) vm.hongguoReservations.open(c) else vm.openDetail(c) },
                             onLongClick = { vm.openCardMenu(c, key, det.related, null) },
                             onFocused = { vm.onCardFocused(c, key, det.related) },
                         )

@@ -32,6 +32,7 @@ type hgUpdate struct {
 	Seen       int       `json:"seen"`
 	Latest     int       `json:"latest"`
 	NewSeason  string    `json:"newSeason,omitempty"`
+	NewLabel   string    `json:"newLabel,omitempty"` // of NewSeason, 第20季
 	SeenSeason string    `json:"seenSeason,omitempty"`
 	CheckedAt  time.Time `json:"checkedAt"`
 }
@@ -96,6 +97,33 @@ func (h *hongguoMode) updateSeriesID(ids ...string) string {
 		}
 	}
 	return ""
+}
+
+// laterSeasonLabel is the newest season out of g's drama, 第20季, when that is
+// after every one followed or watched, else "". Unlike 有新季 it stays once the
+// user has opened the drama (#1920).
+func (h *hongguoMode) laterSeasonLabel(g hgCoreSeasonGroup[hgMergedFav]) string {
+	have, label := 0, ""
+	known := map[string]bool{}
+	for _, m := range g.Members {
+		known[m.Item.entry.SeriesID] = true
+		have = max(have, hgCoreParseSeasonInfo(m.Item.entry.Title, "", "").seasonNum)
+	}
+	for _, m := range g.Members {
+		h.mu.Lock()
+		u := h.updates[m.Item.entry.SeriesID]
+		h.mu.Unlock()
+		if u.NewSeason == "" || known[u.NewSeason] {
+			continue
+		}
+		if watched, _ := h.hist.Get(u.NewSeason); watched.EpisodeIndex > 0 {
+			continue
+		}
+		if n, _ := hgCoreParseSeasonLabel(u.NewLabel); n > have {
+			have, label = n, u.NewLabel
+		}
+	}
+	return label
 }
 
 // seenUpdate records that the user opened series id, now of the given
@@ -171,7 +199,7 @@ func (h *hongguoMode) checkDramas(ctx context.Context) (hgUpdatesResult, error) 
 			}
 			break
 		}
-		later := make([]string, len(series))
+		later := make([]hg.Season, len(series))
 		var wg sync.WaitGroup
 		for worker := range hgUpdateLoads {
 			wg.Go(func() {
@@ -179,7 +207,7 @@ func (h *hongguoMode) checkDramas(ctx context.Context) (hgUpdatesResult, error) 
 					if s := series[i]; s.MultiSeason || hgCoreAlbumKey(s.AlbumID) != "" {
 						seasons, _ := safeHGSeasons(ctx, h.svc, s.ID)
 						h.cacheSeasons(s.ID, seasons)
-						later[i] = hgLatestSeasonAfter(seasons, s.ID)
+						later[i], _ = hg.NewestSeasonAfter(seasons, s.ID, hgSeasonPlayable)
 					}
 				}
 			})
@@ -212,7 +240,8 @@ func (h *hongguoMode) checkDramas(ctx context.Context) (hgUpdatesResult, error) 
 
 // noteUpdate keeps what a check found of s. The first one compares with the
 // episodes known until then; with none known, all there is counts as seen.
-func (h *hongguoMode) noteUpdate(s hg.Series, later string, known map[string]int) {
+func (h *hongguoMode) noteUpdate(s hg.Series, next hg.Season, known map[string]int) {
+	later := strings.TrimSpace(next.SeriesID)
 	progress, _ := h.hist.Get(later)
 	_, followed := known[later]
 	h.mu.Lock()
@@ -231,27 +260,14 @@ func (h *hongguoMode) noteUpdate(s hg.Series, later string, known map[string]int
 	}
 	if later != "" {
 		u.NewSeason = later
+		p := hgCoreParseSeasonInfo(next.Title, next.Label, "")
+		u.NewLabel = hgCoreFormatSeasonLabel(p.seasonNum, p.seasonUnit)
 		if fresh || followed || progress.EpisodeIndex > 0 {
 			u.SeenSeason = later
 		}
 	}
 	u.CheckedAt = time.Now()
 	h.updates[s.ID] = u
-}
-
-// hgLatestSeasonAfter is the last season out after id's, never a same-title
-// search hit: "" when id's is the last or not among them.
-func hgLatestSeasonAfter(seasons []hg.Season, id string) string {
-	cur := slices.IndexFunc(seasons, func(sn hg.Season) bool { return strings.TrimSpace(sn.SeriesID) == id })
-	if cur < 0 {
-		return ""
-	}
-	for _, sn := range slices.Backward(seasons[cur+1:]) {
-		if hgSeasonPlayable(sn) {
-			return strings.TrimSpace(sn.SeriesID)
-		}
-	}
-	return ""
 }
 
 func (c *Core) hgCheckUpdates(r *http.Request) (any, error) {

@@ -30,7 +30,7 @@ func TestPanelBelowTheVideoInEveryMode(t *testing.T) {
 	}{
 		{"抖音直播", func(a *app, _ bool) setup {
 			p := stub("直播", 1)
-			p.list[0].v.Live = &dy.Live{WebRID: "123"}
+			p.list[0].v.Live, p.list[0].liveEntry = &dy.Live{WebRID: "123"}, livePicked
 			a.pages, a.feed, a.picks = []*page{p}, p, stub("精选", 1)
 			a.liveChat = &liveRoomView{room: p.list[0].v.Live}
 			return setup{a.view, "关闭直播互动", func() { a.liveChat.hidden = true }}

@@ -1,4 +1,5 @@
 import AVFoundation
+import MediaPlayer
 import UIKit
 import XCTest
 @testable import MyDouyin
@@ -684,6 +685,102 @@ final class PlaybackEngineTests: XCTestCase {
             actions: PlayActionState(canLike: false, liked: false, canCollect: false, collected: false, canFollow: false, followed: false, likeCount: 0, commentCount: 0),
             nextCard: nil
         )
+    }
+}
+
+
+/// #1999: a headset's play and pause reach what plays on screen, and the 喜马拉雅 player behind it gets them back.
+@MainActor
+final class MediaKeys1999Tests: XCTestCase {
+    private final class Album: NowPlayingSource {
+        var published = 0
+        var plays = false
+        func publishNowPlaying() {
+            published += 1
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = [MPNowPlayingInfoPropertyPlaybackRate: plays ? 1.0 : 0.0]
+        }
+    }
+
+    private func video(_ id: String, live: Bool = false) throws -> PlaybackEngine {
+        let store = AppStore(repository: MockMediaRepository.shared)
+        let engine = PlaybackEngine(store: store)
+        let card = MediaCard(
+            id: id, source: .douyin, title: "视频 \(id)", subtitle: "", author: "作者", authorId: "", aspect: .portrait,
+            badge: "", categoryTag: "", score: "", durationSec: 60, progressSec: 0, episode: 1, totalEpisodes: 1,
+            isLive: live, isVertical: true, viewerCountText: "", likeCountText: "", commentCountText: "", publishedText: "",
+            artworkMood: .inkPorcelain, artworkMonogram: "视", coverURL: nil
+        )
+        engine.openOffline(PlaySessionData(
+            sessionId: id, card: card, authorAvatarURL: nil, streamURL: URL(fileURLWithPath: "/tmp/\(id)-1999.mp4"), streamKind: .progressive,
+            headers: [:], audioURL: nil, volumeGain: 1, aspectRatio: 9.0 / 16.0, durationSec: 60, resumePositionSec: 0,
+            skipIntroSec: 0, skipOutroSec: 0, qualities: [], audioQualities: [], routes: [], episodes: [], currentEpisodeIndex: 0,
+            chapters: [], subtitles: [], danmaku: DanmakuSourceInfo(supported: false, isLive: false, endpoint: "", wsEndpoint: ""),
+            actions: PlayActionState(canLike: false, liked: false, canCollect: false, collected: false, canFollow: false, followed: false, likeCount: 0, commentCount: 0),
+            nextCard: nil
+        ), card: card)
+        addTeardownBlock { @MainActor in engine.close() }
+        return engine
+    }
+
+    private var shownTitle: String? {
+        MPNowPlayingInfoCenter.default().nowPlayingInfo?[MPMediaItemPropertyTitle] as? String
+    }
+
+    private func toggle() -> Bool { MediaKeys.shared.press { !$0.mediaKeysPlaying } }
+
+    func testAHeadsetPausesAndPlaysTheVideoAndTheLiveRoomOnScreen() throws {
+        for live in [false, true] {
+            let engine = try video(live ? "room" : "clip", live: live)
+            XCTAssertTrue(engine.state.isPlaying)
+            XCTAssertEqual(shownTitle, live ? "视频 room" : "视频 clip")
+            XCTAssertTrue(toggle())
+            XCTAssertFalse(engine.state.isPlaying)
+            XCTAssertTrue(toggle(), "paused, it is still the one to play")
+            XCTAssertTrue(engine.state.isPlaying)
+            engine.close()
+            XCTAssertFalse(toggle(), "nothing is on")
+        }
+    }
+
+    func testAFeedKeepsItsOwnPauseAndAMutedTileHasNoKeys() throws {
+        let engine = try video("feed")
+        var paused: [Bool] = []
+        engine.onMediaKey = { paused.append($0) }
+        XCTAssertTrue(toggle())
+        XCTAssertEqual(paused, [true])
+        let tile = try video("tile")
+        tile.close()
+        XCTAssertFalse(toggle())
+        tile.isMuted = true
+        engine.pause()
+        engine.play()
+        XCTAssertEqual(shownTitle, "视频 feed")
+    }
+
+    func testOffScreenTheAlbumBehindHasTheKeysAgain() throws {
+        let album = Album()
+        NowPlayingOwner.claim(album)
+        defer { NowPlayingOwner.release(album) }
+        let engine = try video("left")
+        XCTAssertFalse(NowPlayingOwner.owns(album))
+        NotificationCenter.default.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+        XCTAssertTrue(NowPlayingOwner.owns(album), "the lock screen must not start a video that stops in the background")
+        XCTAssertEqual(album.published, 1)
+        engine.seek(to: 5)
+        XCTAssertTrue(NowPlayingOwner.owns(album), "the stopped video took the keys back off screen")
+        NotificationCenter.default.post(name: .myDouyinWillEnterForeground, object: nil)
+        XCTAssertFalse(NowPlayingOwner.owns(album))
+
+        // Paused, the video leaves the album the user started meanwhile alone.
+        engine.pause()
+        album.plays = true
+        NotificationCenter.default.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+        NotificationCenter.default.post(name: .myDouyinWillEnterForeground, object: nil)
+        XCTAssertTrue(NowPlayingOwner.owns(album))
+        engine.play()
+        XCTAssertFalse(NowPlayingOwner.owns(album))
+        engine.close()
+        XCTAssertTrue(NowPlayingOwner.owns(album))
     }
 }
 

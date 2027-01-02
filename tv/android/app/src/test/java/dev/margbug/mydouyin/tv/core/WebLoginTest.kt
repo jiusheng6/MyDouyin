@@ -46,6 +46,10 @@ class WebLoginTest {
             assertTrue(url, twitterLogin.allowsNavigation(url))
         }
         assertFalse(twitterLogin.ownsUrl("https://accounts.google.com/o"))
+        // Cloudflare's challenge iframe must not be mistaken for an off-site login page.
+        assertTrue(twitterLogin.allowsNavigation("https://challenges.cloudflare.com/cdn-cgi/challenge-platform/x"))
+        assertTrue(twitterLogin.allowsNavigation("about:blank"))
+        assertTrue(twitterLogin.allowsNavigation("about:srcdoc"))
         for (url in listOf(
             "http://x.com/", "https://fakex.com/", "https://x.com.evil.test/", "https://evil.test@x.com/",
             "https://x.com:8443/", "http://accounts.google.com/", "https://google.com.evil.test/", "https://www.facebook.com/",

@@ -16,7 +16,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -98,12 +100,31 @@ internal fun radioStageInfo(session: PlaySession?, card: MediaCard?, coverUrl: S
  * artwork, a vignette that keeps the top and bottom bars legible, and the station card in the middle.
  */
 @Composable
-internal fun RadioStage(info: RadioStageInfo, accent: Color, oledPureBlack: Boolean, modifier: Modifier = Modifier) {
+internal fun RadioStage(info: RadioStageInfo, accent: Color, oledPureBlack: Boolean, modifier: Modifier = Modifier, lyrics: Boolean = false) {
     BoxWithConstraints(modifier.testTag(RADIO_STAGE_TAG)) {
         RadioBackdrop(info.coverUrl, accent, oledPureBlack, Modifier.matchParentSize())
         // Portrait's 16:9 stage is short: art beside the text there; full screen stacks them like the desktop card.
         val stacked = maxHeight >= 300.dp && maxWidth >= 280.dp
-        RadioCard(info, accent, stacked, Modifier.align(Alignment.Center).padding(horizontal = 20.dp, vertical = 44.dp))
+        val place = when {
+            !lyrics -> Modifier.align(Alignment.Center)
+            maxWidth > maxHeight -> Modifier.align(Alignment.CenterStart).fillMaxWidth(0.42f)
+            else -> Modifier.align(Alignment.TopCenter).padding(top = 28.dp)
+        }
+        RadioCard(info, accent, stacked, place.padding(horizontal = 20.dp, vertical = 44.dp))
+    }
+}
+
+/** A full-screen song's [lyrics], beside its card or, on an upright screen, under it (#1918). */
+@Composable
+internal fun RadioLyrics(modifier: Modifier, lyrics: @Composable (Modifier) -> Unit) {
+    BoxWithConstraints(modifier) {
+        lyrics(
+            if (maxWidth > maxHeight) {
+                Modifier.align(Alignment.CenterEnd).fillMaxWidth(0.58f).fillMaxHeight().padding(start = 12.dp, end = 32.dp, top = 56.dp, bottom = 72.dp)
+            } else {
+                Modifier.align(Alignment.BottomCenter).fillMaxWidth().fillMaxHeight(0.56f).padding(start = 28.dp, end = 28.dp, bottom = 104.dp)
+            },
+        )
     }
 }
 

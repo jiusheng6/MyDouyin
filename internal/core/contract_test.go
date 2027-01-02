@@ -50,6 +50,7 @@ func contractFixtures() map[string]any {
 	settings.DanmakuBlock = []string{"剧透"}
 	settings.DanmakuBehindHeader, settings.ShowAINotice = true, true
 	settings.AutoNextShuffle, settings.DouyinPauseAtEnd, settings.DouyinCompactRail = true, true, true
+	settings.DouyinLoopSingle = true
 	settings.PreferredQuality = "1080P"
 	settings.BiliAudioQuality = "flac"
 	settings.YouTubeQuality = 1440
@@ -172,6 +173,13 @@ func contractFixtures() map[string]any {
 			QRLogins: []QRLogin{{ID: "main", Title: "主站扫码登录"}},
 		},
 		"mediaCard": card,
+		"creatorHero": dyUserCard(nil, nil, nil, dy.User{
+			ID: "sec-u1", UID: "2001", Name: "林", Handle: "52451718156", Place: "河南",
+			Signature:         "恩师@小臭鱼香rose（恩师SHUE） 加油",
+			SignatureMentions: []dy.Mention{{Start: len("恩师"), End: len("恩师@小臭鱼香rose（恩师SHUE）"), SecUID: "sec-m1"}},
+			Followers:         55000, Following: 1287, Liked: 301000, Works: 34,
+			Gender: "女", Age: 20, Region: "河南·郑州", School: "郑州大学", Verified: "舞蹈博主",
+		}, true),
 		"channelsResponse": map[string]any{
 			"channels": []ChannelTab{
 				{ID: "discover", Title: "发现", Kind: "shelves"},
@@ -303,6 +311,9 @@ func contractFixtures() map[string]any {
 			AspectRatio:       1.7777,
 			StreamURL:         "http://127.0.0.1:43211/s/xxxx/stream.m3u8",
 			StreamType:        "hls",
+			WebURL:            "https://live.bilibili.com/21678026",
+			StreamHost:        "cn-jsyz-ct-03-90.bilivideo.com",
+			StreamProtocol:    "flv",
 			Headers:           map[string]string{},
 			AudioURL:          "",
 			VolumeGain:        0.75,
@@ -343,8 +354,13 @@ func contractFixtures() map[string]any {
 			},
 			NextCard:            nil,
 			SeekPreviewEndpoint: "/api/v1/seek-preview?ep=0&id=BV1xx411c7mD&source=bili",
+			LiveGuestsEndpoint:  "/api/v1/live/guests?id=live%3A1&session=sess-1&source=douyin",
 			Drama:               &DramaInfo{SeasonNumber: 2, SeasonCount: 3, Score: "9.1"},
 		},
+		"liveGuests": map[string]any{"guests": []LiveGuest{
+			{ID: "live:7725798344823474959", Name: "叶清清", AuthorID: "sec-b", Avatar: "http://127.0.0.1:43210/api/v1/image?source=douyin&url=b", Seat: &LiveSeat{X: 0.5, Y: 0.19, W: 0.5, H: 0.25}},
+			{Name: "观众", AuthorID: "sec-c"},
+		}},
 		"seekPreview": SeekPreview{
 			Sheets:  []string{"http://127.0.0.1:43210/api/v1/image?source=bili&url=https%3A%2F%2Fi0.hdslb.com%2Fbfs%2Fvideoshot%2F1.jpg"},
 			Count:   3,
@@ -393,11 +409,12 @@ func contractFixtures() map[string]any {
 			},
 			NextCursor: "p2",
 			HasMore:    true,
+			CanLike:    true,
 			Total:      26000,
 			SearchWord: "行者书单",
 		},
 		"commentPostRequest": CommentPostRequest{ID: "BV1xx411c7mD", Text: "回复一下", ReplyID: "c1", ReplyToReplyID: "r1"},
-		"commentLikeRequest": CommentLikeRequest{ID: "BV1xx411c7mD", CommentID: "c1", Like: true},
+		"commentLikeRequest": CommentLikeRequest{ID: "BV1xx411c7mD", CommentID: "c1", Like: true, Reply: true},
 		"commentLikeResult":  map[string]bool{"liked": true},
 		"fanqieSources":      FanqieSources{Sources: []FanqieSource{{ID: "demo", Name: "演示书源", BaseURL: "https://books.example", Enabled: true, Readable: true}}, Added: 1},
 		"commentTranslation": CommentTranslation{Texts: []string{"讲得真透彻！"}},

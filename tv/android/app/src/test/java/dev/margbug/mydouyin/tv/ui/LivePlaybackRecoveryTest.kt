@@ -165,15 +165,27 @@ class LivePlaybackRecoveryTest {
         }
     }
 
+    /** #1959: one break says nothing of the quality, so the room is opened again as it was before it steps down. */
     @Test
-    fun liveErrorAutoDowngradesWithToastThenReconnectsOnceBeforeShowingFatalError() {
+    fun liveErrorReconnectsAtTheSameQualityThenStepsDownBeforeShowingFatalError() {
         val vm = createReadyVm()
         try {
             vm.openCard(room1Card, listOf(room1Card))
             waitUntil { vm.playback.session?.id == room1Card.id }
+            vm.switchQuality("原画")
+            waitUntil { playRequests.lastOrNull()?.quality == "原画" && !vm.playback.switching }
 
-            // Error at 原画 -> auto-downgrade to 蓝光 + toast
+            // First error: the same quality again, and nothing said
+            val said = vm.toast?.message
             val ioErr = PlaybackException("io", null, PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED)
+            val before = playRequests.size
+            vm.playback.handlePlayerError(ioErr)
+            waitUntil { playRequests.size == before + 1 && !vm.playback.switching }
+            assertEquals("原画", playRequests.last().quality)
+            assertEquals(said, vm.toast?.message)
+            assertNull(vm.playback.error)
+
+            // It breaks again at once: a step down, and why
             vm.playback.handlePlayerError(ioErr)
             assertEquals("直播流中断，已自动切换至蓝光", vm.toast?.message)
             waitUntil { vm.playback.session?.qualities?.any { it.id == "蓝光" && it.active } == true }
@@ -184,10 +196,7 @@ class LivePlaybackRecoveryTest {
             vm.switchQuality("高清")
             waitUntil { vm.playback.session?.qualities?.any { it.id == "高清" && it.active } == true }
             val countBeforeReconnect = playRequests.size
-
-            // First error at lowest tier -> fresh room reconnect once
             vm.playback.handlePlayerError(ioErr)
-            assertEquals("直播连接中断，正在自动重连…", vm.toast?.message)
             waitUntil { playRequests.size == countBeforeReconnect + 1 && !vm.playback.switching }
             assertNull(vm.playback.error)
 
@@ -201,6 +210,25 @@ class LivePlaybackRecoveryTest {
             assertEquals("正在刷新重连直播…", vm.toast?.message)
             waitUntil { playRequests.size == countBeforeOk + 1 && !vm.playback.switching }
             assertNull(vm.playback.error)
+        } finally {
+            vm.playback.close()
+        }
+    }
+
+    /** The lowest quality has none to step down to: a stream that stopped is opened again once (#1959). */
+    @Test
+    fun aStallAtTheLowestQualityOpensTheRoomAgain() {
+        val vm = createReadyVm()
+        try {
+            vm.openCard(room1Card, listOf(room1Card))
+            waitUntil { vm.playback.session?.id == room1Card.id }
+            vm.switchQuality("高清")
+            waitUntil { vm.playback.session?.qualities?.any { it.id == "高清" && it.active } == true && !vm.playback.switching }
+            val before = playRequests.size
+            assertTrue(vm.onLivePlayerStall())
+            waitUntil { playRequests.size == before + 1 && !vm.playback.switching }
+            assertEquals("高清", playRequests.last().quality)
+            assertFalse(vm.onLivePlayerStall())
         } finally {
             vm.playback.close()
         }

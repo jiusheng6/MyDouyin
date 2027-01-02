@@ -30,6 +30,9 @@ type Error struct {
 	// Verify is set with code need_verify: a verification the app can show
 	// on this device. Clients without it fall back to Action (#761).
 	Verify *VerifyChallenge `json:"verify,omitempty"`
+	// Filters is what a feed can be asked for instead: 片库's sites when the
+	// one asked for is dead (#1988).
+	Filters []FilterGroup `json:"filters,omitempty"`
 }
 
 // VerifyChallenge is a read the platform held back for its verification.

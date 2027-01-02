@@ -22,6 +22,7 @@ import (
 	"golang.org/x/image/draw"
 
 	"douyin/internal/atomicfile"
+	"douyin/internal/titledrag"
 )
 
 // taskMgrIcon is the user's own icon for the windows, the tray and, through
@@ -239,6 +240,9 @@ func (a *app) windowIcon() []byte {
 // newWindow opens a window with the user's icon.
 func (a *app) newWindow(opts mygo.WindowOptions) *mygo.Window {
 	w := mygo.NewWindow(opts)
+	if runtime.GOOS == "windows" && !titledrag.Install(w.NativeHandle()) {
+		log.Print("douyin: a click on the title bar will hold up the videos")
+	}
 	if icon := a.windowIcon(); icon != nil {
 		if err := w.SetIcon(icon); err != nil {
 			log.Printf("douyin: window icon: %v", err)

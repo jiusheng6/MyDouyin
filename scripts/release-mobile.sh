@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Mobile releases require GitHub Actions, including builds without upload.
-# Builds Android TV/phone APKs (standard + API 22) and iOS unsigned .ipa,
+# Builds Android TV/phone APKs (standard + API 21) and iOS unsigned .ipa,
 # generates mobile-latest.json and track SHA256SUMS, publishes GitHub releases
 # mobile-v<ver> and rolling mobile-latest with --latest=false (jiusheng6/MyDouyin
 # by default), and optionally uploads to Cloudflare R2 when R2_PUBLIC_URL and
@@ -171,7 +171,7 @@ if [[ $only != "ios" ]]; then
   android_args+=(--version "$version" --release-dir "$stage_dir" release)
   "$android_script" "${android_args[@]}"
 
-  echo "==> Building Android API 22 legacy APKs"
+  echo "==> Building Android API 21 legacy APKs"
   android_api22_args=(--api22)
   [[ $skip_core -eq 1 ]] && android_api22_args+=(--skip-core)
   android_api22_args+=(--version "$version" --release-dir "$stage_dir" release)
@@ -590,7 +590,7 @@ desktop_url = f"https://github.com/{gh_repo}/releases/latest"
 header = (
     "> [!TIP]\n"
     f"> **选包速查**：Android 手机 / 平板 / TV 不确定位数请直接下载 `mydouyin-tv-{ver}-universal.apk`（Android 6.0+）；"
-    f"确认架构可选更小的 `arm64-v8a`（64 位）或 `armeabi-v7a`（32 位）；Android 5.1 老电视选 `api22`；iOS 侧载选 `mydouyin-ios-{ver}-unsigned.ipa`。\n"
+    f"确认架构可选更小的 `arm64-v8a`（64 位）或 `armeabi-v7a`（32 位）；Android 5.0 / 5.1 老电视选 `api22`；iOS 侧载选 `mydouyin-ios-{ver}-unsigned.ipa`。\n"
     f"> 找 **macOS / Windows / Linux 桌面端**？**[点此前往桌面端最新版]({desktop_url})**\n\n"
 )
 body = (m.get("notes") or "").strip() or f"MyDouyin Mobile v{ver}"

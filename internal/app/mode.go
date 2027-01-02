@@ -533,7 +533,26 @@ func (a *app) ytConfig() yt.Config {
 		RequireWebConsent: true,
 
 		AnonymousFirst: a.ytAnonymous.Load,
+		Locale:         a.ytContentLocale,
 	}
+}
+
+func (a *app) ytContentLocale() (language, region string) {
+	if l := a.ytLocale.Load(); l != nil {
+		return l[0], l[1]
+	}
+	return "", ""
+}
+
+// ytSetLocale stores what the settings picked, 自动 for codes not offered.
+func (a *app) ytSetLocale(language, region string) {
+	if !yt.HasLocale(yt.Languages, language) {
+		language = ""
+	}
+	if !yt.HasLocale(yt.Regions, region) {
+		region = ""
+	}
+	a.ytLocale.Store(&[2]string{language, region})
 }
 
 // ensureYT lazily creates the MyYouTube state and pure-Go YouTube client on
@@ -1734,9 +1753,10 @@ func brandBarLeft() float32 {
 // windowButtonsInset is how far in from the left and right edges a strip
 // along a player's top edge keeps, pad clear of the window's own buttons:
 // macOS's traffic lights on the left, Windows' on the right. Only 网页全屏
-// puts the player under them; full screen hides them, and TitleBar is zero.
+// puts the player under them, unless MyBili's top bar stays over it (#1957);
+// full screen hides them, and TitleBar is zero.
 func (a *app) windowButtonsInset(c *ui.Context, pad float32) (left, right float32) {
-	if !a.theater {
+	if !a.theater || a.biliKeepsTopBar() {
 		return pad, pad
 	}
 	bar := c.TitleBar()
@@ -1764,7 +1784,7 @@ func (a *app) brandSwitcher(c *ui.Context) {
 	// the browser tab toggle) before the refresh icon reaches search.
 	cluster := ui.Row(c.Key("brand-cluster")).Height(34).Gap(4).AlignItems(ui.Center).Shrink(1).MinWidth(0)
 	if len(groups) == 1 && len(groups[0].modes) == 1 {
-		a.brandHoverAt = time.Time{}
+		a.brandQuickOpen = false
 		cluster.Children(func() {
 			a.brandActions(c, true)
 			a.pageRefreshButton(c)
@@ -1776,37 +1796,16 @@ func (a *app) brandSwitcher(c *ui.Context) {
 	}
 
 	var sibs []appMode
-	var siblingGroup modeGroup
 	for _, g := range groups {
 		if !slices.Contains(g.modes, a.mode) {
 			continue
 		}
-		siblingGroup = g
 		for _, m := range g.modes {
 			if m != a.mode {
 				sibs = append(sibs, m)
 			}
 		}
 		break
-	}
-
-	now := c.Now()
-	_, _, clusterOver := cluster.PointerPosition()
-	showSibs := false
-	if !a.brandMenuOpen && len(sibs) > 0 {
-		if cluster.Hovered() || clusterOver {
-			a.brandHoverAt = now
-			showSibs = true
-		} else if !a.brandHoverAt.IsZero() {
-			if left := brandHoverLinger - now.Sub(a.brandHoverAt); left > 0 {
-				c.After(left)
-				showSibs = true
-			} else {
-				a.brandHoverAt = time.Time{}
-			}
-		}
-	} else {
-		a.brandHoverAt = time.Time{}
 	}
 
 	cluster.Children(func() {
@@ -1830,17 +1829,16 @@ func (a *app) brandSwitcher(c *ui.Context) {
 		if a.keyHint.shown {
 			keyBadgeText(c, b, "modes", modeKeysName)
 		}
-		if b.Hovered() && !a.brandMenuOpen && len(sibs) > 0 {
-			a.brandHoverAt = now
-			showSibs = true
-		}
 		if b.Clicked() {
 			a.brandMenuOpen = !a.brandMenuOpen
 			if a.brandMenuOpen {
 				a.brandFolder = nil
-				a.brandHoverAt = time.Time{}
-				showSibs = false
 			}
+			a.brandQuickOpen = false
+		} else if !a.brandMenuOpen && len(sibs) > 0 {
+			a.brandQuickModes(c, b, sibs)
+		} else {
+			a.brandQuickOpen = false
 		}
 
 		a.pageRefreshButton(c)
@@ -1856,54 +1854,58 @@ func (a *app) brandSwitcher(c *ui.Context) {
 			a.brandSplitWindowBadge(c)
 		}
 		a.backgroundBookBadge(c)
+	})
+}
 
-		if showSibs {
-			w, _ := a.roomSize(c)
-			// Reserve the switcher, the refresh icon and any page controls before
-			// adding shortcuts. The full group is always in the switcher menu.
-			room := a.topLeftMax(c) - max(b.Bounds().W, 140) - 36
-			if a.split.on && a.split.detached {
-				room -= 88
+func (a *app) brandQuickModes(c *ui.Context, button ui.Element, sibs []appMode) {
+	now := c.Now()
+	if button.Hovered() {
+		a.brandQuickOpen = true
+	}
+	if !a.brandQuickOpen {
+		return
+	}
+	w, h := c.Size()
+	const gap, padding, maxCell = 6, 8, 112
+	const inset = 2 * (padding + 1) // panel padding and border
+	available := max(1, w-a.brandMenuLeft()-inset-10)
+	cols := min(len(sibs), 4, max(1, int((available+gap)/(maxCell+gap))))
+	cell := min(float32(maxCell), (available+gap)/float32(cols)-gap)
+	ui.Overlay(c, func() {
+		panel := ui.Scroll(c.Key("brand-quick")).AttachTo(button, ui.AnchorBottomLeft, ui.AnchorTopLeft)
+		if _, _, over := panel.PointerPosition(); over || button.Hovered() {
+			a.brandQuickCloseAt = time.Time{}
+		} else {
+			if a.brandQuickCloseAt.IsZero() {
+				a.brandQuickCloseAt = now.Add(brandHoverLinger)
 			}
-			if a.isShortVideo() && len(a.pages) > 0 {
-				if a.cur() == a.feed {
-					room -= 36
-				}
-				if a.cur() == a.follow && !a.followControlsBelow(c) {
-					room -= followControlsWidth
-				}
+			if !now.Before(a.brandQuickCloseAt) {
+				a.brandQuickOpen = false
+				return
 			}
-			limit := 0
-			for _, sib := range sibs[:min(len(sibs), onOff(w >= 900, 2, 1))] {
-				tw, _ := c.MeasureText(0, ui.Span{Text: tl(a.modeAboutOf(sib).short), Size: 12.5, Weight: boldWeight(600)})
-				cost := tw + 46
-				if room < cost {
-					break
-				}
-				room -= cost
-				limit++
-			}
-			for _, sib := range sibs[:limit] {
-				sb := ui.ButtonBase(c.Key("brand-sib:"+sib.String())).Row().Height(30).Padding(0, 8).Gap(5).Radius(8).
-					AlignItems(ui.Center).FocusRing(false).Label(tl("切换到 "+a.modeTitle(sib))).Border(1, pal.hairline)
-				sb.Background(onOff(sb.Hovered(), pal.press, pal.hover))
-				sb.Children(func() {
-					ui.Image(c, a.modeLogo(sib)).Size(16, 16)
-					ui.Text(c, tl(a.modeAboutOf(sib).short)).FontSize(12.5).FontWeight(boldWeight(600)).
-						TextColor(onOff(sb.Hovered(), pal.strong, pal.text)).SingleLine()
-				})
-				if sb.Hovered() {
-					a.brandHoverAt = now
-				}
-				if sb.Clicked() {
-					a.brandHoverAt = time.Time{}
-					a.switchMode(sib)
-				}
-			}
-			if len(sibs) > limit && room >= onOff(uiEnglish.Load(), float32(94), 76) {
-				a.platformMore(c, siblingGroup, 30, len(sibs)-limit)
-			}
+			c.After(a.brandQuickCloseAt.Sub(now))
 		}
+		panel.Margin(8, 0, 0, 0).Width(float32(cols)*(cell+gap)+inset-gap).MaxHeight(max(48, h-68)).Padding(padding).Radius(14).
+			Background(pal.popover.Alpha(1)).Border(1, pal.popoverBd).Shadow(0, 10, 26, -6, pal.cardShadow)
+		panel.Children(func() {
+			ui.Row(c).Wrap().Gap(gap).Children(func() {
+				for _, sib := range sibs {
+					sb := ui.ButtonBase(c.Key("brand-sib:"+sib.String())).Row().Width(cell).Height(32).Padding(0, 8).Gap(5).Radius(8).
+						AlignItems(ui.Center).FocusRing(false).Label(tl("切换到 "+a.modeTitle(sib))).Border(1, pal.hairline)
+					sb.Background(onOff(sb.Hovered(), pal.press, pal.hover))
+					sb.Children(func() {
+						ui.Image(c, a.modeLogo(sib)).Size(16, 16)
+						ui.Text(c, tl(a.modeAboutOf(sib).short)).FontSize(12.5).FontWeight(boldWeight(600)).
+							TextColor(onOff(sb.Hovered(), pal.strong, pal.text)).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
+					})
+
+					if sb.Clicked() {
+						a.brandQuickOpen = false
+						a.switchMode(sib)
+					}
+				}
+			})
+		})
 	})
 }
 

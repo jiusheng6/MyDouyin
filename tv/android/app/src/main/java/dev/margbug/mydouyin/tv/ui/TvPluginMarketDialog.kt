@@ -30,7 +30,6 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
@@ -57,7 +56,7 @@ internal fun TvPluginMarketDialog(vm: AppViewModel, onDismiss: () -> Unit) {
     LaunchedEffect(store) { store.refresh() }
     var filter by remember { mutableStateOf(PluginFilter.ALL) }
     val filters = remember { PluginFilter.entries.associateWith { FocusRequester() } }
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    ScaledDialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         LaunchedEffect(Unit) { filters.getValue(filter).requestFocus() }
         Box(
             Modifier.fillMaxSize(0.9f).background(TvColors.ground, RoundedCornerShape(20.dp))

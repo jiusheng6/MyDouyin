@@ -73,11 +73,11 @@ func TestDouyinChaptersListHighlightSeekAndClose(t *testing.T) {
 	}
 	a, s, tt := chapterTestApp(t, chaps, 45*time.Second)
 
-	// Unified split pill shows active "第N章：标题" and enabled "下一章".
+	// Unified split pill shows active "第N章" and enabled "下一章".
 	if _, ok := tt.Find("章节要点"); !ok {
 		t.Fatalf("missing chapters button; texts=%q", tt.Texts())
 	}
-	if !tt.HasText("第2章：核心演示与细节") {
+	if !tt.HasText("第2章") {
 		t.Fatalf("expected active chapter pill text, got %q", tt.Texts())
 	}
 	if nextNode, ok := findAccessNode(tt, "下一章"); !ok || nextNode.Disabled {
@@ -133,7 +133,7 @@ func TestDouyinChaptersListHighlightSeekAndClose(t *testing.T) {
 	if got := time.Duration(s.dec.to.Load() - 1); got != 2*time.Minute {
 		t.Fatalf("seek target = %v, want 2m0s", got)
 	}
-	if !tt.HasText("第3章：总结与问答") {
+	if !tt.HasText("第3章") {
 		t.Fatalf("pill did not update to chapter 3: %q", tt.Texts())
 	}
 	checked = chapterRadioStates(tt)
@@ -155,7 +155,7 @@ func TestDouyinChaptersListHighlightSeekAndClose(t *testing.T) {
 	if got := time.Duration(s.dec.to.Load() - 1); got != 0 {
 		t.Fatalf("seek target = %v, want 0s", got)
 	}
-	if !tt.HasText("第1章：片头引入") {
+	if !tt.HasText("第1章") {
 		t.Fatalf("pill did not update to chapter 1: %q", tt.Texts())
 	}
 	checked = chapterRadioStates(tt)
@@ -201,8 +201,8 @@ func TestDouyinChaptersNextButtonDirectJumpAndPreFirstChapter(t *testing.T) {
 	if got := time.Duration(s.dec.to.Load() - 1); got != 20*time.Second {
 		t.Fatalf("seek target = %v, want 20s", got)
 	}
-	if !tt.HasText("第1章：引言") {
-		t.Fatalf("expected 第1章：引言 after jump, got %q", tt.Texts())
+	if !tt.HasText("第1章") {
+		t.Fatalf("expected 第1章 after jump, got %q", tt.Texts())
 	}
 
 	// Clicking 下一章 again jumps to chapter 2 without opening the popover.
@@ -216,8 +216,8 @@ func TestDouyinChaptersNextButtonDirectJumpAndPreFirstChapter(t *testing.T) {
 	if got := time.Duration(s.dec.to.Load() - 1); got != time.Minute {
 		t.Fatalf("seek target = %v, want 1m0s", got)
 	}
-	if !tt.HasText("第2章：展开") {
-		t.Fatalf("expected 第2章：展开 after jump, got %q", tt.Texts())
+	if !tt.HasText("第2章") {
+		t.Fatalf("expected 第2章 after jump, got %q", tt.Texts())
 	}
 
 	// Open popover, then click 下一章 -> jumps to chapter 3 WITHOUT closing the popover, and disables 下一章.

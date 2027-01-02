@@ -67,6 +67,7 @@ class MyPage1702Test {
         core.await { vm.channels is Load.Ready }
         core.setState(vm, "auth", AuthStatus(mapOf("douyin" to AuthModeStatus(signedIn = true, multiAccount = true), "tiktok" to AuthModeStatus(signedIn = true))))
         compose.onAllNodesWithText("我的").onLast().performClick()
+        compose.onNodeWithText(Mode.DOUYIN.fallbackLabel).performClick()
         core.await { vm.myPage.profiles[Mode.DOUYIN] is Load.Ready && vm.feeds["douyin/me:posts"]?.load is Load.Ready }
         return vm
     }

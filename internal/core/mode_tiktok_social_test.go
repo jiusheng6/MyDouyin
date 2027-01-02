@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -23,11 +24,9 @@ func (a *socialTTAPI) Self() (dy.User, error) {
 	return dy.User{Name: "Reader"}, a.authErr
 }
 
-type ttSocialBrowser struct {
-	likes int
-}
+type ttSocialBrowser struct{}
 
-func (b *ttSocialBrowser) Eval(_ context.Context, page, js string, blank bool, cookies []dy.Cookie) (json.RawMessage, []dy.Cookie, error) {
+func (*ttSocialBrowser) Eval(_ context.Context, page, js string, blank bool, cookies []dy.Cookie) (json.RawMessage, []dy.Cookie, error) {
 	if blank || page != webHome["tiktok"] {
 		return nil, nil, errors.New("wrong page")
 	}
@@ -42,9 +41,6 @@ func (b *ttSocialBrowser) Eval(_ context.Context, page, js string, blank bool, c
 		text = `{"comments":[{"cid":"9","text":"reply"}]}`
 	case strings.Contains(js, "/api/comment/list/"):
 		text = `{"comments":[{"cid":"8","text":"first","reply_comment_total":1,"user_digged":1}]}`
-	case strings.Contains(js, "/api/comment/digg/") && strings.Contains(js, "cid=8") && tiktok.LoggedIn(cookies):
-		b.likes++
-		text = `{"status_code":0}`
 	default:
 		return nil, nil, errors.New("unexpected platform request")
 	}
@@ -59,8 +55,7 @@ func TestTikTokSocialHTTP(t *testing.T) {
 	for _, name := range []string{"APPDATA", "HOME", "XDG_CONFIG_HOME"} {
 		t.Setenv(name, home)
 	}
-	browser := &ttSocialBrowser{}
-	e := &env{token: "fixture", settings: openSettings(home + "/settings.json"), events: &events{}, bridge: &bridge{browser: browser}}
+	e := &env{token: "fixture", settings: openSettings(home + "/settings.json"), events: &events{}, bridge: &bridge{browser: &ttSocialBrowser{}}}
 	a, err := newTTMode(e)
 	if err != nil {
 		t.Fatal(err)
@@ -111,7 +106,7 @@ func TestTikTokSocialHTTP(t *testing.T) {
 	call("POST", "auth/tiktok/logout", "", 200, `"ok":true`)
 	call("GET", "auth/status", "", 200, `"signedIn":false`)
 	call("POST", comments, `{"id":"123","text":"ignored"}`, 401, "need_login")
-	if len(fake.published) != 1 || fake.published[0].ReplyID != "8" || len(fake.follows) != 1 || browser.likes != 1 {
+	if len(fake.published) != 1 || fake.published[0].ReplyID != "8" || len(fake.follows) != 1 || !slices.Equal(fake.commentLikes, []string{"123 8 reply=false on=false"}) {
 		t.Fatal("incorrect or repeated writes")
 	}
 }

@@ -28,6 +28,7 @@ import (
 	"golang.org/x/net/http/httpproxy"
 	"golang.org/x/text/encoding/simplifiedchinese"
 
+	lan "douyin/internal/companion"
 	"douyin/internal/netproxy"
 )
 
@@ -284,6 +285,17 @@ type mediaRoundTripper struct {
 }
 
 func (m *mediaRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := m.send(req)
+	if err != nil || resp == nil {
+		return resp, err
+	}
+	if err := lan.RefuseEmptyRange(resp); err != nil {
+		return nil, fmt.Errorf("tvbox: %s: %w", req.URL.Host, err)
+	}
+	return resp, nil
+}
+
+func (m *mediaRoundTripper) send(req *http.Request) (*http.Response, error) {
 	if req == nil || req.URL == nil {
 		return m.c.directTr.RoundTrip(req)
 	}
@@ -1201,6 +1213,7 @@ func PickDefaultRoute(routes []PlayRoute, wantFlag string) int {
 
 func (c *Client) Play(ctx context.Context, site Site, flag, epURL string) (*PlayResult, error) {
 	var res *PlayResult
+	onDevice := false
 	switch site.Type {
 	case SiteT4, SiteSpider:
 		var data []byte
@@ -1208,13 +1221,17 @@ func (c *Client) Play(ctx context.Context, site Site, flag, epURL string) (*Play
 		if site.Type == SiteT4 {
 			data, err = c.t4Call(ctx, site, url.Values{"play": {epURL}, "flag": {flag}})
 		} else {
-			data, err = c.spiderCall(ctx, site, "playerContent", map[string]string{"flag": flag, "id": epURL})
+			data, onDevice, err = c.spiderCallOn(ctx, site, "playerContent", map[string]string{"flag": flag, "id": epURL})
 		}
 		if err != nil {
 			return nil, err
 		}
 		if res, err = parsePlay(site, data); err != nil {
 			return nil, err
+		}
+		if site.Type == SiteSpider {
+			res.OnDevice = onDevice
+			c.companion().notePorts(res)
 		}
 	case SiteCMSJSON, SiteCMSXML:
 		res = &PlayResult{URL: epURL, Headers: mergeHeaders(site.Headers, nil), PlayURL: site.PlayURL}

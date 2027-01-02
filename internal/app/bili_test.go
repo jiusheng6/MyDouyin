@@ -2836,15 +2836,15 @@ func TestBiliUGCSeasonAutoNextAndStep(t *testing.T) {
 			t.Fatalf("step +1 at last episode switched to %s", a.bili.player.video.BVID)
 		}
 
-		// Stepping backward via ↑ shortcut returns to episode 1 (verifies W/S/↑/↓ wiring).
-		tt.Key(0, ui.KeyUp)
-		waitUntil(t, a, tt, "returned to ep1 via KeyUp", func() bool {
+		// W returns to episode 1; ↑ and ↓ turn the sound (#1953).
+		tt.Key(0, ui.KeyW)
+		waitUntil(t, a, tt, "returned to ep1 via W", func() bool {
 			return a.bili.player != nil && a.bili.player.video.BVID == "BV1pS4y1H7e9" && a.bili.player.detailLoaded
 		})
 
-		// Stepping forward via ↓ shortcut advances to episode 2.
-		tt.Key(0, ui.KeyDown)
-		waitUntil(t, a, tt, "advanced to ep2 via KeyDown", func() bool {
+		// S advances to episode 2.
+		tt.Key(0, ui.KeyS)
+		waitUntil(t, a, tt, "advanced to ep2 via S", func() bool {
 			return a.bili.player != nil && a.bili.player.video.BVID == "BV1mo4y1y7x4" && a.bili.player.detailLoaded
 		})
 

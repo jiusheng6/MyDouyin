@@ -33,7 +33,7 @@ func TestPickedLiveRoomNoCountdown1235(t *testing.T) {
 			p := tc.pick(a)
 			room := p.list[p.idx]
 			run(a, tt, 2*liveSkipWait+time.Second)
-			if a.cur() != p || p.list[p.idx] != room || tt.HasText("进入直播间") {
+			if a.cur() != p || p.list[p.idx] != room || hasLiveSkipBanner(tt) {
 				t.Fatalf("picked room: on %q at %d, texts %q, want it kept without a countdown", a.cur().title, p.idx, tt.Texts())
 			}
 		})
@@ -51,7 +51,7 @@ func TestLastLiveRoomNoCountdown1235(t *testing.T) {
 		t.Fatalf("a countdown over the last room: %q", tt.Texts())
 	}
 	run(a, tt, 2*liveSkipWait+time.Second)
-	if p.idx != 0 || tt.HasText("进入直播间") {
+	if p.idx != 0 || hasLiveSkipBanner(tt) {
 		t.Fatalf("last room: at %d, texts %q, want it kept without a countdown", p.idx, tt.Texts())
 	}
 }

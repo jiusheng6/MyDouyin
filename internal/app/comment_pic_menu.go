@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"douyin/internal/dy"
 	"github.com/egoist/mygo"
@@ -38,34 +39,58 @@ func commentPicSaveBase(commentID string, idx int) string {
 	return fmt.Sprintf("comment-%s-%d", b.String(), idx+1)
 }
 
-func (a *app) openCommentPicViewer(img *images, pics []dy.CommentPic, idx int, saveBase string) {
+// savedPicName is a picture's default name in the save dialog, without its
+// extension, and what the saved ones are counted by: "" for a name that no
+// other picture takes anyway.
+type savedPicName struct{ stem, counted string }
+
+// commentPicName names picture idx of a comment after the title commented on,
+// numbered on from those saved of it, so that the next one is not offered the
+// same name (#2035); without a title after the comment, or the time.
+func (a *app) commentPicName(title, commentID string, idx int) savedPicName {
+	title = strings.Join(strings.Fields(title), " ")
+	if r := []rune(title); len(r) > 50 {
+		title = string(r[:50])
+	}
+	if title != "" {
+		title = biliFileName(title, "comment")
+		return savedPicName{fmt.Sprintf("%s_%s%d", title, tl("评论图"), a.savedPics[title]+1), title}
+	}
+	if commentID != "" {
+		return savedPicName{stem: commentPicSaveBase(commentID, idx)}
+	}
+	return stampedPicName("comment")
+}
+
+func stampedPicName(base string) savedPicName {
+	return savedPicName{stem: base + time.Now().Format("_20060102_150405")}
+}
+
+func (a *app) openCommentPicViewer(img *images, pics []dy.CommentPic, idx int, title, commentID string) {
 	a.openPicViewer(img, pics, idx)
 	if a.picViewer.open {
 		a.picViewer.fromComment = true
-		if saveBase != "" {
-			a.picViewer.saveBase = saveBase
-		}
+		a.picViewer.title, a.picViewer.commentID = title, commentID
 	}
 }
 
-func (a *app) commentPicThumbMenu(el ui.Element, cm dy.Comment, idx int) {
+func (a *app) commentPicThumbMenu(el ui.Element, title string, cm dy.Comment, idx int) {
 	if idx < 0 || idx >= len(cm.Pics) {
 		return
 	}
 	pic := cm.Pics[idx]
 	fullURL := pic.Full()
-	saveBase := commentPicSaveBase(cm.ID, idx)
 	setToast := func(msg string) { a.toast = msg }
 	el.ContextMenu(func(m *ui.Menu) {
 		if m.Item(tl("查看大图")).Chosen() {
-			a.openCommentPicViewer(a.img, cm.Pics, idx, saveBase)
+			a.openCommentPicViewer(a.img, cm.Pics, idx, title, cm.ID)
 		}
 		if fullURL != "" {
 			if m.Item(tl("复制图片")).Chosen() {
 				a.copyCommentPic(a.img, fullURL, setToast)
 			}
 			if m.Item(tl("图片另存为…")).Chosen() {
-				a.saveCommentPicToFile(&a.picViewer, a.img, fullURL, "保存评论图片", saveBase, a.win, setToast)
+				a.saveCommentPicToFile(&a.picViewer, a.img, fullURL, "保存评论图片", a.commentPicName(title, cm.ID, idx), a.win, setToast)
 			}
 			if m.Item(tl("在浏览器中打开")).Chosen() {
 				a.openInBrowser(fullURL)
@@ -104,7 +129,7 @@ func (a *app) commentPicPreviewMenu(el ui.Element, v *picViewer, pic dy.CommentP
 	})
 }
 
-func (a *app) saveCommentPicToFile(v *picViewer, im *images, rawURL, saveTitle, saveBase string, parent *mygo.Window, setToast func(string)) {
+func (a *app) saveCommentPicToFile(v *picViewer, im *images, rawURL, saveTitle string, name savedPicName, parent *mygo.Window, setToast func(string)) {
 	if im == nil || rawURL == "" {
 		return
 	}
@@ -119,9 +144,6 @@ func (a *app) saveCommentPicToFile(v *picViewer, im *images, rawURL, saveTitle, 
 	}
 	if saveTitle == "" {
 		saveTitle = "保存评论图片"
-	}
-	if saveBase == "" {
-		saveBase = "comment"
 	}
 	go func() {
 		finish := func(msg string) {
@@ -143,7 +165,7 @@ func (a *app) saveCommentPicToFile(v *picViewer, im *images, rawURL, saveTitle, 
 		dest, err := saveCommentPicDialog(mygo.SaveDialogOptions{
 			Parent:      parent,
 			Title:       tl(saveTitle),
-			DefaultPath: saveBase + ext,
+			DefaultPath: name.stem + ext,
 		})
 		if err != nil {
 			finish("保存失败：" + err.Error())
@@ -156,6 +178,14 @@ func (a *app) saveCommentPicToFile(v *picViewer, im *images, rawURL, saveTitle, 
 		if err := os.WriteFile(dest, data, 0o644); err != nil {
 			finish("保存失败：" + err.Error())
 			return
+		}
+		if name.counted != "" {
+			a.post(func() {
+				if a.savedPics == nil {
+					a.savedPics = map[string]int{}
+				}
+				a.savedPics[name.counted]++
+			})
 		}
 		finish("已保存图片")
 	}()

@@ -2,7 +2,15 @@ package dev.margbug.mydouyin.tv.ui
 
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import dev.margbug.mydouyin.tv.core.Aspect
@@ -104,5 +112,34 @@ class DouyinMix1687Test {
         compose.runMain { vm.stepShortFeed(-1) }
         playing(vm, "a")
         compose.onNodeWithText("合集", substring = true).assertDoesNotExist()
+    }
+
+    /** #1927: a TV's 长按 OK panel lists the 合集 too; the remote walks it, OK plays on from there, and back returns. */
+    @OptIn(ExperimentalTestApi::class)
+    @Config(qualifiers = "w960dp-h540dp-land-television-xhdpi")
+    @Test fun theTvPanelOpensTheEpisodesForTheRemote() {
+        val vm = core.readyVm(Mode.DOUYIN).also { vms += it }
+        compose.setContent { CompositionLocalProvider(LocalIsTv provides true) { AppRoot(vm) } }
+        val list = listOf(card("a", "别的"), card("ep12", "故事 12"))
+        compose.runMain { vm.openCard(list[1], list, null) }
+        playing(vm, "ep12")
+        compose.runMain { vm.playback.onFirstFrameRendered(); vm.onKey(KeyInput(RemoteKey.MENU)) }
+        compose.idleMain()
+        compose.saveUiCapture("1927-tv-panel")
+        compose.onNodeWithText("合集：长篇故事（合集列表）").performClick()
+        core.await { compose.onAllNodes(isFocused() and hasText("故事 12")).fetchSemanticsNodes().isNotEmpty() }
+        compose.saveUiCapture("1927-tv-list")
+
+        compose.onRoot().performKeyInput { pressKey(Key.DirectionDown) }
+        compose.onNode(hasText("故事 13")).assertIsFocused()
+        compose.onRoot().performKeyInput { pressKey(Key.DirectionCenter) }
+        playing(vm, "ep13")
+        assertEquals(RemoteState.ShortFeed::class, vm.remote::class)
+        compose.runMain { vm.stepShortFeed(1) }
+        playing(vm, "ep14")
+
+        compose.runMain { vm.onKey(KeyInput(RemoteKey.BACK)) }
+        playing(vm, "ep12")
+        assertEquals(listOf("a", "ep12"), vm.playbackQueue?.cards?.map { it.id })
     }
 }

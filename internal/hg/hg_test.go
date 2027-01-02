@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -977,6 +978,46 @@ func TestResetDeviceUsesSystemProxyUnlessDirect(t *testing.T) {
 	}
 	if got := logs.String(); !strings.Contains(got, host+" (proxy=direct): DNS name not found") || strings.Contains(got, "private-dns-value") {
 		t.Fatalf("expected a redacted DNS diagnostic, got %q", got)
+	}
+}
+
+// Ad-blocking DNS refuses the app's registration host (#1996): the device
+// registers on the spare one, and login reads its identity.
+func TestDeviceRegistersWhereDNSBlocksApplog(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Host != "security.snssdk.com" || r.Method != http.MethodPost || r.URL.Path != "/service/2/device_register/" || r.URL.Query().Get("req_id") == "" {
+			t.Errorf("unexpected request %s %s%s", r.Method, r.Host, r.URL.Path)
+		}
+		if body, _ := io.ReadAll(r.Body); len(body) == 0 {
+			t.Error("the registration lost its body")
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"device_id":7100000000000001,"install_id":7200000000000001,"device_id_str":"7100000000000001","install_id_str":"7200000000000001"}`)
+	}))
+	defer srv.Close()
+
+	original := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = original })
+	tr := original.(*http.Transport).Clone()
+	tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+	tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if strings.Contains(addr, "applog") {
+			return nil, &net.DNSError{Err: "blocked", Name: addr}
+		}
+		return new(net.Dialer).DialContext(ctx, network, srv.Listener.Addr().String())
+	}
+	http.DefaultTransport = tr
+
+	c, err := New(Config{Direct: true, PlaybackConfigURL: "-"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.ResetDevice(t.Context()); err != nil {
+		t.Fatalf("ResetDevice = %v", err)
+	}
+	id, err := loadDeviceIdentity(t.Context(), c.profiles, nil)
+	if err != nil || id.DeviceID != "7100000000000001" || id.InstallID != "7200000000000001" {
+		t.Fatalf("login's device = (%+v, %v)", id, err)
 	}
 }
 

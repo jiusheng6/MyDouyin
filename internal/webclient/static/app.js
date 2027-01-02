@@ -281,7 +281,8 @@ async function discover(root, mode, args, signal) {
   let firstRank = isHanime(mode) && channel === 'ranking' ? 1 : undefined
   const filter = args.get('filter') || ''
   const keyword = new URLSearchParams(filter).get('q')
-  const tabs = panda ? [...pandaTabs].filter(([id]) => channels.some(ch => ch.id === id)).map(([id,title]) => ({id,title}))
+  // The server lists no channel for its own subscriptions, though it serves them.
+  const tabs = panda ? [...pandaTabs].filter(([id]) => id === 'pandalive' || channels.some(ch => ch.id === id)).map(([id,title]) => ({id,title}))
     : channels.filter(ch => mode !== 'live' || !pandaTabs.has(ch.id))
   root.append(el('nav', {class: 'tabs', 'aria-label': '频道'}, tabs.map(ch =>
     el('a', {href: ch.kind === 'sources' ? (hasComicSources ? '#comic-sources?' + params({mode}) : '#settings') : feedLink(mode, ch.id, panda && keyword && ch.id === 'adult_pandalive' ? {q:keyword} : {}), class: ch.id === channel ? 'active' : ''}, ch.title))))

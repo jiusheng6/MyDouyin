@@ -62,12 +62,12 @@ func (a *app) liveReloadHall(l *liveApp) {
 	if svc == nil {
 		return
 	}
-	p := h.rooms.platform
+	p, off := h.rooms.platform, a.livePlatformsOff()
 	a.liveLoadAreas(l, svc, p)
-	next := svc.Hot(l.session, p)
+	next := svc.Hot(l.session, p, off...)
 	switch {
 	case h.found != "":
-		next = liveSearchPager(l.session, svc, h.found, p)
+		next = liveSearchPager(l.session, svc, h.found, p, off)
 	case len(h.path) > 0:
 		next = svc.AreaRooms(l.session, p, h.path[len(h.path)-1].ID)
 	}
@@ -75,7 +75,7 @@ func (a *app) liveReloadHall(l *liveApp) {
 }
 
 // liveSearchPager is a search as a list of one page.
-func liveSearchPager(ctx context.Context, svc liveService, keyword string, p livepkg.Platform) dy.Pager[livepkg.SearchRoom] {
+func liveSearchPager(ctx context.Context, svc liveService, keyword string, p livepkg.Platform, off []livepkg.Platform) dy.Pager[livepkg.SearchRoom] {
 	done := false
 	return func() ([]livepkg.SearchRoom, error) {
 		if done {
@@ -83,7 +83,7 @@ func liveSearchPager(ctx context.Context, svc liveService, keyword string, p liv
 		}
 		ctx, cancel := context.WithTimeout(ctx, 18*time.Second)
 		defer cancel()
-		rooms, err := svc.Search(ctx, keyword, p)
+		rooms, err := svc.Search(ctx, keyword, p, off...)
 		if len(rooms) > 0 {
 			err = nil // from the platforms that answered
 		}
@@ -283,6 +283,10 @@ func (a *app) liveHallAreas(c *ui.Context, l *liveApp) {
 
 func (a *app) liveHallGrid(c *ui.Context, l *liveApp) {
 	h := &l.hall.rooms
+	if l.allPlatformsOff() {
+		a.liveAllPlatformsOff(c, "live-hall")
+		return
+	}
 	if len(h.rooms) == 0 {
 		a.liveHotState(c, h, "live-hall", onOff(l.hall.found != "", "未找到相关直播间", "这里暂时没有直播"), func() { a.liveReloadHall(l) })
 		return
@@ -315,6 +319,14 @@ func (a *app) liveHallGrid(c *ui.Context, l *liveApp) {
 			}
 		})
 	}).Grow(1).Padding(4, 0, 0, 0)
+}
+
+// liveAdultBadge marks a 19+ room before its name, as the platforms do (#2005).
+func liveAdultBadge(c *ui.Context) {
+	ui.Row(c).Height(15).PaddingX(4).Radius(4).Shrink(0).AlignItems(ui.Center).Background(ui.Hex("#c2413b").Alpha(0.14)).
+		Border(1, ui.Hex("#c2413b").Alpha(0.38)).Children(func() {
+		rawText(c, "19+").FontSize(9.5).FontWeight(boldWeight(700)).TextColor(onOff(pal.dark, ui.Hex("#f0918b"), ui.Hex("#b3362f"))).SingleLine()
+	})
 }
 
 // liveHallRoom is a room's card: its picture with the viewers in the corner,
@@ -377,8 +389,13 @@ func (a *app) liveHallRoom(c *ui.Context, l *liveApp, rm livepkg.SearchRoom) {
 			info.Children(func() {
 				liveAnchorFace(c, l, rm.Platform, rm.Avatar, 34, true, false)
 				ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-					rawText(c, firstNonEmptyStr(rm.Title, rm.Anchor)).FontSize(13).FontWeight(boldWeight(700)).
-						TextColor(onOff(hovered, pal.accent, pal.strong)).SingleLine()
+					ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
+						if rm.IsAdult {
+							liveAdultBadge(c)
+						}
+						rawText(c, firstNonEmptyStr(rm.Title, rm.Anchor)).FontSize(13).FontWeight(boldWeight(700)).
+							TextColor(onOff(hovered, pal.accent, pal.strong)).SingleLine().Shrink(1).MinWidth(0)
+					})
 					rawText(c, rm.Anchor).FontSize(11.5).TextColor(pal.muted).SingleLine()
 				})
 			})

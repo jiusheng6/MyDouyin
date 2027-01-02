@@ -9,6 +9,7 @@ import (
 	"log"
 	"math"
 	"net/http"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -87,7 +88,16 @@ func openAudio(ctx context.Context, source string, opts StreamOptions, vod, loop
 	}
 	ensureMTAAnchor()
 	stop := context.AfterFunc(ctx, release)
-	dec, dur, err := openSoundDecoder(proxyURL)
+	var (
+		dec audioSource
+		dur time.Duration
+	)
+	if vod && !loop {
+		dec, dur = openIndexedSound(ctx, proxyURL)
+	}
+	if dec == nil {
+		dec, dur, err = openSoundDecoder(proxyURL)
+	}
 	stop()
 	if err != nil {
 		release()
@@ -222,6 +232,44 @@ type pcmMusic struct {
 	mu    sync.Mutex
 	vol   float64
 	muted bool
+}
+
+// openIndexedSound opens the sound of a fragmented MP4 at proxyURL from its
+// segment index (indexSound), or returns nil where it has none or does not
+// play that way.
+func openIndexedSound(ctx context.Context, proxyURL string) (audioSource, time.Duration) {
+	route := localProxy.routeOf(proxyURL)
+	if route == nil || route.indexSound(ctx) != nil {
+		return nil, 0
+	}
+	dec := &indexedSound{splitDecoder: &splitDecoder{split: route.sound, base: proxyURL[:strings.LastIndexByte(proxyURL, '/')+1] + "audio.ts"}}
+	if err := dec.prime(); err != nil {
+		log.Printf("media: the sound does not play from its index: %v", err)
+		dec.Close()
+		return nil, 0
+	}
+	return dec, route.sound.length()
+}
+
+// indexedSound is the splitDecoder of a sound played alone: with no picture
+// to follow, it tells audio.ts itself how far it has come, which is fetched no
+// further than splitAhead past that.
+type indexedSound struct {
+	*splitDecoder
+	at int64 // the frame Read gives next; the player's decoder goroutine has it
+}
+
+func (s *indexedSound) SetPosition(frame int64) error {
+	s.at = frame
+	s.split.setPlayhead(time.Duration(frame) * time.Second / sampleRate)
+	return s.splitDecoder.SetPosition(frame)
+}
+
+func (s *indexedSound) Read(samples []float32) (int, error) {
+	n, err := s.splitDecoder.Read(samples)
+	s.at += int64(n / 2)
+	s.split.setPlayhead(time.Duration(s.at) * time.Second / sampleRate)
+	return n, err
 }
 
 // openSoundDecoder opens source's sound as openAudioDecoder does, or in Go

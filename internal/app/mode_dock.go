@@ -20,10 +20,11 @@ var (
 	dockSpecDownloads = dockSpec{id: dyDockDownloads, label: "下载列表", icon: iconDownload}
 )
 
-// 聚合直播's two lists, as dockSpec.root.
+// 聚合直播's lists, as dockSpec.root.
 const (
 	liveDockFollows = iota
 	liveDockHot
+	liveDockHistory
 )
 
 var modeDockCatalogs = map[appMode]*dockCatalog{
@@ -76,9 +77,10 @@ func liveDockSpecs() []dockSpec {
 	specs := []dockSpec{
 		{id: "follows", icon: iconFollow, label: "我的订阅", isPage: true, root: liveDockFollows},
 		{id: "hot", icon: iconLive, label: "热门直播", isPage: true, root: liveDockHot},
+		{id: "history", icon: iconHistory, label: "历史记录", isPage: true, root: liveDockHistory},
 	}
 	for _, p := range liveFilterPlatforms {
-		specs = append(specs, dockSpec{id: livePlatformDockID(p), label: livePlatformLabel(p)})
+		specs = append(specs, dockSpec{id: livePlatformDockID(p), label: livePlatformLabel(p), note: livePlatformOffNote})
 	}
 	return specs
 }
@@ -336,8 +338,7 @@ func (a *app) leaveHiddenDock(m appMode, id string) {
 		return
 	}
 	if m == modeLive && !sp.isPage {
-		a.liveFilterPlatform("")
-		return
+		return // liveSyncPlatforms leaves it with the next frame
 	}
 	shown := m == a.mode || a.split.on && m == a.split.side
 	if m == modeHongguo && a.hg.top() != nil && !(shown && a.hg.root == hgRootFeed) {
@@ -417,7 +418,7 @@ func (a *app) landInstance(inst any) {
 			x.root, x.subTab = xmRoots[to].root, xmRoots[to].tab
 		}
 	case *liveApp:
-		x.hot.open = a.shownDockRoot(modeLive, onOff(x.hot.open, liveDockHot, liveDockFollows)) == liveDockHot
+		x.shelf = a.shownDockRoot(modeLive, x.shelf)
 	case *pluginApp:
 		if x == nil {
 			return
@@ -510,7 +511,7 @@ func (a *app) startInstance(inst any) {
 			x.root, x.subTab = xmRoots[i].root, xmRoots[i].tab
 		}
 	case *liveApp:
-		x.hot.open = a.startRoot(modeLive, liveDockFollows) == liveDockHot
+		x.shelf = a.startRoot(modeLive, liveDockFollows)
 	case *pluginApp:
 		id := a.startPages[x.mode().String()]
 		sp, known := pluginDockCatalog(x).byID[id]
@@ -636,9 +637,9 @@ func (a *app) sidebarSettings(s *settingsUI) {
 		}
 		switch m := modes[at]; m {
 		case modeDouyin:
-			a.dyDock.rows(c, s, "look-dy-dock", dyDockResetNote, a.dyDockAvailablePages(), a.leaveHiddenDockPage)
+			a.dyDock.rows(c, s, "look-dy-dock", "重置侧栏", dyDockResetNote, a.dyDockAvailablePages(), a.leaveHiddenDockPage)
 		case modeBili:
-			a.biliLayout().rows(c, s, "look-bili-dock", biliDockResetNote, nil, a.leaveHiddenBiliPage)
+			a.biliLayout().rows(c, s, "look-bili-dock", "重置侧栏", biliDockResetNote, nil, a.leaveHiddenBiliPage)
 		default:
 			a.modeDockRows(s, m)
 		}

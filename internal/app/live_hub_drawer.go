@@ -75,7 +75,7 @@ func (l *liveApp) drawerChannels() []livepkg.Channel {
 		return nil
 	}
 	all := slices.DeleteFunc(append(l.follows.List(), l.accountChannels()...), func(ch livepkg.Channel) bool {
-		return !livepkg.IsLivePlatform(ch.Platform)
+		return !livepkg.IsLivePlatform(ch.Platform) || l.platformOff(ch.Platform)
 	})
 	slices.SortStableFunc(all, func(a, b livepkg.Channel) int {
 		stA, _ := l.roomStatus(a)

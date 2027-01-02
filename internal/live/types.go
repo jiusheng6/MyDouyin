@@ -35,7 +35,13 @@ const (
 var (
 	ErrChatUnavailable  = errors.New("live: chat unavailable")
 	ErrExternalPlayback = errors.New("live: external playback required")
+	// ErrAdultLogin is a list of adult rooms a platform keeps from who is not
+	// signed in as an adult.
+	ErrAdultLogin = errors.New("需要登录并完成成人认证后才能查看 19+ 直播")
 )
+
+// AdultArea holds the 19+ rooms of the platforms that mark them (#2005).
+var AdultArea = Area{ID: "adult", Name: "19+"}
 
 func IsLivePlatform(p Platform) bool {
 	switch p {
@@ -184,7 +190,30 @@ type RoomStatus struct {
 	Avatar           string        `json:"avatar,omitempty"`
 	IsAdult          bool          `json:"isAdult,omitempty"`
 	State            LiveState     `json:"state"`
-	CheckedAt        time.Time     `json:"checkedAt"`
+	// StartedAt is when the room on air went live, zero where the platform
+	// does not say.
+	StartedAt time.Time `json:"startedAt,omitzero"`
+	CheckedAt time.Time `json:"checkedAt"`
+}
+
+// StartUnix is a RoomStatus.StartedAt a platform gives in Unix seconds, zero
+// for none.
+func StartUnix(sec int64) time.Time {
+	if sec <= 0 {
+		return time.Time{}
+	}
+	return time.Unix(sec, 0)
+}
+
+// StartClock is one given as a site's wall clock, "2026-12-31 11:43:32", in
+// its zone, hours east of UTC. What is no such time, as Bilibili's
+// "0000-00-00 00:00:00" for a room off air, is none.
+func StartClock(s string, zone int) time.Time {
+	t, err := time.ParseInLocation(time.DateTime, strings.TrimSpace(s), time.FixedZone("", zone*3600))
+	if err != nil {
+		return time.Time{}
+	}
+	return t
 }
 
 // FollowSync is what came of asking one platform's account for the rooms it
@@ -237,6 +266,7 @@ type StreamPlan struct {
 	RealRoomID     string            `json:"realRoomId,omitempty"`
 	Title          string            `json:"title,omitempty"`
 	Anchor         string            `json:"anchor,omitempty"`
+	AnchorID       string            `json:"anchorId,omitempty"` // the host's account, where its page opens in the app (Bilibili)
 	Avatar         string            `json:"avatar,omitempty"`
 	Cover          string            `json:"cover,omitempty"`
 	Category       string            `json:"category,omitempty"`
@@ -330,9 +360,10 @@ type SearchRoom struct {
 	Avatar           string        `json:"avatar,omitempty"`
 	Online           int64         `json:"online,omitempty"`
 	OnlineText       string        `json:"onlineText,omitempty"`
-	IsAdult          bool          `json:"isAdult,omitempty"`
+	IsAdult          bool          `json:"isAdult,omitempty"` // 19+, as South Korea rates it
 	Locked           bool          `json:"locked,omitempty"`
 	State            LiveState     `json:"state"`
+	StartedAt        time.Time     `json:"startedAt,omitzero"` // as RoomStatus.StartedAt
 }
 
 var legacyCipherSuites = sync.OnceValue(func() []uint16 {

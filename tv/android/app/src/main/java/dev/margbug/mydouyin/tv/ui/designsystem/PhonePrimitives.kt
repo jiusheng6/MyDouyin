@@ -1029,7 +1029,8 @@ fun PhoneSwipeBackContainer(
         scope.launch {
             animate(offsetPx, if (commit) widthPx else 0f, initialVelocity = velocityPx, animationSpec = SheetSpring) { v, _ -> offsetPx = v }
             if (commit) {
-                haptics.tap()
+                // Back onto a video that plays on, a buzz reads as a hitch (#1975).
+                if (!slidesBack) haptics.tap()
                 currentOnBack()
             }
             offsetPx = 0f

@@ -128,7 +128,7 @@ func (a *app) threeColPanel(c *ui.Context, sh *sheet, w float32) {
 			}
 		})
 		if t == sheetTabMix {
-			a.mixHead(c, sh)
+			a.mixHead(c, sh, w)
 		}
 		ui.Column(c).Grow(1).MinHeight(0).Children(func() {
 			listFoot(c)

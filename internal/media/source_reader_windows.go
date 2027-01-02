@@ -366,6 +366,7 @@ func openSourceDecoders(path string) (*SourcePlayer, *VideoDecoder, *mp4Sound, e
 			dec.soft = soft
 			vp, fallbackErr = NewSourcePlayer(dec)
 			if fallbackErr == nil {
+				vp.fast = soft.fast
 				vp.stream = func(stop <-chan struct{}, frames chan<- sourceFrame) {
 					dec.mu.Lock()
 					defer dec.mu.Unlock()

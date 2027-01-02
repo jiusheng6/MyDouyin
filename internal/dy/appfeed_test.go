@@ -164,6 +164,24 @@ func signIn(t *testing.T, c *Client, session string) {
 	}
 }
 
+// #1966: the App's list names where each video was posted from, to a guest too
+// (12 of 12 read 2027-01-01), where the web's leaves it out.
+func TestAppRecommendCarriesThePlace(t *testing.T) {
+	t.Parallel()
+	c := appClient(t, func(*http.Request, int) (int, []byte) {
+		video := appField(7, appField(1, appField(2, []byte(appPlay+"v"))))
+		from := append(appField(1, []byte("1")), appField(279, []byte("浙江"))...)
+		return 200, append(appField(5, append(from, video...)), appField(5, append(appField(1, []byte("2")), video...))...)
+	})
+	vs, err := c.AppRecommend()()
+	if err != nil || len(vs) != 2 {
+		t.Fatalf("page: %+v, %v", vs, err)
+	}
+	if vs[0].Place != "浙江" || vs[1].Place != "" {
+		t.Errorf("posted from %q and %q, want 浙江 and nothing", vs[0].Place, vs[1].Place)
+	}
+}
+
 // Each page goes as the login in use then: a list opened before 切换账号 or
 // 退出登录 asks no more as the account before. A refresh is the App's own.
 func TestAppRecommendFollowsTheLoginAndRefreshes(t *testing.T) {

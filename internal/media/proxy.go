@@ -80,6 +80,9 @@ type StreamOptions struct {
 	// SplitMP4Audio opts a Windows VOD into separate audio playback for
 	// recognized progressive AAC MP4s (#33), encrypted (CENC) ones too (#223).
 	SplitMP4Audio bool
+	// FetchWholeMP4 has a split MP4 small enough to keep download to its end
+	// once it plays, so that a seek or a resume waits for no request.
+	FetchWholeMP4 bool
 	preloadHead   bool // a background MP4 probe must not download past its cached prefix
 	// SourceReader uses the Windows file decoder for a VOD that Media Engine rejects.
 	SourceReader bool
@@ -180,6 +183,7 @@ type proxyRoute struct {
 	responseTransform *ResponseTransform
 	plan              *cencPlan
 	dash              *dashPlan
+	sound             *dashPlan // the audio.ts of a lone fragmented sound (indexSound)
 	sabr              *sabrPlan
 	mkvPlan           *mkvPlan
 	flv               *flvPlan
@@ -2872,11 +2876,15 @@ func (p *streamProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if route.mp4 != nil && route.mp4.serve(w, r, leaf) {
 		return
 	}
-	if leaf == "audio.ts" && route.split != nil {
+	if leaf == "audio.ts" && (route.split != nil || route.sound != nil) {
 		reqCtx, cancel := context.WithCancel(r.Context())
 		defer cancel()
 		stop := context.AfterFunc(route.ctx, cancel)
 		defer stop()
+		if route.sound != nil {
+			route.sound.serveSplitAudio(reqCtx, w, r)
+			return
+		}
 		route.serveSplitAudio(reqCtx, w, r)
 		return
 	}

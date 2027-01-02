@@ -917,6 +917,7 @@ func (a *app) biliRunDownload(j *dyDownloadJob) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	j.cancel, j.queued, j.status, j.Completed, j.Error = cancel, false, "正在解析播放地址…", false, ""
+	j.resetProgress()
 	id, dst, toasts, seriesKey, seriesTitle := j.ID, j.Dst, j.toasts, j.Series, j.Author
 	coverURL, coverDst, bvidHint := j.CoverURL, j.CoverDst, j.BVID
 	sidecarOpts := a.downloadSidecarOpts()
@@ -926,10 +927,13 @@ func (a *app) biliRunDownload(j *dyDownloadJob) {
 	}
 	a.persistDownloads()
 
-	show := func(status string) {
+	show := func(status string, reading *dlReading) {
 		a.post(func() {
 			if j.cancel != nil {
 				j.status = status
+				if reading != nil {
+					j.reportProgress(*reading)
+				}
 			}
 			if toasts && j.cancel != nil {
 				a.saveToasts = append(a.saveToasts, ui.Toast{ID: toastID, Title: tl(status), Timeout: -1})
@@ -979,7 +983,7 @@ func (a *app) biliRunDownload(j *dyDownloadJob) {
 	}()
 }
 
-func biliExecuteDownload(ctx context.Context, svc bili.Service, jobID string, wantQN int, dst, coverURL, coverDst, bvidHint string, sidecarOpts downloadSidecarOpts, show func(string)) error {
+func biliExecuteDownload(ctx context.Context, svc bili.Service, jobID string, wantQN int, dst, coverURL, coverDst, bvidHint string, sidecarOpts downloadSidecarOpts, show showDownload) error {
 	if svc == nil {
 		return errors.New("B 站服务尚未就绪")
 	}
@@ -1065,13 +1069,15 @@ func biliExecuteDownload(ctx context.Context, svc bili.Service, jobID string, wa
 			shown := ""
 			report := func(done, total time.Duration) {
 				status := "下载中…"
+				var reading *dlReading
 				if total > 0 {
 					pct := max(0, min(100, int(done*100/total)))
 					status = fmt.Sprintf("下载中 %d%%", pct)
+					reading = &dlReading{done: done.Milliseconds(), total: total.Milliseconds(), unit: dlUnitSeconds}
 				}
 				if status != shown {
 					shown = status
-					show(status)
+					show(status, reading)
 				}
 			}
 			derr := media.DownloadDASH(ctx, client, pb.MediaHeaders, *dashSrc, dst, report)
@@ -1111,7 +1117,7 @@ func biliExecuteDownload(ctx context.Context, svc bili.Service, jobID string, wa
 		derr := biliSaveDirectStream(ctx, client, pb.MediaHeaders, u, dst, func(done, total int64) {
 			if title := downloadProgress(done, total); title != shown {
 				shown = title
-				show(title)
+				show(title, &dlReading{done: done, total: total})
 			}
 		})
 		if derr == nil {

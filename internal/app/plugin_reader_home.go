@@ -355,8 +355,10 @@ func (a *app) pluginReadingRefreshKey() func() {
 
 // pluginCameBack: a reader plugin shows again, its mode chosen or the window
 // focused, and catches up with reading done elsewhere meanwhile: the book
-// open moves on to where it was read, or 继续阅读 shows it.
+// open moves on to where it was read, or 继续阅读 shows it. A video plugin's
+// 继续观看 catches up with the site's history.
 func (a *app) pluginCameBack(p *pluginApp) {
+	a.pluginSyncWatchHistory(p)
 	if p == nil || !p.hasCap(plugin.CapReader) || !p.homeLoaded {
 		return
 	}

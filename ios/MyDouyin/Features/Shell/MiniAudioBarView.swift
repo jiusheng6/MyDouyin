@@ -203,7 +203,7 @@ final class MiniAudioBarView: UIView {
 
 // MARK: - Unified 2-in-1 Compact Floating Glass Dock (Tabs + Now Playing in ONE Row)
 
-/// Single-row floating glass capsule merging the 4 navigation tabs with an embedded
+/// Single-row floating glass capsule merging the navigation tabs with an embedded
 /// circular now-playing orb and play/pause toggle on compact widths, eliminating
 /// double vertical bar stacking when background audio is active.
 @MainActor

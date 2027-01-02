@@ -137,7 +137,7 @@ func parseChannelHeader(doc map[string]any, info *ChannelInfo) {
 				t := textOf(getPath(part, "text"))
 				if strings.HasPrefix(t, "@") && info.Handle == "" {
 					info.Handle = t
-				} else if (strings.Contains(t, "subscriber") || strings.Contains(t, "订阅")) && info.SubCountText == "" {
+				} else if info.SubCountText == "" && slices.ContainsFunc([]string{"subscriber", "订阅", "訂閱", "登録者", "구독자"}, func(w string) bool { return strings.Contains(t, w) }) {
 					info.SubCountText = t
 				}
 			}

@@ -47,7 +47,7 @@ func TestLoginDeviceDNSRetry(t *testing.T) {
 	dials := 0
 	c := loginDeviceClient(t, func(r *http.Request) (*http.Response, error) {
 		dials++
-		if dials == 1 {
+		if dials <= 2 { // the usual host and the spare one
 			return nil, &net.DNSError{Name: r.URL.Hostname(), Err: "sensitive network detail", IsNotFound: true}
 		}
 		return registeredDeviceResponse(r)
@@ -63,7 +63,7 @@ func TestLoginDeviceDNSRetry(t *testing.T) {
 		!strings.Contains(hint, "log5-applog-lq.fqnovel.com") || strings.Contains(hint, "sensitive") || err.Error() != hint {
 		t.Fatalf("unexpected device error %v, hint %q", err, hint)
 	}
-	if dials != 1 || f.count(profile) != 0 || s.LoggedIn() {
+	if dials != 2 || f.count(profile) != 0 || s.LoggedIn() {
 		t.Fatalf("unexpected early request or login, dials=%d, profile=%d", dials, f.count(profile))
 	}
 	if _, err := os.Stat(s.sessionPath); !errors.Is(err, os.ErrNotExist) {

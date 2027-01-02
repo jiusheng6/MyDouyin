@@ -37,6 +37,7 @@ import org.robolectric.shadows.ShadowLooper
 
 /** A MyTV site's folders open one inside the other, and Back returns through each to where it started (#1411). */
 @RunWith(RobolectricTestRunner::class)
+@OptIn(androidx.compose.ui.test.ExperimentalTestApi::class)
 class TvboxFolder1411Test {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
     private val core = PhoneTestCore(compose)

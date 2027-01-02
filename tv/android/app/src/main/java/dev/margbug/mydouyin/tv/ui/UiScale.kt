@@ -9,6 +9,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -30,13 +31,35 @@ internal fun fittingUiScale(chosen: Float, smallestWidthDp: Int): Float = uiScal
 
 internal fun uiScaleLabel(scale: Float): String = "${(scale * 100).roundToInt()}%"
 
-private val LocalUiScale = staticCompositionLocalOf { 1f }
+/** 界面字号's steps under 远距离 (#1941). */
+internal val FAR_TEXT_SCALES = listOf(1f, 1.25f, 1.5f)
 
-/** Draws the touch interface at 界面缩放 (#1758), as a browser zooms a page: text, icons and spacing alike. TV keeps its own size. */
+/** How much wider a card is under 远距离: six posters a row become four. */
+private const val FAR_CARD_SCALE = 1.5f
+
+/**
+ * The size the interface is drawn at. Touch zooms whole, by [zoom]. A TV under 远距离 is [far]: its [text] alone
+ * grows and layouts make room for it, so pictures, video and the safe area stay as they are (#1941).
+ */
+internal data class UiSize(val zoom: Float = 1f, val text: Float = 1f, val far: Boolean = false) {
+    /** A length that holds text, grown with it. */
+    fun forText(length: Dp): Dp = length * text
+
+    /** The width of a card. */
+    fun forCard(width: Dp): Dp = if (far) width * FAR_CARD_SCALE else width
+}
+
+internal val LocalUiSize = staticCompositionLocalOf { UiSize() }
+
+/** Draws the touch interface at 界面缩放 (#1758), as a browser zooms a page: text, icons and spacing alike; a TV's at 远距离's 界面字号. */
 @Composable
 internal fun UiScaleRoot(vm: AppViewModel, content: @Composable () -> Unit) {
-    val scale = if (LocalIsTv.current) 1f else fittingUiScale(vm.uiScale, LocalConfiguration.current.smallestScreenWidthDp)
-    CompositionLocalProvider(LocalUiScale provides scale) { UiScaled(content) }
+    val size = when {
+        !LocalIsTv.current -> UiSize(zoom = fittingUiScale(vm.uiScale, LocalConfiguration.current.smallestScreenWidthDp))
+        vm.tvFarView -> UiSize(text = vm.tvTextScale, far = true)
+        else -> UiSize()
+    }
+    CompositionLocalProvider(LocalUiSize provides size) { UiScaled(content) }
 }
 
 /**
@@ -45,17 +68,38 @@ internal fun UiScaleRoot(vm: AppViewModel, content: @Composable () -> Unit) {
  */
 @Composable
 private fun UiScaled(content: @Composable () -> Unit) {
-    val scale = LocalUiScale.current
+    val size = LocalUiSize.current
+    val scale = size.zoom
     val density = LocalDensity.current
     val config = LocalConfiguration.current
     CompositionLocalProvider(
-        LocalDensity provides remember(density, scale) { Density(density.density * scale, density.fontScale) },
+        LocalDensity provides remember(density, size) { Density(density.density * scale, density.fontScale * size.text) },
         LocalConfiguration provides remember(config, scale) {
             Configuration(config).apply {
                 screenWidthDp = (config.screenWidthDp / scale).roundToInt()
                 screenHeightDp = (config.screenHeightDp / scale).roundToInt()
             }
         },
+        content = content,
+    )
+}
+
+/** Leaves out 界面字号, for text with a size setting of its own: 弹幕, 字幕, a book's page. */
+@Composable
+internal fun OwnTextSize(content: @Composable () -> Unit) {
+    val density = LocalDensity.current
+    val text = LocalUiSize.current.text
+    CompositionLocalProvider(LocalDensity provides remember(density, text) { Density(density.density, density.fontScale / text) }, content = content)
+}
+
+/** Takes 界面字号 as a zoom of everything, for an overlay of tiles made to one size. */
+@Composable
+internal fun ZoomedWithText(content: @Composable () -> Unit) {
+    val density = LocalDensity.current
+    val text = LocalUiSize.current.text
+    CompositionLocalProvider(
+        LocalDensity provides remember(density, text) { Density(density.density * text, density.fontScale / text) },
+        LocalUiSize provides LocalUiSize.current.copy(text = 1f),
         content = content,
     )
 }

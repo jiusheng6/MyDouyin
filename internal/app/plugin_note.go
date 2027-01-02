@@ -680,6 +680,7 @@ func (a *app) pluginNoteCommentPics(c *ui.Context, p *pluginApp, key string, it 
 			})
 			if b.Clicked() && !retryPicture(p.img, picKey) {
 				a.openPicViewer(p.img, pics, i)
+				a.picViewer.commentID = it.ID
 				if pluginIsFeed(p) {
 					a.picViewer.fullEdge = photoEdge
 					a.picViewer.readable = true

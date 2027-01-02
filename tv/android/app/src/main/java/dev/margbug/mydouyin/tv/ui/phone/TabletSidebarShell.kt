@@ -151,7 +151,7 @@ private fun TabletSidebar(vm: AppViewModel) {
                 onClick = { vm.intent(UiIntent.OpenModePicker) },
                 modifier = Modifier.padding(bottom = 10.dp),
             )
-            vm.shellTabs.forEach { tab ->
+            ShellTab.entries.forEach { tab ->
                 SidebarRow(
                     label = tab.label,
                     icon = tab.icon,

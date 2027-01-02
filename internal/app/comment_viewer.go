@@ -34,7 +34,9 @@ type picViewer struct {
 	collecting  bool
 	label       string // dialog label; defaults to "查看评论图片"
 	saveTitle   string // OS save dialog title; defaults to "保存评论图片"
-	saveBase    string // default save filename stem; defaults to "comment"
+	saveBase    string // default save filename stem; "" for the comment's (commentPicName)
+	title       string // the video or post commented on, which names the saved pictures (#2035)
+	commentID   string
 	fullEdge    int    // decode edge for full image; defaults to commentFullEdge
 	readable    bool   // the full image as getReadable decodes it, for posts read at full width
 	fromComment bool   // opened from a comment image thumbnail (#1259)
@@ -496,7 +498,11 @@ func picturePNG(data []byte) ([]byte, error) {
 }
 
 func (a *app) saveCommentPic(v *picViewer, rawURL string, parent *mygo.Window, setToast func(string)) {
-	a.saveCommentPicToFile(v, v.img, rawURL, v.saveTitle, v.saveBase, parent, setToast)
+	name := a.commentPicName(v.title, v.commentID, v.idx)
+	if v.saveBase != "" {
+		name = stampedPicName(v.saveBase)
+	}
+	a.saveCommentPicToFile(v, v.img, rawURL, v.saveTitle, name, parent, setToast)
 }
 
 func guessImageExt(rawURL string, data []byte) string {

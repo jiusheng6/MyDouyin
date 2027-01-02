@@ -131,6 +131,41 @@ func TestHubHistoryPanel(t *testing.T) {
 	}
 }
 
+// After a start the first 历史 lists what was watched here at once, while a
+// site's own history is still on its way, and takes that in when it comes
+// (#1984).
+func TestHubHistoryShowsLocalLogBeforeSitesAnswer(t *testing.T) {
+	a := newHubApp(t)
+	watched := make([]hub.Item, 350)
+	for i := range watched {
+		watched[i] = hub.Item{Source: hub.Douyin, ID: fmt.Sprint("v", i), Title: fmt.Sprint("本机看过 ", i), WatchedAt: time.Now().Add(-time.Duration(i) * time.Minute)}
+	}
+	a.hub.RecordBatch(watched)
+	answer := make(chan struct{})
+	a.newBiliService = func(bili.Config) bili.Service {
+		return &stubBiliService{historyFn: func(context.Context, bili.HistoryCursor) (bili.HistoryPage, error) {
+			<-answer
+			return bili.HistoryPage{Items: []bili.HistoryItem{{Video: bili.Video{BVID: "BV1", Title: "手机上看的 B站视频"}, ViewAt: time.Now()}}}, nil
+		}}
+	}
+	a.ensureBili().signedIn = true
+	tt := newTester(a)
+	tt.Frame()
+	if err := tt.Click("历史"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !a.hubUI.loading || len(a.hubUI.items) != len(watched) || !tt.HasText("本机看过 0") || !tt.HasText("正在同步各站历史…") {
+		t.Fatalf("before B站 answered: loading %v, %d items, texts %q", a.hubUI.loading, len(a.hubUI.items), tt.Texts())
+	}
+	close(answer)
+	drain(t, a, func() bool { return !a.hubUI.loading })
+	tt.Frame()
+	if len(a.hubUI.items) != len(watched)+1 || !tt.HasText("手机上看的 B站视频") || !tt.HasText("本机看过 0") {
+		t.Fatalf("after B站 answered: %d items, texts %q", len(a.hubUI.items), tt.Texts())
+	}
+}
+
 func TestHubHongguoMobileHistoryResumesFromAnotherMode(t *testing.T) {
 	t.Parallel()
 	p := hg.CloudProgress{

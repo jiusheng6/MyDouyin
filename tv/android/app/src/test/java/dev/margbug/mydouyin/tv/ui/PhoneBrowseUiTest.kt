@@ -246,6 +246,48 @@ class PhoneBrowseUiTest {
     }
 
     @Test
+    @Config(qualifiers = "w1100dp-h800dp-land-xhdpi")
+    fun tabletLivePlatformCategories() = checkLivePlatformCategories()
+
+    @Test
+    fun livePlatformCategoriesResetWhenChangingGroup() = checkLivePlatformCategories()
+
+    private fun checkLivePlatformCategories() {
+        core.route = { req, _ ->
+            val url = req.requestUrl!!
+            when (url.encodedPath) {
+                "/api/v1/modes/live/channels" -> PhoneTestCore.json("""{"channels":[{"id":"live","title":"关注","kind":"live"},{"id":"rec_huya","title":"虎牙","kind":"live"},{"id":"rec_douyu","title":"斗鱼","kind":"live"}]}""")
+                "/api/v1/modes/live/feed" -> if (url.queryParameter("channel") != "rec_huya") PhoneTestCore.json("""{"items":[]}""") else {
+                    val filter = url.queryParameter("filter").orEmpty()
+                    val title = when (filter) {
+                        "area0=games&area1=2" -> "穿越火线赛事"
+                        "area0=show" -> "音乐现场"
+                        else -> "峡谷对决"
+                    }
+                    val child = if ("area0=games" in filter) """,{"key":"area1","label":"游戏","options":[{"value":"1","label":"英雄联盟"},{"value":"2","label":"穿越火线"}]}""" else ""
+                    PhoneTestCore.json("""{"filters":[{"key":"area0","label":"分类","options":[{"value":"","label":"推荐"},{"value":"games","label":"网游竞技"},{"value":"show","label":"娱乐天地"}]}$child],"items":[{"source":"live","id":"huya:1","title":"$title","author":"主播","aspect":"16:9","isLive":true}]}""")
+                }
+                else -> null
+            }
+        }
+        val vm = core.readyVm(Mode.LIVE)
+        compose.setContent { CompositionLocalProvider(LocalIsTv provides false) { AppRoot(vm) } }
+        core.await { vm.currentChannel()?.id == "live" }
+        fun click(label: String) {
+            core.await { compose.onAllNodesWithText(label).fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithText(label).assertIsDisplayed().performClick()
+        }
+        click("虎牙")
+        click("网游竞技")
+        click("穿越火线")
+        fun title() = vm.feeds[vm.feedKey(Mode.LIVE, "rec_huya")]?.load?.valueOrNull?.items?.firstOrNull()?.title
+        core.await { title() == "穿越火线赛事" }
+        compose.onNodeWithText("穿越火线赛事").assertIsDisplayed()
+        click("娱乐天地")
+        core.await { title() == "音乐现场" }
+    }
+
+    @Test
     fun tvboxLivePickerJumpsToAnySource() {
         core.route = { req, _ ->
             when (req.requestUrl!!.encodedPath) {
@@ -416,7 +458,7 @@ class PhoneBrowseUiTest {
 
         compose.onNodeWithText("B站视频5").performTouchInput { longClick() }
         compose.onNodeWithText("加入收藏").performClick()
-        core.await { vm.isCardCollected(MediaCard(Mode.BILI, "BV5")) }
+        core.await { vm.isCardCollected(MediaCard(Mode.BILI, "BV5")) && vm.toast?.message == "已加入收藏「B站视频5」" }
         val interact = core.requests.single { it.first.requestUrl!!.encodedPath == "/api/v1/play/interact" }.second
         assertTrue(interact, interact.contains("\"action\":\"collect\"") && interact.contains("\"id\":\"BV5\""))
         assertEquals("已加入收藏「B站视频5」", vm.toast?.message)

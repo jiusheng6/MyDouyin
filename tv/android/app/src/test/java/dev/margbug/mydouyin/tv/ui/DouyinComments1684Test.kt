@@ -166,7 +166,7 @@ class DouyinComments1684Test {
 
         compose.onRoot().performTouchInput {
             down(Offset(centerX, sheetTop + 10f))
-            repeat(5) { moveBy(Offset(0f, 30f)) }
+            repeat(5) { moveBy(Offset(0f, 30f), delayMillis = 60) }
         }
         compose.waitForIdle()
         assertTrue(stage().bottom > lifted.bottom + 60f)

@@ -415,9 +415,12 @@ func (p *dashPlan) initTrack(ctx context.Context, ts *dashTrackState, parseInit 
 // manifest gave no byte ranges (红果 DASH), sets the init (ftyp..moov) and
 // sidx ranges from them, and caches the head bytes covering both.
 func (p *dashPlan) findInitIndex(ctx context.Context, ts *dashTrackState) error {
-	buf, err := p.fetchPrefixFailover(ctx, ts, 0, dashHeadProbeBytes-1)
-	if err != nil {
-		return err
+	buf := ts.cacheData // a head the caller has already
+	if len(buf) == 0 {
+		var err error
+		if buf, err = p.fetchPrefixFailover(ctx, ts, 0, dashHeadProbeBytes-1); err != nil {
+			return err
+		}
 	}
 	eof := len(buf) < dashHeadProbeBytes
 	grow := func(need int) error {

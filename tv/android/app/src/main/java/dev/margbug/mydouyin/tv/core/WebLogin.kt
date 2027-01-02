@@ -1,6 +1,9 @@
 package dev.margbug.mydouyin.tv.core
 
+import android.net.Uri
 import android.webkit.CookieManager
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import kotlinx.serialization.Serializable
 
 /**
@@ -39,7 +42,26 @@ data class WebLogin(
 
     fun ownsUrl(url: String): Boolean = domains.any { httpsUrlIsOn(url, it) }
 
-    fun allowsNavigation(url: String): Boolean = ownsUrl(url) || popupHosts.any { httpsUrlIsOn(url, it) }
+    /** Cloudflare's challenges run in an iframe on their own host; embedded browsers must not block it. */
+    private val cloudflareChallengeHosts = listOf("challenges.cloudflare.com")
+
+    fun allowsNavigation(url: String): Boolean {
+        if (url == "about:blank" || url == "about:srcdoc") return true
+        return ownsUrl(url) ||
+            popupHosts.any { httpsUrlIsOn(url, it) } ||
+            cloudflareChallengeHosts.any { httpsUrlIsOn(url, it) }
+    }
+
+    /**
+     * What to answer [request] with instead of its server, null for the server's own answer. Meta's pages open a captcha
+     * in a frame that starts at this blank page of the site's. Instagram may send that one to its login page, which no
+     * frame may show: the captcha never came, and no login got past it (#1983).
+     */
+    fun localAnswer(request: WebResourceRequest): WebResourceResponse? {
+        val uri: Uri = request.url
+        if (request.isForMainFrame || uri.path != "/common/referer_frame.php" || !ownsUrl(uri.toString())) return null
+        return WebResourceResponse("text/html", "utf-8", BLANK_FRAME.byteInputStream())
+    }
 
     fun userAgentFor(mode: Mode, systemUserAgent: String): String = userAgent.ifEmpty {
         WebLoginSite.forMode(mode)?.desktopUserAgent(systemUserAgent) ?: WebLoginSite.desktopUserAgent()
@@ -80,6 +102,8 @@ data class WebLogin(
     private fun signedIn(jar: Map<String, WebAuthCookie>): Boolean =
         jar.isNotEmpty() && (sessionCookies.isEmpty() || sessionCookies.any { it in jar }) && requiredCookies.all { it in jar }
 }
+
+private const val BLANK_FRAME = """<!DOCTYPE html><html><head></head><body style="margin: 0"></body></html>"""
 
 /** One of a mode's QR logins, for a mode with one per site: [id] is the site to start it with. */
 @Serializable

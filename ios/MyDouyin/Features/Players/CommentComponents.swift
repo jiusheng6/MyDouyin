@@ -369,7 +369,8 @@ private final class CommentTextActionButton: UIButton {
 @MainActor
 final class CommentRowView: UIView, UIGestureRecognizerDelegate {
     var onReply: (() -> Void)?
-    var onLike: (() -> Void)?
+    /// Nil where the site takes no like for comments: the heart then only counts, and hides at 0.
+    var onLike: (() -> Void)? { didSet { refreshLikeButton() } }
     var onTranslate: (() -> Void)?
     var onOpenImage: ((Int) -> Void)?
     var onOpenLink: ((URL) -> Void)?
@@ -468,6 +469,13 @@ final class CommentRowView: UIView, UIGestureRecognizerDelegate {
         likeButton.setAttributedTitle(attr, for: .normal)
         likeButton.accessibilityLabel = liked ? "取消点赞" : "点赞"
         likeButton.accessibilityValue = "\(count)"
+        refreshLikeButton()
+    }
+
+    private func refreshLikeButton() {
+        likeButton.isUserInteractionEnabled = onLike != nil
+        likeButton.accessibilityTraits = onLike == nil ? .staticText : .button
+        likeButton.isHidden = onLike == nil && likeCountState == 0
     }
 
     private func build(avatarSize: CGFloat, canReply: Bool) {

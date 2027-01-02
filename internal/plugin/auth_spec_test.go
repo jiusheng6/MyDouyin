@@ -415,7 +415,11 @@ func TestShippedManifestsDeclareTheirLogin(t *testing.T) {
 			LoginURL: "https://www.zhihu.com/signin", Domain: "zhihu.com", OAuthDomains: []string{"qq.com", "weibo.com"},
 			SessionCookies: []string{"z_c0"}, ClearCookies: []string{"z_c0", "q_c1", "unlock_ticket", "gt_captcha_session"},
 		},
-		"weread":   {}, // signs in by QR code or cookie paste, no web login page
+		"weread": {}, // signs in by QR code or cookie paste, no web login page
+		"kanju": {
+			LoginURL: "https://kanju.ai/", Domain: "kanju.ai", SessionCookies: []string{"ai_movie_session"}, VisitorSession: true,
+			ExtraDomains: []string{"kanju43.com", "kanju93.com", "kanju1.com", "kanju42.com", "kanju45.com", "kanju50.com", "kanju90.com"},
+		},
 		"dongpian": {}, // has no login page to show, only a cookie to paste
 	}
 	for _, item := range SeedMarketItems() {

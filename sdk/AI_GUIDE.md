@@ -54,7 +54,7 @@
 | `comments` / `comment_post` | `comments(workId, cursor, rootId, replyCursor, avatarsLater)` / `postComment(workId, text, targetId)` |
 | `interact` | `interact(workId, action, on)`，`action` 为 `like` `collect` `follow` `repost` `watched` |
 | `settings` | `settingsSchema()` `callAction(actionId, payload)` |
-| `play_progress` | `reportPlayProgress(event)` |
+| `play_progress` | `reportPlayProgress(event)` `watchHistory()` |
 | `chapter_notes` | `chapterNotes` `addChapterNote` `removeChapterNote` |
 | 不需要能力 | `channels` `allEpisodes` `resolveEpisode` `resolveLine` `userProfile` `emojis` `translate` `collectionBoards` `collectToBoard` |
 

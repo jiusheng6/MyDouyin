@@ -155,37 +155,78 @@ internal class LocalSpider(
                 val state = session
                 val spec = Spec(params)
                 val crash = mainCrash
-                val reply = withTimeoutOrNull(timeout.coerceIn(1, LIMIT_MS)) {
-                    suspendCancellableCoroutine { cont ->
-                        val task = object : FutureTask<JsonObject>({ invoke(state, spec, params) }) {
-                            fun reject() = set(failure("busy"))
-                            override fun done() {
-                                calls.remove(id, this)
-                                // The caller is gone. If the process ends now, that is no crash of the plugin's.
-                                if (isCancelled) release(spec.marker, abandon = true)
-                                val reply = try { get() } catch (_: CancellationException) {
-                                    failure("cancel")
-                                } catch (t: Throwable) { failure("call", t.cause ?: t) }
-                                cont.resume(reply)
-                            }
-                        }
-                        if (calls.putIfAbsent(id, task) != null) {
-                            cont.resume(failure("busy"))
-                        } else {
-                            cont.invokeOnCancellation { task.cancel(true) }
-                            try { workers.execute(task) } catch (_: RejectedExecutionException) {
-                                task.reject()
-                            }
-                        }
+                var screen = false
+                var dismissed = false
+                suspend fun openScreen() {
+                    screen = SpiderScreen.open(context, id) {
+                        dismissed = true
+                        calls[id]?.cancel(true)
                     }
-                } ?: failure(if (isLoading(state, spec)) "loading" else "timeout").also {
-                    Log.w(TAG, "${spec.label} ${it.arg("stage")}")
                 }
-                blame(reply, crash)
+                val reply = try {
+                    withTimeoutOrNull(timeout.coerceIn(1, LIMIT_MS)) {
+                        // Core marks the plays of netdisk lines, whose login code would else be asked for in vain first.
+                        if (params.arg("screen") == "1") openScreen()
+                        val first = blame(attempt(id, state, spec, params), crash)
+                        if (spec.method != "playerContent" || dismissed || SpiderScreen.showedDialog(id) || !wantsScreen(first)) {
+                            return@withTimeoutOrNull first
+                        }
+                        if (!screen) openScreen()
+                        if (!screen) return@withTimeoutOrNull first
+                        forget(state, spec)
+                        attempt(id, state, spec, params)
+                    } ?: failure(if (SpiderScreen.showedDialog(id)) "scan" else if (isLoading(state, spec)) "loading" else "timeout").also {
+                        Log.w(TAG, "${spec.label} ${it.arg("stage")}")
+                    }
+                } finally { SpiderScreen.release(id) }
+                if (dismissed) failure("dismissed") else blame(reply, crash)
             }
             else -> failure("unsupported")
         }
     } catch (t: Throwable) { failure("request", t) }
+
+    /** Runs the call on a worker. */
+    private suspend fun attempt(id: String, state: Session, spec: Spec, params: JsonObject): JsonObject =
+        suspendCancellableCoroutine { cont ->
+            val task = object : FutureTask<JsonObject>({ invoke(state, spec, params) }) {
+                fun reject() = set(failure("busy"))
+                override fun done() {
+                    calls.remove(id, this)
+                    // The caller is gone. If the process ends now, that is no crash of the plugin's.
+                    if (isCancelled) release(spec.marker, abandon = true)
+                    val reply = try { get() } catch (_: CancellationException) {
+                        failure("cancel")
+                    } catch (t: Throwable) { failure("call", t.cause ?: t) }
+                    cont.resume(reply)
+                }
+            }
+            if (calls.putIfAbsent(id, task) != null) {
+                cont.resume(failure("busy"))
+            } else {
+                cont.invokeOnCancellation { task.cancel(true) }
+                try { workers.execute(task) } catch (_: RejectedExecutionException) {
+                    task.reject()
+                }
+            }
+        }
+
+    /**
+     * Has the next call load the site's JAR anew. Plugins note in a static that they have shown their login code, and
+     * after one nobody scanned, or that found no window, fail every play without another. The login itself is on disk.
+     */
+    private fun forget(state: Session, spec: Spec) = synchronized(state) {
+        val jar = state.jars.remove(spec.jar)
+        state.spiders.values.removeAll { it.jar === jar }
+    }
+
+    /** Whether a play failed for want of a dialog: by its exception, or by a reply that asks for a login. */
+    private fun wantsScreen(reply: JsonObject): Boolean {
+        if (reply["stage"] != null) return reply.arg("stage") == "ui"
+        val play = CoreJson.parseToJsonElement(reply.arg("data")) as JsonObject
+        val url = play["url"]
+        return (url == null || url is JsonPrimitive && url.content.isBlank()) &&
+            listOf("msg", "errMsg").any { key -> (play[key] as? JsonPrimitive)?.content.orEmpty().let { "扫码" in it || "登录" in it } }
+    }
 
     /** The site a request is for. */
     private inner class Spec(request: JsonObject) {
@@ -193,11 +234,12 @@ internal class LocalSpider(
         val jar = request.arg("jar")
         val proxy = request.arg("proxy")
         val siteKey = request.arg("siteKey")
+        val method = request.arg("method")
         val ext = request.arg("ext")
         val key = listOf(jar, api, siteKey, ext)
         val marker = directory.resolve((jar + "\n" + api).encodeUtf8().sha256().hex() + ".running")
         val label = "site=${siteKey.take(64).substringBefore('?').filterNot { it.isISOControl() }} " +
-            "jar=${jar.substringBefore(';').toHttpUrlOrNull()?.redact()} class=$api method=${request.arg("method")}"
+            "jar=${jar.substringBefore(';').toHttpUrlOrNull()?.redact()} class=$api method=$method"
     }
 
     private fun isLoading(state: Session, spec: Spec): Boolean =
@@ -442,7 +484,7 @@ internal class LocalSpider(
     }
 }
 
-/** Whether [t] came of a dialog, or of the Activity this process has none of. */
+/** Whether [t] came of a dialog, or of there being no [SpiderActivity]. */
 private fun needsScreen(t: Throwable): Boolean = "android.app.Activity" in t.message.orEmpty() ||
     t.stackTrace.any { it.className.startsWith("android.app.AlertDialog") || it.className.startsWith("android.app.Dialog") }
 

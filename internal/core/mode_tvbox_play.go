@@ -281,6 +281,18 @@ func (t *tvboxMode) nameRoutes(s *PlaySession, asked string) {
 	}
 }
 
+// engineName tells which engine ran a type-3 site's play where either can: the
+// paired one goes first, and 本机解析 stands in for it (#2003).
+func (t *tvboxMode) engineName(site tvbox.Site, res *tvbox.PlayResult) string {
+	switch {
+	case site.Type != tvbox.SiteSpider || site.IsJSSpider() || !t.e.settings.Get().TVBoxLocalT3:
+		return ""
+	case res.OnDevice:
+		return "本机解析"
+	}
+	return "伴侣解析"
+}
+
 // playVod plays episode ei of a site's film on line, or on the line last
 // watched.
 func (t *tvboxMode) playVod(ctx context.Context, scope *PlayScope, site tvbox.Site, vodID string, d *tvbox.VodDetail, line string, ei int, quality string, started time.Time) (PlaySession, error) {
@@ -311,7 +323,7 @@ func (t *tvboxMode) playVod(ctx context.Context, scope *PlayScope, site tvbox.Si
 	}
 	v := d.Vod
 	s := PlaySession{
-		ID: tvboxID(site.Key, vodID), Title: v.Title, Subtitle: tvJoin(ep.Name, route.Flag), Author: site.Name,
+		ID: tvboxID(site.Key, vodID), Title: v.Title, Subtitle: tvJoin(ep.Name, route.Flag, t.engineName(site, res)), Author: site.Name,
 		Cover: t.e.ImageURL(ModeTVBox, v.CoverURL), AspectRatio: 16.0 / 9, StreamURL: u, StreamType: tvboxStreamType(u),
 		Headers: map[string]string{}, Qualities: qualities, Episodes: tvboxRoutes([]tvbox.PlayRoute{route})[0].Episodes,
 		CurrentEpisodeIndex: ei, Subtitles: t.subtitles(scope, res), Danmaku: DanmakuInfo{Mode: "vod"},
@@ -492,8 +504,8 @@ func (t *tvboxMode) play(ctx context.Context, site tvbox.Site, route tvbox.PlayR
 	relay.stop()
 	scan := relay.shown.Load()
 	// An answer this fast left nobody the time to scan, whatever code showed:
-	// the engine replays the one just missed. The device's own engine shows none:
-	// a login card's dialog only crashes it (#1611).
+	// the engine replays the one just missed. The device's own engine has shown
+	// its code by itself (#1943).
 	if unscanned(err) && time.Since(asked) < tvboxCodeWait && fullTVBoxClient(ctx) && !t.localOnly() {
 		if r, e, ok := t.playAfterLogin(ctx, site, route, ei); ok {
 			res, err, scan = r, e, true

@@ -17,13 +17,19 @@ func (a *app) mixShown(sh *sheet) bool {
 	return a.tabShows(sheetTabMix, sh.v) && (sh.tab == sheetTabMix || a.threeColOn && a.threeColLeft == sheetTabMix)
 }
 
+// mixBeside reports whether 合集 shows beside p's video and p is not a page of
+// the episodes: a step then goes along the 合集, not along p.
+func (a *app) mixBeside(p *page) bool {
+	return a.sheet != nil && p.plays() && !p.ofMix() && a.mixShown(a.sheet)
+}
+
 // stepMix steps d along the 合集 showing beside p's video, and reports whether
 // it took the step. A page of the episodes themselves steps its own list.
 func (a *app) stepMix(p *page, d int, now time.Time) bool {
-	sh := a.sheet
-	if d == 0 || sh == nil || !p.plays() || p.ofMix() || !a.mixShown(sh) {
+	if d == 0 || !a.mixBeside(p) {
 		return false
 	}
+	sh := a.sheet
 	a.lastNav = now
 	sh.feed(sheetTabMix).step = d
 	a.stepEpisode(sh)

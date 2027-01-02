@@ -495,6 +495,8 @@ struct CoreCommentPage: Codable, Sendable, Hashable {
     @Lenient var hasMore: Bool = false
     /// The signed-in account may post here (POST /api/v1/modes/{mode}/comments).
     @Lenient var canPost: Bool = false
+    /// Whether POST /api/v1/modes/{mode}/comments/like likes these comments and their replies.
+    @Lenient var canLike: Bool = false
     @Lenient var total: Int64 = 0
     /// Douyin's 大家都在搜 for the video, on the first page (#1683).
     @Lenient var searchWord: String = ""
@@ -513,6 +515,8 @@ struct CoreCommentLikeRequest: Encodable, Sendable, Hashable {
     var id: String
     var commentId: String
     var like: Bool
+    /// A reply in a comment's thread, not a top-level comment.
+    var reply: Bool
 }
 
 struct CoreCommentLikeResult: Codable, Sendable, Hashable {
@@ -678,6 +682,8 @@ struct CorePlaySession: Codable, Sendable, Hashable {
     @Lenient var authorAvatar: String = ""
     /// The day a short video was posted, as "2026-12-13", and the region, as "广东" (#1467).
     @Lenient var pubTime: String = ""
+    /// When it was posted, in Unix seconds; 0 where the site gave no time.
+    @Lenient var publishedAt: Int = 0
     @Lenient var ipLabel: String = ""
     /// 抖音's words that AI made it or may have (#1685).
     @Lenient var aiNotice: String = ""
@@ -688,6 +694,10 @@ struct CorePlaySession: Codable, Sendable, Hashable {
     @Lenient var streamUrl: String = ""
     /// "hls", "dash" or "progressive".
     @Lenient var streamType: String = ""
+    /// A live room's page on its site, the CDN node its stream comes from, and "flv" or "hls" as that sends it (#1944).
+    @Lenient var webUrl: String = ""
+    @Lenient var streamHost: String = ""
+    @Lenient var streamProtocol: String = ""
     @Lenient var headers: [String: String] = [:]
     @Lenient var audioUrl: String = ""
     @Lenient var volumeGain: Double = 0
@@ -711,6 +721,30 @@ struct CorePlaySession: Codable, Sendable, Hashable {
     /// A 图文 post's pictures; `streamUrl` is the music under them.
     @Lenient var photos: [CoreSessionPhoto] = []
     @Lenient var skipSegments: [CoreSkipSegment] = []
+    /// Who is on mic in the live room, read again as it plays (`CoreLiveGuest`); "" where the platform does not tell (#1973).
+    @Lenient var liveGuestsEndpoint: String = ""
+}
+
+/// Someone on mic in a live room besides its host: `id` is the live card of their own room, "" when they are not on air,
+/// and `seat` where the picture shows them, nil where the stream does not tell.
+struct CoreLiveGuest: Codable, Sendable, Hashable {
+    @Lenient var id: String = ""
+    @Lenient var name: String = ""
+    @Lenient var authorId: String = ""
+    @Lenient var avatar: String = ""
+    var seat: CoreLiveSeat? = nil
+}
+
+/// A part of a live picture, in parts of its width and height.
+struct CoreLiveSeat: Codable, Sendable, Hashable {
+    @Lenient var x: Double = 0
+    @Lenient var y: Double = 0
+    @Lenient var w: Double = 0
+    @Lenient var h: Double = 0
+}
+
+struct CoreLiveGuestsResponse: Codable, Sendable, Hashable {
+    @Lenient var guests: [CoreLiveGuest] = []
 }
 
 /// A stretch the SponsorBlock community marked, `category` its type; 空降助手 skips those whose `action` is "skip" (#1716).
@@ -1174,6 +1208,19 @@ struct CoreAuthState: Codable, Sendable, Hashable {
     @Lenient var canImport: Bool = false
 }
 
+/// GET /api/v1/modes/{mode}/me: the signed-in user's own page.
+struct CoreMyProfile: Codable, Sendable, Hashable {
+    @Lenient var id: String = ""
+    @Lenient var name: String = ""
+    @Lenient var handle: String = ""
+    @Lenient var signature: String = ""
+    @Lenient var avatar: String = ""
+    @Lenient var place: String = ""
+    @Lenient var followers: Int64 = 0
+    @Lenient var following: Int64 = 0
+    @Lenient var likes: Int64 = 0
+}
+
 struct CoreAuthStatus: Codable, Sendable, Hashable {
     @Lenient var modes: [String: CoreAuthState] = [:]
 }
@@ -1249,6 +1296,9 @@ struct CoreSettings: Codable, Sendable, Hashable {
     @Lenient var douyinFilter = CoreDouyinFilter()
     @Lenient var autoNext: Bool = true
     @Lenient var autoNextShuffle: Bool = false
+    /// 单视频循环 (#1974), and Android's 播完暂停, which it excludes.
+    @Lenient var douyinLoopSingle: Bool = false
+    @Lenient var douyinPauseAtEnd: Bool = false
     @Lenient var danmaku: Bool = true
     @Lenient var danmakuDensity: Double = 1
     @Lenient var danmakuSize: Double = 1
@@ -1541,6 +1591,69 @@ struct CoreDownloadItem: Codable, Sendable, Hashable {
         guard phase == .completed else { return nil }
         if let file = localFile(fileExists: fileExists) { return file }
         return fileUrl.isEmpty ? nil : resolve(fileUrl)
+    }
+}
+
+struct OfflineDownloadGroup: Hashable {
+    let key: String
+    let items: [CoreDownloadItem]
+    let episodic: Bool
+
+    var title: String { items.first(where: { !$0.title.isEmpty })?.title ?? "未命名视频" }
+    var bytes: Int64 { items.reduce(0) { $0 + max(0, $1.bytesDone, $1.phase == .completed ? $1.bytesTotal : 0) } }
+    var summary: String {
+        let unit = items.first?.isComic == true ? "话" : "集"
+        let done = items.filter { $0.phase == .completed }.count
+        let active = items.filter { $0.phase == .active }.count
+        let failed = items.filter { $0.phase == .failed }.count
+        var parts = ["已下载 \(done)/\(items.count) \(unit)", ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)]
+        if active > 0 { parts.append("下载中 \(active)") }
+        if failed > 0 { parts.append("失败/取消 \(failed)") }
+        return parts.joined(separator: " · ")
+    }
+    static func groups(_ items: [CoreDownloadItem]) -> [Self] {
+        struct Identity: Hashable { let source: ModeID; let id: String; let kind: String }
+        var ordered: [Identity] = []
+        var byKey: [Identity: [CoreDownloadItem]] = [:]
+        for item in items {
+            let key = Identity(source: item.source, id: item.id, kind: item.mediaType)
+            if byKey[key] == nil { ordered.append(key) }
+            byKey[key, default: []].append(item)
+        }
+        return ordered.flatMap { identity -> [Self] in
+            let jobs = byKey[identity] ?? []
+            let episodic = !identity.id.isEmpty && (identity.source == .hongguo || jobs.first?.isComic == true || jobs.contains { $0.episodeIndex > 0 || $0.subtitle.range(of: #"第\s*\d+\s*[集话]"#, options: .regularExpression) != nil })
+            if episodic {
+                return [Self(key: "series:\(identity.source.rawValue):\(identity.kind):\(identity.id)", items: jobs.sorted { ($0.episodeIndex, $0.jobId) < ($1.episodeIndex, $1.jobId) }, episodic: true)]
+            }
+            return jobs.map { Self(key: "job:\($0.jobId)", items: [$0], episodic: false) }
+        }
+    }
+    /// Preserve the scope of a series manager even if its last remaining job no longer qualifies as a series.
+    /// A standalone manager remains scoped to its original job rather than ever widening its scope.
+    func managerGroups(from current: [CoreDownloadItem]) -> [Self] {
+        guard let first = items.first else { return [] }
+        let scoped = current.filter { item in
+            if episodic {
+                return item.source == first.source && item.id == first.id && item.mediaType == first.mediaType
+            }
+            return item.jobId == first.jobId
+        }
+        guard !scoped.isEmpty else { return [] }
+        return [Self(key: key, items: scoped.sorted { ($0.episodeIndex, $0.jobId) < ($1.episodeIndex, $1.jobId) }, episodic: episodic)]
+    }
+
+    static func playableEpisodes(_ items: [CoreDownloadItem], around item: CoreDownloadItem) -> [CoreDownloadItem] {
+        guard !item.isAudio, !item.isComic else { return [item] }
+        let candidates = (items + [item]).filter { $0.phase == .completed && $0.source == item.source && $0.id == item.id && !$0.isAudio && !$0.isComic }
+        guard let group = groups(candidates).first(where: { $0.episodic && $0.items.contains(where: { $0.jobId == item.jobId }) }) else { return [item] }
+        var byIndex: [Int: CoreDownloadItem] = [:]
+        for job in group.items { if byIndex[job.episodeIndex] == nil { byIndex[job.episodeIndex] = job } }
+        byIndex[item.episodeIndex] = item
+        return byIndex.values.sorted { $0.episodeIndex < $1.episodeIndex }
+    }
+    static func episodeTitle(_ item: CoreDownloadItem) -> String {
+        item.subtitle.isEmpty ? "第 \(item.episodeIndex + 1) 集" : item.subtitle
     }
 }
 

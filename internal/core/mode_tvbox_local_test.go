@@ -343,14 +343,15 @@ func TestTVBoxPairedDexLoaderFailureOffersLocalT3(t *testing.T) {
 	}
 }
 
-// The device's own engine shows no dialogs, so a play that wants a netdisk
-// login says so at once and leaves the config center's login card, whose
-// dialog crashed the engine, alone (#1611).
-func TestTVBoxLocalT3LoginNeedsDesktop(t *testing.T) {
+// The device's own engine shows a netdisk's code itself while core asks for the
+// play, which it marks for that (#1943). One left unscanned says so, and leaves
+// the config center's login card alone (#1611).
+func TestTVBoxLocalT3ShowsItsOwnCode(t *testing.T) {
 	c := startCore(t, Config{ConfigDir: t.TempDir()})
 	conn := dialWS(t, c, "/api/v1/native/bridge")
 	ctx := context.WithValue(context.Background(), tvboxClientKey{}, true)
 	var actions atomic.Int32
+	var screen atomic.Value
 	go func() {
 		for {
 			var req bridgeRequest
@@ -359,12 +360,14 @@ func TestTVBoxLocalT3LoginNeedsDesktop(t *testing.T) {
 			}
 			result := map[string]any{"code": 0, "data": "{}"}
 			if req.Method == "/spider/call" {
-				switch req.Params.(map[string]any)["method"] {
+				params := req.Params.(map[string]any)
+				switch params["method"] {
 				case "homeContent":
 					result["data"] = `{"list":[{"vod_id":"x","vod_name":"登入自己网盘","action":"LoginShow"}]}`
 				case "detailContent":
 					result["data"] = `{"list":[{"vod_id":"7","vod_name":"三体","vod_play_from":"优汐智1","vod_play_url":"第1集$pan/7"}]}`
 				case "playerContent":
+					screen.Store(params["screen"])
 					result["data"] = `{"parse":0,"url":"","msg":"未扫码登录无法播放"}`
 				case "action":
 					actions.Add(1)
@@ -392,8 +395,11 @@ func TestTVBoxLocalT3LoginNeedsDesktop(t *testing.T) {
 	limited, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	_, err = a.Play(limited, nil, PlayRequest{Source: ModeTVBox, ID: "seed::7"})
-	if err == nil || !strings.Contains(err.Error(), "桌面客厅伴侣") || !strings.Contains(err.Error(), "切换其他源") {
+	if err == nil || asError(err).Action != ActionRetry || !strings.Contains(err.Error(), "扫描屏幕上弹出的二维码") {
 		t.Errorf("play: %v", err)
+	}
+	if screen.Load() != "1" {
+		t.Errorf("the engine was not told that the play may show a code: %v", screen.Load())
 	}
 	if n := actions.Load(); n != 0 {
 		t.Errorf("%d login dialogs opened on the device", n)

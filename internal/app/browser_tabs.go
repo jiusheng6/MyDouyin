@@ -184,6 +184,9 @@ type browserTab struct {
 	sleeping     bool
 	noAutoSleep  bool // 禁止自动休眠此标签页 (#1211): only a manual 休眠此标签页 sleeps it
 	lastActiveAt time.Time
+	pausedBehind bool // left with what it plays to stop, until it shows again (#1948)
+	playOnShow   bool // its video was paused by that
+	released     bool // its stream was let go of by that
 	groupID      uint64
 	forward      []browserTabForwardEntry
 	customTitle  string
@@ -221,6 +224,7 @@ type browserWorkspace struct {
 	byMode          bool // 按模式独立标签页 (#1731)
 	videoTabs       bool // 点视频在新标签页打开 (#1731)
 	autoPip         bool
+	playBehind      bool    // 切走标签页后继续播放 (#1948)
 	ownVolume       bool    // 标签页独立音量 (#1574)
 	mainVolume      float64 // with ownVolume, what a new tab starts at
 	sleepMinutes    int

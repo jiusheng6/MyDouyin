@@ -978,6 +978,45 @@ func TestModeGroupShortcutRepeatTogglesSiblings(t *testing.T) {
 	}
 }
 
+func TestBrandSwitcherWrapsBelowNarrowBar(t *testing.T) {
+	a, _ := allModesApp(t)
+	modes := a.modes.ordered()
+	for _, m := range modes {
+		a.modes.place(m, "常用")
+	}
+	a.switchMode(pluginMode("dongpian"))
+	tt := newTesterSized(a, 800, 600)
+	tt.Frame()
+	tt.Frame()
+	btn, ok := tt.Find("切换模式")
+	if !ok {
+		t.Fatal("missing switcher")
+	}
+	tt.Move(btn.X+10, btn.Y+10)
+	tt.Frame()
+	rows := map[float32]int{}
+	for _, m := range modes {
+		if m == a.mode {
+			continue
+		}
+		r, ok := tt.Find("切换到 " + a.modeTitle(m))
+		if !ok || r.Y < btn.Y+btn.H || r.X < btn.X || r.X+r.W > 800 {
+			t.Fatalf("%v outside panel below %+v: %+v", m, btn, r)
+		}
+		rows[r.Y]++
+	}
+	if len(rows) != 3 {
+		t.Fatalf("expected 11 siblings in three rows, got %v", rows)
+	}
+	tt.Move(750, 350)
+	tt.Frame()
+	tt.Advance(time.Second)
+	tt.Frame()
+	if _, found := tt.Find("切换到 MyTikTok"); found {
+		t.Fatal("quick switcher remained after leaving")
+	}
+}
+
 func TestBrandSwitcherHoverSiblingQuickTabAndAlignment(t *testing.T) {
 	a, tt := allModesApp(t)
 
@@ -992,7 +1031,7 @@ func TestBrandSwitcherHoverSiblingQuickTabAndAlignment(t *testing.T) {
 		t.Fatal("sibling quick-tab shown before hovering brand switcher")
 	}
 
-	// Hover brand switcher: sibling pill appears to its right without shifting X or Y.
+	// Quick switches must stay below the bar even when there is space beside the logo.
 	tt.Move(btn.X+btn.W/2, btn.Y+btn.H/2)
 	tt.Frame()
 	btnHover, _ := tt.Find("切换模式")
@@ -1000,12 +1039,17 @@ func TestBrandSwitcherHoverSiblingQuickTabAndAlignment(t *testing.T) {
 		t.Fatalf("hovered brand switcher moved to (%v,%v), want (%v,%v)", btnHover.X, btnHover.Y, a.brandMenuLeft(), btn.Y)
 	}
 	sibBtn, ok := tt.Find("切换到 MyTikTok")
-	if !ok || sibBtn.X < btnHover.X+btnHover.W {
+	if !ok || sibBtn.Y < btnHover.Y+btnHover.H || sibBtn.X < btnHover.X {
 		t.Fatalf("sibling quick-tab missing or misplaced: sib=%+v ok=%v brand=%+v", sibBtn, ok, btnHover)
 	}
 
-	// Moving right onto sibling pill keeps it open and clicking switches directly.
+	// Moving across the gap and resting on a pill keeps it open.
+	tt.Move(btn.X+10, btn.Y+btn.H+2)
+	tt.Advance(100 * time.Millisecond)
+	tt.Frame()
 	tt.Move(sibBtn.X+sibBtn.W/2, sibBtn.Y+sibBtn.H/2)
+	tt.Frame()
+	tt.Advance(time.Second)
 	tt.Frame()
 	if err := tt.Click("切换到 MyTikTok"); err != nil {
 		t.Fatal(err)

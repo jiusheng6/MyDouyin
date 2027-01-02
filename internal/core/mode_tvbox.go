@@ -351,11 +351,14 @@ func (t *tvboxMode) engineError(sites []tvbox.Site, skippedDex int, search bool)
 func localT3Err(why *tvbox.AndroidSpiderError) *Error {
 	msg := "本机解析 T3 失败，请稍后重试或更换兼容的 DEX 片源"
 	if why == nil {
-		return ErrUpstream(errors.New("本机解析 T3 没有得到结果，请稍后重试。需要弹窗或扫码登录的片源不能在本机解析，可改用桌面客厅伴侣或切换其他源"))
+		return ErrUpstream(errors.New("本机解析 T3 没有得到结果，请稍后重试，或切换其他源"))
 	}
 	switch why.Stage {
 	case "ui":
-		msg = "这个片源需要弹窗或扫码登录，不能在本机静默解析。请改用桌面客厅伴侣，或切换其他源"
+		msg = "这个片源需要弹窗，但本机没能显示出来。请回到 MyDouyin 前台重试，还不行就改用桌面客厅伴侣或切换其他源"
+	case "scan", "dismissed":
+		return &Error{Status: http.StatusBadGateway, Code: "upstream", Action: ActionRetry,
+			Message: "片源要先扫码登录网盘。重试时请用对应的网盘 App 扫描屏幕上弹出的二维码；没有弹出时，可改用桌面客厅伴侣或切换其他源"}
 	case "loading":
 		return ErrUpstream(errors.New("本机还在下载或加载这个片源的 JAR，请稍等片刻再重试"))
 	case "busy":
@@ -366,6 +369,9 @@ func localT3Err(why *tvbox.AndroidSpiderError) *Error {
 		msg = "这个片源连续让本机 T3 引擎崩溃，已暂停运行 1 小时，请更换片源"
 	case "process":
 		msg = "这个片源的原生代码让本机 T3 引擎崩溃了，请重试或更换片源"
+	}
+	if strings.HasSuffix(why.Reason, "UnsatisfiedLinkError") {
+		msg = "这个片源的原生库不支持这台设备，仅桌面客厅伴侣可用。请连接伴侣，或切换其他源"
 	}
 	detail := why.Stage
 	if why.Reason != "" && why.Reason != why.Stage {
@@ -525,7 +531,7 @@ func (t *tvboxMode) siteErr(site tvbox.Site, err error) error {
 		return &Error{Status: http.StatusBadGateway, Code: codeNeedLocalT3, Message: err.Error(), Action: ActionCompanion}
 	}
 	if site.Type == tvbox.SiteSpider && unscanned(err) && t.localOnly() {
-		return localT3Err(&tvbox.AndroidSpiderError{Stage: "ui"})
+		return localT3Err(&tvbox.AndroidSpiderError{Stage: "scan"})
 	}
 	if site.Type == tvbox.SiteSpider && (errors.Is(err, tvbox.ErrUnsupportedType3) || !t.svc.CompanionStatus().Running) {
 		return t.engineError([]tvbox.Site{site}, 0, false)
@@ -824,6 +830,35 @@ func (t *tvboxMode) discoverItems(ctx context.Context, catID string, page int) (
 	return items, more, nil
 }
 
+// Hot is the titles 发现 lists, a few of each shelf in turn: a TV's nine-key
+// pad matches them by the initials typed (#1988). A shelf that fails is left out.
+func (t *tvboxMode) Hot(ctx context.Context) ([]string, error) {
+	cats := tvbox.DiscoverCategories()
+	shelves := make([][]tvbox.DiscoverItem, len(cats))
+	var wg sync.WaitGroup
+	for i, cat := range cats {
+		wg.Go(func() { shelves[i], _, _ = t.discoverItems(ctx, cat.ID, 1) })
+	}
+	wg.Wait()
+	const perShelf = 6
+	var out []string
+	for n := range perShelf {
+		for _, items := range shelves {
+			if n < len(items) && items[n].Title != "" && !slices.Contains(out, items[n].Title) {
+				out = append(out, items[n].Title)
+			}
+		}
+	}
+	return out, nil
+}
+
+// withFilters is err with what 片库 can be asked for instead (#1988).
+func withFilters(err error, filters []FilterGroup) error {
+	e := *asError(err)
+	e.Filters = filters
+	return &e
+}
+
 // libraryFeed is 片库: one site's categories as a grid. Filter keys: site
 // (switches the site, kept once its home loads), type (the category, "" its recommendations), folder
 // (a folder card's vodId, listed in its place), and the category's own
@@ -849,7 +884,7 @@ func (t *tvboxMode) libraryFeed(ctx context.Context, q FeedQuery) (FeedPage, err
 		for _, s := range tvboxSites(cfg) {
 			if s.Key == want {
 				if _, failed := t.androidSite(s); failed {
-					return FeedPage{}, t.engineError([]tvbox.Site{s}, 0, false)
+					return FeedPage{}, withFilters(t.engineError([]tvbox.Site{s}, 0, false), []FilterGroup{siteFilter(sites, site)})
 				}
 				site = s
 			}
@@ -863,7 +898,7 @@ func (t *tvboxMode) libraryFeed(ctx context.Context, q FeedQuery) (FeedPage, err
 		home, err = t.home(ctx, site)
 	}
 	if err != nil {
-		return FeedPage{}, err
+		return FeedPage{}, withFilters(err, []FilterGroup{siteFilter(sites, site)})
 	}
 	if want == site.Key { // a site that fails stays unpicked: 片库 opens on the last that worked (#1234)
 		if st := t.store.LoadState(); st.ActiveSiteKey != site.Key {
@@ -898,8 +933,10 @@ func (t *tvboxMode) libraryFeed(ctx context.Context, q FeedQuery) (FeedPage, err
 			}
 		}
 	}
-	err = t.listCategory(ctx, site, tid, pg, filters, &page)
-	return page, err
+	if err = t.listCategory(ctx, site, tid, pg, filters, &page); err != nil {
+		return FeedPage{}, withFilters(err, page.Filters)
+	}
+	return page, nil
 }
 
 // folderFeed lists the folder card id (site::vodId) of any site, leaving 片库
@@ -937,13 +974,17 @@ func (t *tvboxMode) listCategory(ctx context.Context, site tvbox.Site, tid strin
 	return nil
 }
 
-func libraryFilters(sites []tvbox.Site, site tvbox.Site, home *tvbox.HomeResult, cat tvbox.Category) []FilterGroup {
+func siteFilter(sites []tvbox.Site, site tvbox.Site) FilterGroup {
 	sg := FilterGroup{Key: "site", Label: "站点"}
 	for _, s := range sites {
 		if s.Hide == 0 || s.Key == site.Key {
 			sg.Options = append(sg.Options, FilterOption{Value: s.Key, Label: s.Name})
 		}
 	}
+	return sg
+}
+
+func libraryFilters(sites []tvbox.Site, site tvbox.Site, home *tvbox.HomeResult, cat tvbox.Category) []FilterGroup {
 	tg := FilterGroup{Key: "type", Label: "分类"}
 	if len(home.Items) > 0 {
 		tg.Options = append(tg.Options, FilterOption{Value: "", Label: "推荐"})
@@ -951,7 +992,7 @@ func libraryFilters(sites []tvbox.Site, site tvbox.Site, home *tvbox.HomeResult,
 	for _, c := range home.Categories {
 		tg.Options = append(tg.Options, FilterOption{Value: c.ID, Label: c.Name})
 	}
-	out := []FilterGroup{sg, tg}
+	out := []FilterGroup{siteFilter(sites, site), tg}
 	for _, f := range cat.Filters {
 		g := FilterGroup{Key: f.Key, Label: f.Name, Options: []FilterOption{}}
 		for _, o := range f.Options {

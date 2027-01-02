@@ -60,16 +60,16 @@ func TestLiveRoomEngagedNoAutoNext995(t *testing.T) {
 		engage func(t *testing.T, a *app, tt *ui.Tester)
 	}{
 		{"pause and play again", func(t *testing.T, a *app, tt *ui.Tester) {
-			tt.ClickAt(400, 300)
+			tt.Key(0, ui.KeySpace)
 			run(a, tt, 100*time.Millisecond)
 			if !a.paused {
-				t.Fatal("a click on the picture did not pause the room")
+				t.Fatal("Space did not pause the room")
 			}
-			tt.ClickAt(400, 300)
+			tt.Key(0, ui.KeySpace)
 			run(a, tt, 100*time.Millisecond)
 		}},
 		{"enter", func(t *testing.T, a *app, tt *ui.Tester) {
-			if err := tt.Click("进入直播间"); err != nil {
+			if err := tt.Click("点击进入直播间"); err != nil {
 				t.Fatal(err)
 			}
 		}},
@@ -87,7 +87,7 @@ func TestLiveRoomEngagedNoAutoNext995(t *testing.T) {
 			run(a, tt, 2*time.Second)
 			tc.engage(t, a, tt)
 			run(a, tt, 2*liveSkipWait)
-			if p.idx != 0 || tt.HasText("1 秒后跳过直播间…") || tt.HasText("进入直播间") {
+			if p.idx != 0 || hasLiveSkipBanner(tt) {
 				t.Fatalf("engaged room: at %d, texts %q, want it kept without a countdown", p.idx, tt.Texts())
 			}
 		})
@@ -109,7 +109,7 @@ func TestLiveRoomNoAutoNextSkip995(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			a, tt, p := newLiveFeed995(t, tc.autoNext, tc.setup)
 			run(a, tt, 2*liveSkipWait)
-			if p.idx != 0 || tt.HasText("进入直播间") {
+			if p.idx != 0 || hasLiveSkipBanner(tt) {
 				t.Fatalf("at %d, texts %q, want the room kept without a countdown", p.idx, tt.Texts())
 			}
 		})

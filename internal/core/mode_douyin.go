@@ -49,15 +49,19 @@ type dyAPI interface {
 	History() dy.Pager[dy.Video]
 	Self() (dy.User, error)
 	Following(secUID string) dy.Pager[dy.User]
+	Followers(secUID string) dy.Pager[dy.User]
 	Liked(secUID string) dy.Pager[dy.Video]
 	Collected() dy.Pager[dy.Video]
 	CollectedMixes() dy.Pager[dy.CollectedMix]
 	MixVideos(string) dy.Pager[dy.Video]
 	MusicInfo(musicID string) (dy.Music, int64, error)
 	MusicVideos(musicID string) dy.Pager[dy.Video]
+	Related(videoID string) dy.Pager[dy.Video]
 	WatchLater() dy.Pager[dy.Video]
 	MyPosts(secUID string) dy.Pager[dy.Video]
 	LiveRoom(ctx context.Context, webRID string) (dy.Video, error)
+	LiveRoomByID(ctx context.Context, roomID, secUID string) (dy.Video, error)
+	LiveGuests(ctx context.Context, room dy.Live) ([]dy.LiveGuest, error)
 	SearchGeneralElseVideos(keyword string) dy.Pager[dy.Video]
 	SearchLive(keyword string) dy.Pager[dy.Video]
 	SearchUsers(keyword string) ([]dy.User, error)
@@ -68,6 +72,7 @@ type dyAPI interface {
 	SetFollowed(uid, secUID string, on bool) (int, error)
 	Watched(id, authorUID string, awemeType int) error
 	PublishComment(req dy.PublishCommentReq) (dy.Comment, error)
+	SetCommentLiked(videoID, cid string, reply, on bool) error
 	Chats() ([]dy.Chat, error)
 	ShareFriends() ([]dy.Sharee, error)
 	ShareTo(v dy.Video, to dy.Sharee, dry bool) error
@@ -113,7 +118,7 @@ const (
 	dyQRSSOFallbackPolls     = 2
 	dyQRSSOFallbackWait      = 6 * time.Second
 	dyQRStageEvalTimeout     = 12 * time.Second
-	dyQREmptyTimeout         = 20 * time.Second
+	dyQRWebTimeout           = 75 * time.Second // a slow TV showed the code 34s in (#1994)
 	dyFollowLiveTimeout      = 4 * time.Second
 	dyLiveFreshTTL           = 2 * time.Minute
 	dyVODStaleTTL            = 10 * time.Minute
@@ -130,6 +135,7 @@ type dyMode struct {
 	base
 	e         *env
 	c         *dy.Client
+	music     musicShelf
 	testAPI   dyAPI
 	qrEval    func(ctx context.Context, pageURL, js string) (WebResult, error)
 	pages     *cursorPages[dy.Video]
@@ -144,11 +150,13 @@ type dyMode struct {
 	account        string
 	selfSecUID     string
 	selfAvatar     string
+	onAir          []dy.Video // the rooms of those followed, as 关注 of 我的 last opened
 	cookieFileInfo os.FileInfo
 	cookieSignedIn bool
 	qr             dyQRSession
 	disliked       []string // newest first, replaced only after a successful write
 	dm             dyDMState
+	guests         dyGuests
 
 	seenMu   sync.Mutex
 	feedSeen []string // what 推荐, App 推荐 and 同城 showed, oldest first
@@ -386,12 +394,21 @@ func (m *dyMode) Feed(ctx context.Context, q FeedQuery) (FeedPage, error) {
 		return m.mixFeed(ctx, id)
 	}
 	if id, ok := strings.CutPrefix(q.Channel, "music:"); ok {
-		return m.musicFeed(ctx, id, q.Cursor)
+		return m.musicFeed(ctx, id, q.Cursor, q.Filter.Get("sort") == "new", q.Filter.Get("q"))
+	}
+	if id, ok := strings.CutPrefix(q.Channel, "related:"); ok {
+		return m.relatedFeed(ctx, id, q.Cursor)
 	}
 	if q.Channel == "mine" {
 		return m.mineFeed(ctx, q)
 	}
 	if tab, ok := strings.CutPrefix(q.Channel, "me:"); ok { // the phone's own page (#1702)
+		switch tab {
+		case "following", "followers":
+			return m.myPeople(ctx, tab, q.Cursor)
+		case "history":
+			return m.Feed(ctx, FeedQuery{Channel: "history", Cursor: q.Cursor})
+		}
 		page, err := m.mineFeed(ctx, FeedQuery{Cursor: q.Cursor, Filter: url.Values{"tab": {tab}}})
 		page.Filters = nil
 		return page, err
@@ -1300,7 +1317,13 @@ func (m *dyMode) lookupVideo(ctx context.Context, id string) (dy.Video, time.Tim
 }
 
 func (m *dyMode) refreshLiveRoom(ctx context.Context, prev dy.Video, rid, reqID string) (dy.Video, error) {
-	fresh, ferr := m.api().LiveRoom(ctx, rid)
+	var fresh dy.Video
+	var ferr error
+	if l := prev.Live; l != nil && l.WebRID == "" && l.RoomID != "" && l.HLS == "" {
+		fresh, ferr = m.api().LiveRoomByID(ctx, l.RoomID, prev.AuthorID) // one on mic elsewhere (#1973)
+	} else {
+		fresh, ferr = m.api().LiveRoom(ctx, rid)
+	}
 	if errors.Is(ferr, dy.ErrLiveEnded) {
 		return dy.Video{}, errNotFound("主播已下播")
 	}
@@ -1368,47 +1391,6 @@ func (m *dyMode) mixFeed(ctx context.Context, id string) (FeedPage, error) {
 		return FeedPage{}, err
 	}
 	return FeedPage{Items: mix.cards}, nil
-}
-
-// musicFeed is the feed channel music:<id> (#1886): the posts that use a music,
-// its card with extra["users"] as the first page's hero. A music that cannot
-// be told of still lists its posts.
-func (m *dyMode) musicFeed(ctx context.Context, id, cursor string) (FeedPage, error) {
-	if id == "" {
-		return FeedPage{}, errBadRequest("缺少音乐 ID")
-	}
-	type info struct {
-		music dy.Music
-		users int64
-		err   error
-	}
-	told := make(chan info, 1)
-	if cursor == "" {
-		go func() {
-			mu, users, err := m.api().MusicInfo(id)
-			told <- info{mu, users, err}
-		}()
-	}
-	cards, next, err := m.collectVideoPages(ctx, "music:"+id, cursor, func() dy.Pager[dy.Video] { return m.api().MusicVideos(id) }, 1, 3)
-	if err != nil {
-		return FeedPage{}, dyErr(err)
-	}
-	page := FeedPage{Items: cards, NextCursor: next, HasMore: next != ""}
-	if cursor != "" {
-		return page, nil
-	}
-	select {
-	case <-ctx.Done():
-		return FeedPage{}, ctx.Err()
-	case in := <-told:
-		if in.err != nil {
-			log.Printf("core: douyin music %s: %v", id, in.err)
-			break
-		}
-		page.Hero = &MediaCard{Source: ModeDouyin, ID: "music:" + id, Title: in.music.Title, Author: in.music.Author,
-			Cover: m.e.ImageURL(ModeDouyin, in.music.Cover), CoverFormat: "auto", Aspect: Aspect9x16, Extra: map[string]any{"users": in.users}}
-	}
-	return page, nil
 }
 
 func (m *dyMode) mix(ctx context.Context, id string) (dyMix, error) {
@@ -1643,7 +1625,7 @@ func (m *dyMode) Comments(ctx context.Context, id, cursor string) (CommentPage, 
 	out := shortComments(m.e, ModeDouyin, cs, next)
 	_, emojiMap := m.loadEmojis()
 	attachDouyinCommentSegments(m.e, ModeDouyin, out.Items, emojiMap)
-	out.CanPost = true
+	out.CanPost, out.CanLike = true, true
 	if v, ok := m.videos.get(id); ok && v.Comments > 0 {
 		out.Total = int64(v.Comments)
 	}
@@ -1660,6 +1642,16 @@ func (m *dyMode) CommentReplies(ctx context.Context, id, replyID, cursor string)
 	_, emojiMap := m.loadEmojis()
 	attachDouyinCommentSegments(m.e, ModeDouyin, out.Items, emojiMap)
 	return out, nil
+}
+
+func (m *dyMode) LikeComment(_ context.Context, req CommentLikeRequest) error {
+	if !m.signedIn() {
+		return ErrNeedLogin("登录抖音后才能给评论点赞")
+	}
+	if err := m.api().SetCommentLiked(req.ID, req.CommentID, req.Reply, req.Like); err != nil {
+		return m.writeErr(err)
+	}
+	return nil
 }
 
 func (m *dyMode) PostComment(_ context.Context, req CommentPostRequest) (Comment, error) {
@@ -1771,6 +1763,7 @@ func (m *dyMode) Play(ctx context.Context, scope *PlayScope, req PlayRequest) (P
 			})
 		}
 		s.Danmaku = DanmakuInfo{Supported: true, Mode: "live", WSEndpoint: "/api/v1/danmaku/ws?source=douyin&roomId=" + strings.TrimPrefix(cardID(v), "live:")}
+		s.LiveGuestsEndpoint = liveGuestsEndpoint(ModeDouyin, scope.id, cardID(v))
 		return s, nil
 	}
 	s := shortSession(m.e, ModeDouyin, v, m.signedIn())
@@ -2172,13 +2165,6 @@ func (m *dyMode) QRPoll(ctx context.Context, id string) (QRPoll, error) {
 			m.mu.Unlock()
 			return expired, nil
 		}
-		// Each stage gets the whole budget: earlier stages' timeouts must not spend the last one's.
-		if !m.qr.gotQR && now.Sub(m.qr.stageStartedAt) >= dyQREmptyTimeout {
-			msg := dyQRFailMessage(m.qr)
-			m.qr = dyQRSession{}
-			m.mu.Unlock()
-			return QRPoll{Status: QRFailed, Message: msg}, nil
-		}
 		m.qr.stageEmptyPolls++
 		emptyPolls := m.qr.stageEmptyPolls
 		stageElapsed := now.Sub(m.qr.stageStartedAt)
@@ -2201,7 +2187,8 @@ func (m *dyMode) QRPoll(ctx context.Context, id string) (QRPoll, error) {
 					}
 				}
 			case dyQRStageWeb:
-				if emptyPolls >= 3 && stageElapsed >= dyQRCreatorFallbackWait {
+				// The page loads its code after it has loaded itself, so empty polls in a row say nothing.
+				if stageElapsed >= dyQRWebTimeout {
 					m.mu.Lock()
 					msg := dyQRFailMessage(m.qr)
 					if m.qr.id == id {
@@ -2210,6 +2197,7 @@ func (m *dyMode) QRPoll(ctx context.Context, id string) (QRPoll, error) {
 					m.mu.Unlock()
 					return QRPoll{Status: QRFailed, Message: msg}, nil
 				}
+				return QRPoll{Status: QRWaiting, Message: "正在加载二维码，较慢的设备可能要一分钟左右，请耐心等待；也可以改用「网页登录」"}, nil
 			}
 		}
 		return QRPoll{Status: QRWaiting, Message: "正在获取抖音二维码…"}, nil
@@ -2746,6 +2734,12 @@ func dyUserCard(e *env, videos *videoCache, users *userCache, u dy.User, signedI
 	users.put(u)
 	extra := creatorExtra(u.FollowStatus > 0, signedIn && (u.UID != "" || u.ID != ""), u.Signature, u.Followers, int64(u.Liked), int64(u.Works))
 	extra["uid"], extra["handle"], extra["place"], extra["following"] = u.UID, u.Handle, u.Place, u.Following
+	if segs := dySignatureSegments(u); segs != nil {
+		extra["signatureSegments"] = segs
+	}
+	if tags := dyProfileTags(u); tags != nil {
+		extra["profileTags"] = tags
+	}
 	badge := ""
 	if u.Live != nil {
 		if rid := cardID(*u.Live); rid != "" && rid != "live:" {
@@ -2769,6 +2763,47 @@ func dyUserCard(e *env, videos *videoCache, users *userCache, u dy.User, signedI
 		Badge:       badge,
 		Extra:       extra,
 	}
+}
+
+// dyProfileTags is what u's page shows of them as labels, as Douyin's own does:
+// 女·20岁, 河南·郑州, the school, the verification. What is hidden has none (#1979).
+func dyProfileTags(u dy.User) []string {
+	person := u.Gender
+	if u.Age > 0 {
+		person = strings.TrimPrefix(fmt.Sprintf("%s·%d岁", u.Gender, u.Age), "·")
+	}
+	verified := u.Verified
+	if verified != "" {
+		verified = "认证：" + verified
+	}
+	var tags []string
+	for _, tag := range []string{person, u.Region, u.School, verified} {
+		if tag != "" {
+			tags = append(tags, tag)
+		}
+	}
+	return tags
+}
+
+// dySignatureSegments is u's signature in runs, its @某人 each with the account
+// it opens; nil for one that names nobody (#1977).
+func dySignatureSegments(u dy.User) []CommentSegment {
+	var segs []CommentSegment
+	last := 0
+	for _, m := range slices.SortedStableFunc(slices.Values(u.SignatureMentions), func(a, b dy.Mention) int { return a.Start - b.Start }) {
+		if m.Start < last {
+			continue
+		}
+		if m.Start > last {
+			segs = append(segs, CommentSegment{Kind: "text", Text: u.Signature[last:m.Start]})
+		}
+		segs = append(segs, CommentSegment{Kind: "mention", Text: u.Signature[m.Start:m.End], AuthorID: m.SecUID})
+		last = m.End
+	}
+	if segs != nil && last < len(u.Signature) {
+		segs = append(segs, CommentSegment{Kind: "text", Text: u.Signature[last:]})
+	}
+	return segs
 }
 
 func dyUserSummary(u dy.User) string {
@@ -2896,7 +2931,7 @@ func shortCard(e *env, mode Mode, v dy.Video) MediaCard {
 		extra["pinned"] = true
 	}
 	if day := pubDay(v); day != "" {
-		extra["pubTime"] = day
+		extra["pubTime"], extra["publishedAt"] = day, v.Created.Unix()
 	}
 	if v.Place != "" {
 		extra["ipLabel"] = v.Place
@@ -3290,12 +3325,16 @@ func playLive(ctx context.Context, scope *PlayScope, s *PlaySession, v dy.Video,
 		var lu string
 		if lu, err = scope.Stream(ctx, u, opts, false); err == nil {
 			s.StreamURL, s.StreamType = lu, streamType(lu)
-			for _, st := range l.Streams {
-				s.Qualities = append(s.Qualities, Quality{
-					ID:     st.Name,
-					Label:  st.Name,
-					Active: u == st.URL || u == st.BackupURL || u == st.FLV || u == st.BackupFLV,
-				})
+			has := func(st dy.LiveStream) bool {
+				return u == st.URL || u == st.BackupURL || u == st.FLV || u == st.BackupFLV
+			}
+			// The quality asked for, where two share the address; only one is playing (#1959).
+			playing := idx
+			if idx < 0 || !has(l.Streams[idx]) {
+				playing = slices.IndexFunc(l.Streams, has)
+			}
+			for i, st := range l.Streams {
+				s.Qualities = append(s.Qualities, Quality{ID: st.Name, Label: st.Name, Active: i == playing})
 			}
 			return nil
 		}

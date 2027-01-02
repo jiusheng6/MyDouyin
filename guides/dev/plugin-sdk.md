@@ -360,7 +360,7 @@ Hook 可以用具名导出，也可以放在 `export default { homeFeed, ... }` 
 | `suggest` | `suggest` | 告警 |
 | `danmaku` | `danmaku` | 告警 |
 | `ai_search` | `aiSearch` | 告警 |
-| `play_progress` | `reportPlayProgress` | 告警 |
+| `play_progress` | `reportPlayProgress` | 告警；`watchHistory` 可选 |
 | `cookie_auth`、`web_login`、`audio`、`comic_sources` | 无固定 Hook | 不检查 |
 
 `comic_sources` 是内置漫画插件管理漫源用的，普通漫画插件用 `comic` 就够。
@@ -548,6 +548,7 @@ export async function readChapter(bookId: string, itemId: string) {
 | `settingsSchema()` | `SettingsSchema` | 字段类型为 `toggle`、`select`、`text`、`password`、`button`、`list` |
 | `callAction(actionId, payload)` | `ActionResult` | `payload` 的值都是字符串。返回 `reload: true` 会清缓存并刷新 |
 | `reportPlayProgress(event)` | 无 | `event.event` 为 `start`、`progress`、`pause`、`stop` |
+| `watchHistory()` | `WatchRecord[]` | 登录账号在站点上的观看记录，最近的在前。桌面端在登录后和回到插件时并入「继续观看」，本机更新的记录和删过的记录不会被覆盖 |
 
 不支持某个调用时，抛出消息为 `ERR_UNSUPPORTED` 的错误，主程序按“没有这个功能”处理。
 

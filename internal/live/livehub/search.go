@@ -3,6 +3,7 @@ package livehub
 import (
 	"context"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -18,8 +19,8 @@ import (
 // If Douyin requires verification (dy.ErrVerify) or login (dy.ErrNeedLogin),
 // that actionable error is returned alongside any partial results from sibling
 // platforms so the caller can display partial results immediately and trigger
-// verification or sign-in.
-func (h *Hub) Search(ctx context.Context, keyword string, platform live.Platform) ([]live.SearchRoom, error) {
+// verification or sign-in. A search of every platform leaves skip out.
+func (h *Hub) Search(ctx context.Context, keyword string, platform live.Platform, skip ...live.Platform) ([]live.SearchRoom, error) {
 	kw := strings.TrimSpace(keyword)
 	if kw == "" {
 		return nil, nil
@@ -48,6 +49,7 @@ func (h *Hub) Search(ctx context.Context, keyword string, platform live.Platform
 		if h.providers[live.PlatformYouTube] != nil {
 			targets = append(targets, live.PlatformYouTube)
 		}
+		targets = slices.DeleteFunc(targets, func(p live.Platform) bool { return slices.Contains(skip, p) })
 	}
 
 	perPlatformLimit := 10

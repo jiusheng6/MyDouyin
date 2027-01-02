@@ -355,10 +355,11 @@ private fun aspectWire(aspect: Aspect) = when (aspect) {
     Aspect.VERTICAL -> "9:16"
 }
 
-internal fun sharePlainText(context: Context, text: String, chooserTitle: String = "分享") {
+internal fun sharePlainText(context: Context, text: String, chooserTitle: String = "分享", subject: String = "") {
     val send = Intent(Intent.ACTION_SEND).apply {
         type = "text/plain"
         putExtra(Intent.EXTRA_TEXT, text)
+        if (subject.isNotBlank()) putExtra(Intent.EXTRA_SUBJECT, subject)
     }
     runCatching { context.startActivity(Intent.createChooser(send, chooserTitle).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
 }

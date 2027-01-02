@@ -196,7 +196,7 @@ func webAweme(a omodel.Aweme) aweme {
 	if a.Collected {
 		w.Saved = 1
 	}
-	w.Risk.Content = a.RiskNotice
+	w.Risk.Content, w.Place = a.RiskNotice, a.IPLabel
 	w.Author.Nickname, w.Author.UID, w.Author.SecUID = a.Author.Nickname, a.Author.UID, a.Author.SecUID
 	w.Author.Avatar, w.Author.FollowStatus = oneURL(a.Author.AvatarURL), int(a.Author.FollowStatus)
 	w.Stats.Likes, w.Stats.Comments = int(a.Stats.DiggCount), int(a.Stats.CommentCount)

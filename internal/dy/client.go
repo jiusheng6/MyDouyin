@@ -213,7 +213,8 @@ func (v Video) ChapterAt(t time.Duration) (Chapter, bool) {
 	return v.Chapters[i-1], true
 }
 
-// Mention covers a byte range in Video.Desc and identifies the tagged account.
+// Mention covers a byte range in Video.Desc or User.Signature and identifies
+// the tagged account.
 type Mention struct {
 	Start, End int
 	SecUID     string
@@ -680,6 +681,21 @@ func parseLiveStreams(stream rawStreamURL) (streams []LiveStream, qualities []Qu
 		}
 		return streams[i].Name < streams[j].Name
 	})
+
+	// One stream goes by one name: hls_pull_url_map mostly gives FULL_HD1 the
+	// address of HD1, whose re-encode it is (#1959). Sorted finest first, the
+	// last of such a run has the name that does not promise more.
+	own := streams[:0]
+	for i, st := range streams {
+		if i+1 < len(streams) {
+			next := streams[i+1]
+			if st.URL == next.URL && st.FLV == next.FLV && st.OriginalFLV == next.OriginalFLV {
+				continue
+			}
+		}
+		own = append(own, st)
+	}
+	streams = own
 
 	dedup := streams[:0]
 	seen := make(map[string]int, len(streams))
@@ -1640,20 +1656,23 @@ func (a addr) first() string {
 // it, so a mention opens the person named rather than whoever shares the
 // nickname. Its offsets count UTF-16 units of Desc, as comments' text_extra
 // do, and an offset inside a surrogate pair names no one.
-func (a *aweme) mentions() []Mention {
-	if len(a.Extra) == 0 || a.Desc == "" {
+func (a *aweme) mentions() []Mention { return mentionsIn(a.Desc, a.Extra) }
+
+// mentionsIn is the @某人 that extra marks in text, a caption or a signature.
+func mentionsIn(text string, extra []commentExtra) []Mention {
+	if len(extra) == 0 || text == "" {
 		return nil
 	}
-	offsets := make([]int, 0, len(a.Desc)+1)
-	for i, r := range a.Desc {
+	offsets := make([]int, 0, len(text)+1)
+	for i, r := range text {
 		offsets = append(offsets, i)
 		if r > 0xffff {
 			offsets = append(offsets, -1)
 		}
 	}
-	offsets = append(offsets, len(a.Desc))
+	offsets = append(offsets, len(text))
 	var out []Mention
-	for _, x := range a.Extra {
+	for _, x := range extra {
 		if x.Type != 0 || x.SecUID == "" || x.Start < 0 || x.End <= x.Start || x.End >= len(offsets) {
 			continue
 		}
@@ -1661,7 +1680,7 @@ func (a *aweme) mentions() []Mention {
 		if start < 0 || end <= start {
 			continue
 		}
-		if a.Desc[start] == '@' && strings.TrimSpace(a.Desc[start+1:end]) != "" {
+		if text[start] == '@' && strings.TrimSpace(text[start+1:end]) != "" {
 			out = append(out, Mention{Start: start, End: end, SecUID: x.SecUID})
 		}
 	}
@@ -2561,24 +2580,35 @@ func (c *Client) ProfileContext(ctx context.Context, secUID string) (User, error
 
 // profile is an account as the profile and the user search give it.
 type profile struct {
-	SecUID       string `json:"sec_uid"`
-	Nickname     string
-	Signature    string
-	Avatar       addr `json:"avatar_thumb"`
-	Following    int  `json:"following_count"`
-	Followers    int  `json:"follower_count"`
-	Liked        int  `json:"total_favorited"`
-	Works        int  `json:"aweme_count"`
-	Saves        int  `json:"favoriting_count"`
-	UID          string
-	UniqueID     string          `json:"unique_id"`
-	ShortID      string          `json:"short_id"`
-	Place        string          `json:"ip_location"`
-	FollowStatus int             `json:"follow_status"`
-	Remark       string          `json:"remark_name"`
-	LiveStatus   int             `json:"live_status"`
-	RoomID       string          `json:"room_id_str"`
-	RoomData     json.RawMessage `json:"room_data"`
+	SecUID    string `json:"sec_uid"`
+	Nickname  string
+	Signature string
+	// The @某人 of Signature, with the sec_uid of each (read 2027-01-01, signed out).
+	SignatureExtra []commentExtra `json:"signature_extra"`
+	Avatar         addr           `json:"avatar_thumb"`
+	Following      int            `json:"following_count"`
+	Followers      int            `json:"follower_count"`
+	Liked          int            `json:"total_favorited"`
+	Works          int            `json:"aweme_count"`
+	Saves          int            `json:"favoriting_count"`
+	UID            string
+	UniqueID       string `json:"unique_id"`
+	ShortID        string `json:"short_id"`
+	Place          string `json:"ip_location"`
+	// Signed out, Douyin sends gender 0 and no province, city or school for
+	// every account, and user_age -1 for a hidden age (46 read 2027-01-01).
+	Gender           int             // 1: male, 2: female, 0: not shown
+	Age              int             `json:"user_age"`
+	Province         string          `json:"province"`
+	City             string          `json:"city"`
+	School           string          `json:"school_name"`
+	CustomVerify     string          `json:"custom_verify"`
+	EnterpriseVerify string          `json:"enterprise_verify_reason"`
+	FollowStatus     int             `json:"follow_status"`
+	Remark           string          `json:"remark_name"`
+	LiveStatus       int             `json:"live_status"`
+	RoomID           string          `json:"room_id_str"`
+	RoomData         json.RawMessage `json:"room_data"`
 }
 
 func (p profile) user() User {
@@ -2586,9 +2616,23 @@ func (p profile) user() User {
 	if handle == "" {
 		handle = p.ShortID
 	}
-	u := User{ID: p.SecUID, Name: p.Nickname, Signature: p.Signature, Avatar: p.Avatar.first(), Works: p.Works, Saves: p.Saves,
+	u := User{ID: p.SecUID, Name: p.Nickname, Signature: p.Signature, SignatureMentions: mentionsIn(p.Signature, p.SignatureExtra), Avatar: p.Avatar.first(), Works: p.Works, Saves: p.Saves,
 		Following: p.Following, Followers: p.Followers, Liked: p.Liked, UID: p.UID,
-		Handle: handle, Place: strings.TrimPrefix(p.Place, "IP属地："), FollowStatus: p.FollowStatus, Remark: strings.TrimSpace(p.Remark), OnAir: p.LiveStatus == 1}
+		Handle: handle, Place: strings.TrimPrefix(p.Place, "IP属地："), FollowStatus: p.FollowStatus, Remark: strings.TrimSpace(p.Remark), OnAir: p.LiveStatus == 1,
+		School: strings.TrimSpace(p.School), Verified: strings.TrimSpace(firstNonEmpty(p.CustomVerify, p.EnterpriseVerify))}
+	switch p.Gender {
+	case 1:
+		u.Gender = "男"
+	case 2:
+		u.Gender = "女"
+	}
+	if p.Age > 0 && p.Age <= 120 { // a birthday left at 1900 reads as 127
+		u.Age = p.Age
+	}
+	u.Region = strings.TrimSpace(p.Province)
+	if city := strings.TrimSpace(p.City); city != "" && city != u.Region { // 北京 is its own province
+		u.Region = strings.TrimPrefix(u.Region+"·"+city, "·")
+	}
 	if p.LiveStatus != 1 || len(p.RoomData) == 0 {
 		return u
 	}
@@ -2956,6 +3000,15 @@ func (c *Client) postsNewer(secUID string, afterMs, ceilMs, hintSpanMs int64, st
 type User struct {
 	ID, Name, Signature string // ID is the sec_uid
 	Avatar              string // the picture's address
+
+	// SignatureMentions are the @某人 in Signature, in the order Douyin lists them.
+	SignatureMentions []Mention
+
+	// What a profile shows of the person, each empty where the account hides it.
+	Gender         string // 男 or 女
+	Age            int
+	Region, School string // Region as 河南·郑州
+	Verified       string // what Douyin verified the account as
 
 	Following, Followers, Liked int    // the counts of a profile, which Self and Profile fill in
 	Works, Saves                int    // its videos and its 收藏, which the same fill in

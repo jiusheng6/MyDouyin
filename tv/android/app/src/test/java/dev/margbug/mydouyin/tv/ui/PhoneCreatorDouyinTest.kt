@@ -4,8 +4,11 @@ import android.content.ClipboardManager
 import android.content.Context
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasText
@@ -15,6 +18,8 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.text.TextLayoutResult
 import dev.margbug.mydouyin.tv.core.Aspect
 import dev.margbug.mydouyin.tv.core.CoreClient
 import dev.margbug.mydouyin.tv.core.CoreEndpoint
@@ -25,12 +30,19 @@ import dev.margbug.mydouyin.tv.core.MediaCard
 import dev.margbug.mydouyin.tv.core.Mode
 import dev.margbug.mydouyin.tv.core.SearchResponse
 import dev.margbug.mydouyin.tv.core.SearchSection
+import dev.margbug.mydouyin.tv.remote.KeyInput
+import dev.margbug.mydouyin.tv.remote.KeyPhase
+import dev.margbug.mydouyin.tv.remote.RemoteKey
 import dev.margbug.mydouyin.tv.ui.phone.creatorHeroInfo
 import dev.margbug.mydouyin.tv.ui.phone.creatorStatText
 import dev.margbug.mydouyin.tv.ui.phone.creatorUsesNameSearch
+import dev.margbug.mydouyin.tv.ui.theme.AppThemeMode
 import java.util.concurrent.CopyOnWriteArrayList
+import kotlinx.serialization.json.add
+import kotlinx.serialization.json.addJsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -80,6 +92,32 @@ class PhoneCreatorDouyinTest {
         },
     )
 
+    /** #1977: a signature naming two accounts, one with brackets in its nickname, over an indented second line. */
+    private val mentionHero = MediaCard(
+        source = Mode.DOUYIN,
+        id = "user:sec2",
+        title = "林",
+        authorId = "sec2",
+        extra = buildJsonObject {
+            put("handle", "52451718156")
+            put("place", "河南")
+            put("signature", "女孩子嘛 她想要你就给她吧\n恩师@小臭鱼香rose（恩师SHUE） 恋人@不可思议达尔文")
+            putJsonArray("signatureSegments") {
+                addJsonObject { put("kind", "text"); put("text", "女孩子嘛 她想要你就给她吧\n恩师") }
+                addJsonObject { put("kind", "mention"); put("text", "@小臭鱼香rose（恩师SHUE）"); put("authorId", "sec1") }
+                addJsonObject { put("kind", "text"); put("text", " 恋人") }
+                addJsonObject { put("kind", "mention"); put("text", "@不可思议达尔文"); put("authorId", "sec3") }
+            }
+            putJsonArray("profileTags") { add("女·20岁"); add("河南·郑州"); add("郑州大学"); add("认证：中国内地舞蹈类短视频创作者、某某舞蹈工作室创始人、某某艺术节特邀嘉宾") }
+            put("followers", 55_000)
+            put("liked", 301_000)
+            put("works", 34)
+            put("following", 1287)
+            put("canFollow", true)
+            put("followed", true)
+        },
+    )
+
     private val douyinWorks = List(12) { i ->
         MediaCard(
             source = Mode.DOUYIN,
@@ -109,7 +147,11 @@ class PhoneCreatorDouyinTest {
                     "/api/v1/modes/bili/feed" -> CoreJson.encodeToString(FeedPage.serializer(), FeedPage())
                     "/api/v1/modes/douyin/feed" -> CoreJson.encodeToString(
                         FeedPage.serializer(),
-                        if (channel == "author:sec1") FeedPage(hero = douyinHero, items = douyinWorks) else FeedPage(),
+                        when (channel) {
+                            "author:sec1" -> FeedPage(hero = douyinHero, items = douyinWorks)
+                            "author:sec2" -> FeedPage(hero = mentionHero, items = douyinWorks)
+                            else -> FeedPage()
+                        },
                     )
                     "/api/v1/modes/youtube/feed" -> CoreJson.encodeToString(
                         FeedPage.serializer(),
@@ -210,6 +252,9 @@ class PhoneCreatorDouyinTest {
         compose.onNodeWithText("71.8万").assertIsDisplayed()
         compose.onNodeWithText("37").assertIsDisplayed()
         compose.onNodeWithText("IP：上海").assertIsDisplayed()
+        // This account hides its gender, age and the rest: no label stands empty for them.
+        assertTrue(creatorHeroInfo(douyinHero).tags.isEmpty())
+        compose.onAllNodesWithText("岁", substring = true).assertCountEquals(0)
         compose.onNodeWithText(" 12").assertIsDisplayed()
         compose.onNodeWithText("置顶").assertExists()
 
@@ -233,6 +278,57 @@ class PhoneCreatorDouyinTest {
         }
         assertTrue("the creator's name shows in the nav bar after scrolling", nameInBar)
     }
+
+    /** Touches the middle of [part] in the signature, as a finger would. */
+    private fun tapInSignature(part: String) {
+        val node = compose.onNodeWithText("女孩子嘛", substring = true)
+        val layouts = mutableListOf<TextLayoutResult>()
+        compose.runMain { node.fetchSemanticsNode().config[SemanticsActions.GetTextLayoutResult].action!!(layouts) }
+        val layout = layouts.single()
+        val at = layout.layoutInput.text.text.indexOf(part)
+        assertTrue("$part is in the signature", at >= 0)
+        val box = layout.getBoundingBox(at + part.length / 2)
+        node.performTouchInput { click(box.center) }
+        compose.idleMain()
+    }
+
+    private fun assertSignatureMentionsOpen(theme: AppThemeMode, shot: String) {
+        val vm = readyVm()
+        compose.runMain { vm.chooseThemeMode(theme) }
+        openCreator(vm, Mode.DOUYIN, "sec2", "林")
+        compose.onNodeWithText("女孩子嘛", substring = true).assertIsDisplayed()
+        for (tag in listOf("IP：河南", "女·20岁", "河南·郑州", "郑州大学")) compose.onNodeWithText(tag).assertIsDisplayed()
+        // However long, a label stays one line, inside the window.
+        val verified = compose.onNodeWithText("认证：", substring = true).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val place = compose.onNodeWithText("IP：河南").fetchSemanticsNode().boundsInRoot
+        assertEquals(place.height, verified.height, 1f)
+        assertTrue(verified.right <= compose.activity.window.decorView.width)
+        compose.saveUiCapture(shot)
+
+        tapInSignature("女孩子嘛") // right over the first mention
+        tapInSignature("恋人")
+        assertEquals("text beside the mentions opens nobody", "sec2", vm.creator?.authorId)
+
+        tapInSignature("@不可思议达尔文")
+        assertEquals("sec3" to "不可思议达尔文", vm.creator?.let { it.authorId to it.initialName })
+        compose.runMain { vm.onKey(KeyInput(RemoteKey.BACK, KeyPhase.DOWN)) }
+        awaitCondition { vm.creator?.authorId == "sec2" }
+        compose.idleMain()
+
+        tapInSignature("（恩师SHUE）")
+        awaitCondition { compose.onAllNodesWithText("姜姜是也").fetchSemanticsNodes().isNotEmpty() }
+        assertEquals("sec1" to "小臭鱼香rose（恩师SHUE）", vm.creator?.let { it.authorId to it.initialName })
+    }
+
+    @Test
+    fun signatureMentionsOpenTheirAuthors() = assertSignatureMentionsOpen(AppThemeMode.LIGHT, "creator-phone-light")
+
+    @Test
+    fun signatureMentionsOpenTheirAuthorsInDark() = assertSignatureMentionsOpen(AppThemeMode.DARK, "creator-phone-dark")
+
+    @Test
+    @Config(qualifiers = "w840dp-h1100dp-port-xhdpi")
+    fun signatureMentionsOpenTheirAuthorsOnATablet() = assertSignatureMentionsOpen(AppThemeMode.LIGHT, "creator-tablet-light")
 
     @Test
     fun youtubeCreatorSubscribesInsteadOfFollowing() {

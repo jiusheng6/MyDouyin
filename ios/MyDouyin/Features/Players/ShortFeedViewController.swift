@@ -217,6 +217,7 @@ final class ShortFeedViewController: UIViewController {
         pool.onWarmSlotAssigned = { [weak self] index, engine in
             self?.mountEngineIfCellExists(index: index, engine: engine)
         }
+        pool.onMediaKey = { [weak self] paused in self?.setPausedFromRemote(paused) }
         pool.onActiveEnded = { [weak self] index in
             self?.playbackEnded(at: index)
         }
@@ -232,6 +233,10 @@ final class ShortFeedViewController: UIViewController {
     private lazy var danmakuEngine = DanmakuEngine(store: store)
     private var loadedDanmakuSession = ""
     private var liveChatMessagesById: [String: [CoreDanmakuItem]] = [:]
+    /// Who is on mic in the room playing (#1973), read again every few seconds.
+    private var liveGuests: [CoreLiveGuest] = []
+    private var liveGuestsEndpoint = ""
+    private var liveGuestsTask: Task<Void, Never>?
     /// A binge opened without its episodes shows the card and waits for them before playing, so it
     /// never plays a stand-in episode id.
     private var isAwaitingBingeDetail = false
@@ -1168,6 +1173,7 @@ final class ShortFeedViewController: UIViewController {
         loadedSubtitleSession = ""
         danmakuEngine.stop()
         loadedDanmakuSession = ""
+        followLiveGuests(at: "")
         pausedByIndex[currentIndex] = false
         pool.activate(index: currentIndex, pages: poolEntries, autoplay: true)
         showPlaybackSpeeds()
@@ -1229,6 +1235,7 @@ final class ShortFeedViewController: UIViewController {
         endSpeedBoost()
         danmakuEngine.stop()
         loadedDanmakuSession = ""
+        followLiveGuests(at: "")
         pool.closeAll()
         playingIndex = nil
         subtitleTask?.cancel()
@@ -1255,6 +1262,8 @@ final class ShortFeedViewController: UIViewController {
                     viewersText: session.card.subtitle,
                     qualityLabel: session.qualities.count > 1 ? activeQuality : nil
                 )
+                followLiveGuests(at: session.liveGuestsEndpoint)
+                activeCell?.showLiveGuests(liveGuests, on: pool.activeEngine?.videoView)
             } else if index == currentIndex, pages.indices.contains(index) {
                 switch pages[index] {
                 case .dramaRecommend, .dramaBingeEpisode:
@@ -1288,6 +1297,42 @@ final class ShortFeedViewController: UIViewController {
         let cue = store.settings.subtitlesEnabled ? subtitleTrack?.cue(at: state.currentSec) : nil
         cell.showSubtitle(primary: cue?.primaryText, secondary: store.settings.subtitlesBilingual ? cue?.secondaryText : nil)
         updateNowPlaying(state, duration: duration)
+    }
+
+    /// Reads who is on mic from `endpoint` until another room's, or "", takes its place. A room swiped past is not
+    /// asked about; the core asks 抖音 itself only when the picture shows other people.
+    private func followLiveGuests(at endpoint: String) {
+        guard endpoint != liveGuestsEndpoint else { return }
+        liveGuestsEndpoint = endpoint
+        liveGuests = []
+        liveGuestsTask?.cancel()
+        guard !endpoint.isEmpty, let client = store.coreRepository?.client else { return }
+        liveGuestsTask = Task { [weak self] in
+            try? await Task.sleepCompat(milliseconds: 1_500)
+            while !Task.isCancelled {
+                guard let visible = self?.isVisible else { return }
+                // The names are an extra: those known stay until the next answer.
+                if visible, let guests = try? await client.liveGuests(endpoint: endpoint), !Task.isCancelled, let self {
+                    self.liveGuests = guests
+                    self.activeCell?.showLiveGuests(guests, on: self.pool.activeEngine?.videoView)
+                }
+                try? await Task.sleepCompat(seconds: 4)
+            }
+        }
+    }
+
+    /// The room of someone on mic in the one playing, or their page when they are on air nowhere.
+    private func openLiveGuest(_ guest: CoreLiveGuest, source: ModeID) {
+        guard let repository = store.coreRepository else { return }
+        let card = repository.card(CoreMediaCard(
+            source: source, id: guest.id, title: "\(guest.name)的直播间", author: guest.name, authorId: guest.authorId,
+            cover: guest.avatar, aspect: "9:16", isLive: !guest.id.isEmpty, isVertical: true
+        ))
+        if guest.id.isEmpty {
+            router.openCreator(of: card, at: "", from: self)
+        } else {
+            router.openShortFeed(items: [card], startIndex: 0, from: self)
+        }
     }
 
     private func startDanmakuIfNeeded(_ session: PlaySessionData, card: MediaCard) {
@@ -1591,8 +1636,9 @@ final class ShortFeedViewController: UIViewController {
     }
 
     private func playbackEnded(at index: Int) {
-        guard index == currentIndex else { return }
-        if case .dramaBinge(let currentCard, _, _) = kind, store.settings.autoplayNext {
+        guard index == currentIndex, pages.indices.contains(index) else { return }
+        if loopsSingle(pages[index].card) { return playAgain() }
+        if case .dramaBinge(let currentCard, _, _) = kind, store.settings.autoplaysNext(in: currentCard.source) {
             if currentIndex + 1 < pages.count {
                 scrollToPage(currentIndex + 1, animated: true)
                 return
@@ -1611,9 +1657,30 @@ final class ShortFeedViewController: UIViewController {
             scrollToPage(currentIndex + 1, animated: UIApplication.shared.applicationState == .active)
             return
         }
-        // Short videos and the drama recommend feed loop like the apps they come from.
+        if goesOnAfterEnd {
+            scrollToPage(currentIndex + 1, animated: UIApplication.shared.applicationState == .active)
+            return
+        }
+        // With 自动连播 off short videos loop like the apps they come from, and the drama recommend feed always does.
+        playAgain()
+    }
+
+    private func playAgain() {
         pool.activeEngine?.seek(to: 0, exact: true)
         pool.activeEngine?.play()
+    }
+
+    /// 单视频循环 (#1974).
+    private func loopsSingle(_ card: MediaCard) -> Bool {
+        store.settings.douyinLoopSingle && card.source == .douyin && !card.isLive
+    }
+
+    /// 自动连播 of a short video (#1962). One whose comments or another sheet is open plays again under it, as does a
+    /// 图文 post until all its pictures were shown or while one is held.
+    private var goesOnAfterEnd: Bool {
+        guard currentIndex + 1 < pages.count, case .shortVideo(let card) = pages[currentIndex],
+              store.settings.autoplaysNext(in: card.source), !card.isLive, presentedViewController == nil else { return false }
+        return activeCell.map { !$0.showsPhotos || $0.showedAllPhotos && !$0.holdsPicture } ?? true
     }
 
     /// The page of the author of the video on screen; 抖音's opens at that video (#1390). A live room,
@@ -2095,12 +2162,25 @@ final class ShortFeedViewController: UIViewController {
             cell.setDanmakuEnabled(store.settings.danmakuEnabled)
             cell.hidesCaption = store.settings.hidesShortCaption
             cell.hidesDramaProgress = store.settings.hidesHongguoProgress
+            cell.showsPauseIcon = store.settings.showsPauseIcon
             cell.showsAINotice = store.settings.showsAINotice
             if let index = collectionView.indexPath(for: cell)?.item { fitCover(of: cell, at: index) }
         }
     }
 
     private var captionToggleTitle: String { store.settings.hidesShortCaption ? "显示作者与标题" : "隐藏作者与标题" }
+
+    /// 单视频循环 keeps `card` from going on, so 连播 reads as off there, and turning it on ends the loop (#1974).
+    private func goesOn(_ card: MediaCard) -> Bool { store.settings.autoplaysNext(in: card.source) && !loopsSingle(card) }
+
+    private func autoplayToggleTitle(for card: MediaCard) -> String { goesOn(card) ? "关闭连播" : "开启连播" }
+
+    private func toggleAutoplay(for card: MediaCard) {
+        let on = !goesOn(card)
+        store.settings.setAutoplaysNext(on, in: card.source)
+        if on, loopsSingle(card) { store.settings.douyinLoopSingle = false }
+        ToastPresenter.show(on ? "已开启连播，播完自动划到下一条" : "已关闭连播，播完重播当前视频", in: self)
+    }
 
     /// The share / more rail sheet: Douyin opens the in-app friend share sheet (#1340);
     /// other modes keep the action sheet (quality, playback speed, clean screen, offline download, share, dislike).
@@ -2123,6 +2203,12 @@ final class ShortFeedViewController: UIViewController {
             let speedText = PlaybackMath.rateLabel(pool.playbackRate)
             sheet.addAction(UIAlertAction(title: "倍速播放（\(speedText)）", style: .default) { [weak self] _ in
                 self?.presentSpeedPicker(from: sourceView)
+            })
+        }
+
+        if !card.isLive, case .shortVideo = page {
+            sheet.addAction(UIAlertAction(title: autoplayToggleTitle(for: card), style: .default) { [weak self] _ in
+                self?.toggleAutoplay(for: card)
             })
         }
 
@@ -2302,6 +2388,13 @@ final class ShortFeedViewController: UIViewController {
             })
         }
 
+        if !card.musicId.isEmpty, !store.usesMockData {
+            extraActions.append(DouyinShareUtilityAction(id: "same_music", title: "同音乐作品", systemImage: "music.note") { [weak self] in
+                guard let self else { return }
+                self.router.openMusic(of: card, from: self)
+            })
+        }
+
         if canBlockAuthor(of: card) {
             extraActions.append(DouyinShareUtilityAction(
                 id: "block_author",
@@ -2310,6 +2403,22 @@ final class ShortFeedViewController: UIViewController {
                 isDestructive: true
             ) { [weak self] in
                 self?.blockAuthor(of: card)
+            })
+        }
+
+        if !card.isLive, case .shortVideo = page {
+            extraActions.append(DouyinShareUtilityAction(
+                id: "autoplay", title: autoplayToggleTitle(for: card), systemImage: "forward.end"
+            ) { [weak self] in
+                self?.toggleAutoplay(for: card)
+            })
+            extraActions.append(DouyinShareUtilityAction(
+                id: "loop_single", title: store.settings.douyinLoopSingle ? "关闭循环" : "单视频循环", systemImage: "repeat.1"
+            ) { [weak self] in
+                guard let self else { return }
+                self.store.settings.douyinLoopSingle.toggle()
+                let after = self.store.settings.autoplayNext ? "播完自动划到下一条" : "播完重播当前视频"
+                ToastPresenter.show(self.store.settings.douyinLoopSingle ? "已开启单视频循环，划到下一条继续循环" : "已关闭单视频循环，\(after)", in: self)
             })
         }
 
@@ -2394,8 +2503,9 @@ final class ShortFeedViewController: UIViewController {
             isSignedIn: signedIn,
             interfaceStyle: store.settings.appearance.resolvedInterfaceStyle,
             extraActions: extraActions,
+            knownFriends: store.knownShareFriends,
             loadFriends: {
-                try await mediaStore.media().douyinShareFriends()
+                try await mediaStore.loadShareFriends()
             },
             sendShare: { friend, note in
                 try await mediaStore.media().shareDouyinVideo(videoId: card.id, to: friend, note: note)
@@ -2481,6 +2591,7 @@ extension ShortFeedViewController: UICollectionViewDataSource, UICollectionViewD
         ) as! ShortFeedCell
         cell.hidesCaption = store.settings.hidesShortCaption
         cell.hidesDramaProgress = store.settings.hidesHongguoProgress
+        cell.showsPauseIcon = store.settings.showsPauseIcon
         cell.showsAINotice = store.settings.showsAINotice
 
         let index = indexPath.item
@@ -2528,6 +2639,7 @@ extension ShortFeedViewController: UICollectionViewDataSource, UICollectionViewD
                     messages: messages,
                     qualityLabel: store.usesMockData ? "蓝光" : nil
                 )
+                cell.onOpenLiveGuest = { [weak self] in self?.openLiveGuest($0, source: card.source) }
             } else {
                 cell.configureShortVideo(
                     card: card,
@@ -3078,6 +3190,7 @@ private final class ShortFeedCell: UICollectionViewCell {
     var onLiveClose: (() -> Void)?
     var onEnterLiveRoom: (() -> Void)?
     var onTapLiveQuality: ((UIView) -> Void)?
+    var onOpenLiveGuest: ((CoreLiveGuest) -> Void)?
     var onScrubStateChanged: ((Bool) -> Void)?
     var onScrubSeek: ((Int, Bool) -> Void)?
     var onSpeedBoostChanged: ((Bool) -> Void)?
@@ -3178,6 +3291,8 @@ private final class ShortFeedCell: UICollectionViewCell {
     var onOpenMix: (() -> Void)?
     /// 合集 · 某某某 · 第3集 (#1687), which lists the episodes.
     private let mixButton = UIButton(configuration: .filled())
+    /// 看完整, as on the desktop (#251): 刷剧's way to the drama's own page (#2031).
+    private let wholeDramaButton = UIButton(configuration: .filled())
     private let audioMetaLabel = UILabel()
 
     // Bottom compact quick-action drama control bar (#1304: play/pause, danmaku, settings, quality, speed, episodes)
@@ -3192,6 +3307,7 @@ private final class ShortFeedCell: UICollectionViewCell {
     /// 清屏 in one tap in 刷剧; a drama opened alone has it at the top.
     private let dramaCleanButton = UIButton(type: .system)
     private let dramaLockButton = UIButton(type: .system)
+    private let deviceStatusLabel = DeviceStatusLabel()
 
     // Bottom hairline scrubber + drag-only centered clock pill
     private let scrubberContainer = ShortFeedScrubberContainerView()
@@ -3212,6 +3328,7 @@ private final class ShortFeedCell: UICollectionViewCell {
     private let liveViewerLabel = UILabel()
     private let liveCloseButton = UIButton(type: .system)
     private let liveChatStreamView = LiveChatStreamView()
+    private let liveGuestsView = LiveGuestsView()
     private let liveBottomBar = ShortFeedPassThroughView()
     private let liveTitleQualityButton = UIButton(type: .custom)
     private let liveDanmakuCircleButton = UIButton(type: .custom)
@@ -3241,6 +3358,10 @@ private final class ShortFeedCell: UICollectionViewCell {
     /// 隐藏进度条 for 红果: the bar shows only while paused, to seek with (#1711).
     var hidesDramaProgress = false {
         didSet { updateProgressAlpha() }
+    }
+    /// 暂停时显示居中播放图标 (#1960). The triangle takes no touches, so a tap plays on without it all the same.
+    var showsPauseIcon = true {
+        didSet { if showsPauseIcon != oldValue { updatePauseVisual(animated: false) } }
     }
     private var isDanmakuOn = true
     private var collectCountBaseText = ""
@@ -3308,6 +3429,7 @@ private final class ShortFeedCell: UICollectionViewCell {
         danmakuHost.subviews.forEach { $0.removeFromSuperview() }
         showPhotos([], playing: false)
         liveChatStreamView.clear()
+        liveGuestsView.show([], on: nil)
         setVideoReady(false, animated: false)
         setBuffering(false)
         showError(nil)
@@ -3362,6 +3484,7 @@ private final class ShortFeedCell: UICollectionViewCell {
     var showsPhotos: Bool { !photoStage.urls.isEmpty }
     /// The post stays on a picture turned to by hand (#1388).
     var holdsPicture: Bool { photoStage.isHeld }
+    var showedAllPhotos: Bool { photoStage.showedAll }
     /// nil without pictures to turn, a video or a post still loading.
     func hasPicture(toward velocityX: CGFloat) -> Bool? {
         photoStage.turnsPictures ? photoStage.hasPicture(toward: velocityX) : nil
@@ -3518,6 +3641,7 @@ private final class ShortFeedCell: UICollectionViewCell {
         pauseIndicator.image = ShortFeedRailGlyphs.playIndicator
         pauseIndicator.alpha = 0
         pauseIndicator.isUserInteractionEnabled = false
+        pauseIndicator.accessibilityIdentifier = "shortFeed.pauseIcon"
         pauseIndicator.translatesAutoresizingMaskIntoConstraints = false
         contentView.addSubview(pauseIndicator)
         contentView.addSubview(bufferingSpinner)
@@ -3712,6 +3836,11 @@ private final class ShortFeedCell: UICollectionViewCell {
         dramaBar.translatesAutoresizingMaskIntoConstraints = false
         overlayContainer.addSubview(dramaBar)
 
+        deviceStatusLabel.accessibilityIdentifier = "shortFeed.deviceStatus"
+        deviceStatusLabel.isHidden = true
+        deviceStatusLabel.translatesAutoresizingMaskIntoConstraints = false
+        overlayContainer.addSubview(deviceStatusLabel)
+
         func configureCompactTextButton(_ button: UIButton, title: String, accessibilityId: String, accessibilityLabel: String) {
             var config = UIButton.Configuration.plain()
             config.baseForegroundColor = .white
@@ -3843,6 +3972,8 @@ private final class ShortFeedCell: UICollectionViewCell {
             dramaBarTrailingConstraint,
             dramaBar.bottomAnchor.constraint(equalTo: scrubberContainer.topAnchor, constant: -6),
             dramaBar.heightAnchor.constraint(equalToConstant: 40),
+            deviceStatusLabel.leadingAnchor.constraint(equalTo: dramaBar.leadingAnchor),
+            deviceStatusLabel.bottomAnchor.constraint(equalTo: dramaBar.topAnchor, constant: -6),
 
             dramaControlsStack.leadingAnchor.constraint(equalTo: dramaBar.leadingAnchor, constant: 6),
             dramaControlsStack.trailingAnchor.constraint(equalTo: dramaBar.trailingAnchor, constant: -6),
@@ -4153,12 +4284,19 @@ private final class ShortFeedCell: UICollectionViewCell {
         mixButton.isHidden = true
         mixButton.addAction(UIAction { [weak self] _ in self?.onOpenMix?() }, for: .touchUpInside)
         captionStack.addArrangedSubview(mixButton)
+        wholeDramaButton.configuration = mixButton.configuration
+        wholeDramaButton.configuration?.image = UIImage(systemName: "play.rectangle.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold))
+        wholeDramaButton.accessibilityIdentifier = "shortFeed.wholeDrama"
+        wholeDramaButton.isHidden = true
+        wholeDramaButton.addTarget(self, action: #selector(didTapDramaBarDetail), for: .touchUpInside)
+        metaStack.addArrangedSubview(wholeDramaButton) // not in the caption, which 隐藏作者与标题 takes away
+        metaStack.setCustomSpacing(10, after: captionStack)
         metaStack.setCustomSpacing(10, after: pillRow)
         captionStack.setCustomSpacing(3, after: captionLabel)
 
         metaLeadingConstraint = metaStack.leadingAnchor.constraint(equalTo: overlayContainer.leadingAnchor, constant: 14)
         metaBottomToScrubber = metaStack.bottomAnchor.constraint(equalTo: scrubberContainer.topAnchor, constant: -10)
-        metaBottomToDramaBar = metaStack.bottomAnchor.constraint(equalTo: dramaBar.topAnchor, constant: -12)
+        metaBottomToDramaBar = metaStack.bottomAnchor.constraint(equalTo: deviceStatusLabel.topAnchor, constant: -8)
         // With nothing in it the stack has no height of its own, and the subtitles sit on its top.
         let emptyMeta = metaStack.heightAnchor.constraint(equalToConstant: 0)
         emptyMeta.priority = UILayoutPriority(1)
@@ -4237,6 +4375,12 @@ private final class ShortFeedCell: UICollectionViewCell {
         liveCloseButton.translatesAutoresizingMaskIntoConstraints = false
         liveCloseButton.addTarget(self, action: #selector(didTapLiveClose), for: .touchUpInside)
         liveTopBar.addSubview(liveCloseButton)
+
+        // On the picture, under the rest: who else is on mic
+        liveGuestsView.onOpen = { [weak self] in self?.onOpenLiveGuest?($0) }
+        liveGuestsView.frame = liveOverlayContainer.bounds
+        liveGuestsView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        liveOverlayContainer.insertSubview(liveGuestsView, at: 0)
 
         // Bottom-left translucent floating chat stream
         liveChatStreamView.translatesAutoresizingMaskIntoConstraints = false
@@ -4427,6 +4571,14 @@ private final class ShortFeedCell: UICollectionViewCell {
         }
     }
 
+    func showLiveGuests(_ guests: [CoreLiveGuest], on video: PlayerVideoView?) {
+        guard isLiveRoomMode else { return }
+        // The chat hides with 聊天, but keeps its place.
+        liveGuestsView.rowBottom = liveChatStreamView.frame.minY
+        let upright = video.flatMap { $0.orientation.isDefault && !$0.videoRect.isEmpty ? liveGuestsView.convert($0.videoRect, from: $0) : nil }
+        liveGuestsView.show(guests, on: upright)
+    }
+
     func appendLiveChatMessage(_ item: CoreDanmakuItem) {
         liveChatStreamView.append(item)
     }
@@ -4537,6 +4689,7 @@ private final class ShortFeedCell: UICollectionViewCell {
         collectItemStack.isHidden = false
         episodesItemStack.isHidden = true
         dramaBar.isHidden = true
+        wholeDramaButton.isHidden = true
         setBottomAnchors(usesDramaBar: false)
 
         avatarView.configure(name: card.author, mood: card.artworkMood, fontSize: 18, avatarURL: card.authorAvatarURL)
@@ -4661,6 +4814,11 @@ private final class ShortFeedCell: UICollectionViewCell {
             primary: total > 1 ? "选集(\(total))" : "选集",
             secondary: nil
         )
+        wholeDramaButton.isHidden = false
+        wholeDramaButton.configuration?.attributedTitle = AttributedString(
+            total > 1 ? "看完整 · 共 \(total) 集 ›" : "看完整 ›",
+            attributes: AttributeContainer([.font: UIFont.systemFont(ofSize: 13, weight: .semibold)])
+        )
 
         updatePlaybackTime(elapsed: elapsedSec, duration: totalDurationSec)
         updatePauseVisual(animated: false)
@@ -4735,6 +4893,7 @@ private final class ShortFeedCell: UICollectionViewCell {
         applyDramaSynopsisAndMeta(card: card, leadingMeta: leadingMeta)
 
         dramaCleanButton.isHidden = true
+        wholeDramaButton.isHidden = true
         configureDramaBarPrimaryTitle(
             primary: totalEpisodes > 1 ? "选集(\(epNum)/\(totalEpisodes))" : "选集",
             secondary: nil
@@ -4842,6 +5001,7 @@ private final class ShortFeedCell: UICollectionViewCell {
     }
 
     private func setBottomAnchors(usesDramaBar: Bool) {
+        deviceStatusLabel.isHidden = !usesDramaBar
         if usesDramaBar {
             metaBottomToScrubber.isActive = false
             railBottomToScrubber.isActive = false
@@ -5103,6 +5263,7 @@ private final class ShortFeedCell: UICollectionViewCell {
             self.subtitleContainer.alpha = alpha
             self.updateProgressAlpha()
             self.liveChatStreamView.alpha = alpha
+            self.liveGuestsView.alpha = alpha
             self.liveBottomBar.alpha = alpha
             self.liveStreamerPill.alpha = alpha
             self.liveViewerPill.alpha = alpha
@@ -5169,7 +5330,7 @@ private final class ShortFeedCell: UICollectionViewCell {
         dramaPlayPauseButton.accessibilityLabel = isPaused ? "播放" : "暂停"
 
         let apply = {
-            self.pauseIndicator.alpha = self.isPaused ? 1 : 0
+            self.pauseIndicator.alpha = self.isPaused && self.showsPauseIcon ? 1 : 0
             self.pauseIndicator.transform = self.isPaused ? .identity : CGAffineTransform(scaleX: 1.22, y: 1.22)
             self.updateProgressAlpha()
         }
@@ -5274,21 +5435,29 @@ private final class ShortFeedCell: UICollectionViewCell {
             try? await Task.sleepCompat(milliseconds: 280)
             guard !Task.isCancelled, let self else { return }
             self.pendingSingleTapTask = nil
-            if self.isDramaMode {
+            if self.isDramaMode, !self.pausesDrama(at: pt) {
                 self.onToggleDramaControls?()
                 return
             }
-            self.isPaused.toggle()
-            self.updatePauseVisual(animated: true)
-            if !self.isPaused { self.photoStage.playOn() }
-            self.onTogglePause?(self.isPaused)
+            self.togglePause()
         }
     }
 
-    @objc private func didTapDramaPlayPause() {
+    /// A tap over a playing drama shows or hides its controls (#1304), but in the middle, where the triangle comes up,
+    /// it pauses; a paused one plays on from a tap anywhere (#2030).
+    private func pausesDrama(at point: CGPoint) -> Bool {
+        isPaused || max(abs(point.x - contentView.bounds.midX), abs(point.y - contentView.bounds.midY)) < 60
+    }
+
+    private func togglePause() {
         isPaused.toggle()
         updatePauseVisual(animated: true)
+        if !isPaused { photoStage.playOn() }
         onTogglePause?(isPaused)
+    }
+
+    @objc private func didTapDramaPlayPause() {
+        togglePause()
     }
 
     @objc private func didTapDramaDanmakuSettings() {
@@ -5783,6 +5952,58 @@ private enum ShortFeedRailGlyphs {
             flatGlyph.draw(at: CGPoint(x: 4, y: 3))
         }
         return shadowed.withRenderingMode(.alwaysOriginal)
+    }
+}
+
+/// "21:05 · 电量 85%" over a drama's control bar, as on Android (#2034). Read every 15 s while on screen.
+@MainActor
+private final class DeviceStatusLabel: UILabel {
+    private static let clock: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "HH:mm"
+        return formatter
+    }()
+    private var reading: Task<Void, Never>?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        font = Theme.Font.tabularMeta(size: 12.5, weight: .medium)
+        textColor = .white
+        shadowColor = UIColor.black.withAlphaComponent(0.5)
+        shadowOffset = CGSize(width: 0, height: 1)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var isHidden: Bool { didSet { sync() } }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        sync()
+    }
+
+    private func sync() {
+        guard window != nil, !isHidden else {
+            reading?.cancel()
+            reading = nil
+            return
+        }
+        guard reading == nil else { return }
+        refresh()
+        reading = Task { [weak self] in
+            while (try? await Task.sleepCompat(seconds: 15)) != nil { self?.refresh() }
+        }
+    }
+
+    private func refresh() {
+        let device = UIDevice.current
+        device.isBatteryMonitoringEnabled = true // the novel reader puts back what it found
+        let time = Self.clock.string(from: Date())
+        guard device.batteryLevel >= 0 else { return text = time }
+        let charging = device.batteryState == .charging || device.batteryState == .full
+        text = "\(time) · \(charging ? "充电中" : "电量") \(Int((device.batteryLevel * 100).rounded()))%"
     }
 }
 

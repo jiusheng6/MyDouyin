@@ -183,6 +183,8 @@ func (a *Aweme) decode(b []byte) error {
 				return err
 			}
 			a.Chapters = append(a.Chapters, c)
+		case 279:
+			a.IPLabel = f.str()
 		case 282:
 			return walk(f.raw, func(f field) error {
 				if f.num != 3 {

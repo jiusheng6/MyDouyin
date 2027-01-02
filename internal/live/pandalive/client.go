@@ -63,6 +63,7 @@ type broadcast struct {
 	Category     string
 	ThumbURL     string
 	IVSThumbnail string
+	StartTime    string // Korea's clock
 	UserImg      string
 	User         int64
 	Type         string
@@ -373,6 +374,7 @@ func (p *Provider) status(ctx context.Context, s *session, roomID string) (live.
 			st.PandaRoomType = kind
 			st.PandaReplay = b.replay()
 			st.PandaCast = chatScalar(b.Code)
+			st.StartedAt = live.StartClock(b.StartTime, 9)
 			st.State, st.Title, st.Category = live.StateLive, b.Title, b.Category
 			st.IsAdult, st.Cover, st.PasswordRequired = b.IsAdult, b.cover(), b.IsPw
 			if st.Avatar == "" {

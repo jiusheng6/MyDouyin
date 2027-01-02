@@ -18,6 +18,7 @@ import (
 
 	"douyin/internal/bili"
 	"douyin/internal/hub"
+	"douyin/internal/live"
 	"douyin/internal/media"
 )
 
@@ -1233,6 +1234,8 @@ func (b *biliMode) Comments(ctx context.Context, id, cursor string) (CommentPage
 		// Signed out, the box stays: posting asks to sign in first.
 		CanPost: p.PostBarred == "" || !b.service().LoggedIn(), Total: p.Total,
 	}
+	_, likesDynamics := b.service().(bili.DynamicCommentInteractions)
+	out.CanLike = commentType == 1 || likesDynamics
 	for _, c := range p.Items {
 		out.Items = append(out.Items, b.comment(c, ownerMID))
 	}
@@ -1952,19 +1955,21 @@ func openBiliLiveStream(ctx context.Context, scope *PlayScope, urls []string, op
 
 func (b *biliMode) playLive(ctx context.Context, scope *PlayScope, room int64, req PlayRequest) (PlaySession, error) {
 	svc := b.service()
-	pb, err := svc.LivePlayURL(ctx, room, adaptAtoi(req.Quality))
+	pb, err := bili.PlayLiveRoom(ctx, svc, room, adaptAtoi(req.Quality))
 	if err != nil {
 		return PlaySession{}, err
 	}
 	if pb.LiveStatus != 1 && len(pb.URLs) == 0 {
 		return PlaySession{}, ErrUnsupported("主播还没有开播")
 	}
-	u, _, err := openBiliLiveStream(ctx, scope, pb.URLs, media.StreamOptions{Headers: pb.MediaHeaders, Client: svc.MediaClient()})
+	u, picked, err := openBiliLiveStream(ctx, scope, pb.URLs, media.StreamOptions{Headers: pb.MediaHeaders, Client: svc.MediaClient()})
 	if err != nil {
 		return PlaySession{}, err
 	}
 	s := PlaySession{
-		ID: biliLiveKey(room), Title: pb.Title, Author: pb.UName, Subtitle: pb.AreaName,
+		ID: biliLiveKey(room), Title: pb.Title, Author: pb.UName, AuthorID: adaptID(pb.UID), Subtitle: pb.AreaName,
+		AuthorAvatar: b.e.ImageURL(ModeBili, pb.Face), WebURL: live.CanonicalURL(live.PlatformBili, strconv.FormatInt(room, 10)),
+		StreamHost: streamHost(pb.URLs[picked]), StreamProtocol: liveProtocol(pb.URLs[picked]),
 		Cover: b.e.ImageURL(ModeBili, pb.Face), IsLive: true, AspectRatio: 16.0 / 9,
 		StreamURL: u, StreamType: adaptStreamType(u),
 		Routes: []RouteRef{{ID: biliRouteParts, Name: "直播", Active: true}},

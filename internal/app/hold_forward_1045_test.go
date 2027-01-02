@@ -112,10 +112,10 @@ func TestBoostHold1045Key(t *testing.T) {
 	}
 	tvClickScrolled(t, a, tt, "修改按住临时倍速播放的快捷键")
 	tt.Frame()
-	tt.Key(0, ui.KeyU)
+	tt.Key(0, ui.KeyO)
 	tt.Frame()
-	if a.bound(actBoostHold).name != "U" {
-		t.Fatalf("U recorded: %q", a.bound(actBoostHold).name)
+	if a.bound(actBoostHold).name != "O" {
+		t.Fatalf("O recorded: %q", a.bound(actBoostHold).name)
 	}
 	a.settingsOpen = false
 	tt.Frame()
@@ -126,26 +126,26 @@ func TestBoostHold1045Key(t *testing.T) {
 	for _, mode := range []holdForward{holdBoost, holdSeek} {
 		a.holdForward = mode
 		start := vp.Position()
-		tt.KeyDown(ui.KeyU)
+		tt.KeyDown(ui.KeyO)
 		tt.Frame()
 		if !a.fwd.boosted || a.rate() != 3 || vp.rate() != 3 || !tt.HasText("3 倍速播放中 ▸▸") {
-			t.Fatalf("%s, U held: boosted %v rate %g player %g; texts %q", holdForwardLabels[mode], a.fwd.boosted, a.rate(), vp.rate(), tt.Texts())
+			t.Fatalf("%s, O held: boosted %v rate %g player %g; texts %q", holdForwardLabels[mode], a.fwd.boosted, a.rate(), vp.rate(), tt.Texts())
 		}
 		tt.Advance(time.Second)
 		if !a.fwd.boosted || vp.Position() != start {
-			t.Fatalf("%s, U held a second: boosted %v at %v; want no seek", holdForwardLabels[mode], a.fwd.boosted, vp.Position())
+			t.Fatalf("%s, O held a second: boosted %v at %v; want no seek", holdForwardLabels[mode], a.fwd.boosted, vp.Position())
 		}
-		tt.KeyUp(ui.KeyU)
+		tt.KeyUp(ui.KeyO)
 		tt.Frame()
 		if a.fwd.boosted || a.rate() != 1.5 || vp.rate() != 1.5 || tt.HasText("3 倍速播放中 ▸▸") || vp.Position() != start {
-			t.Fatalf("%s, U let go of: boosted %v rate %g player %g at %v", holdForwardLabels[mode], a.fwd.boosted, a.rate(), vp.rate(), vp.Position())
+			t.Fatalf("%s, O let go of: boosted %v rate %g player %g at %v", holdForwardLabels[mode], a.fwd.boosted, a.rate(), vp.rate(), vp.Position())
 		}
 	}
 
 	flushTestSettings(t, a)
 	next := &app{}
 	next.loadSettings(a.settingsFile)
-	if next.bound(actBoostHold).name != "U" {
+	if next.bound(actBoostHold).name != "O" {
 		t.Fatalf("read back: %q", next.bound(actBoostHold).name)
 	}
 
@@ -158,7 +158,7 @@ func TestBoostHold1045Key(t *testing.T) {
 	if len(a.bound(actBoostHold).combos) != 0 {
 		t.Fatalf("Backspace: %q", a.bound(actBoostHold).name)
 	}
-	a.bindKey(actBoostHold, 0, keyCombo{0, ui.KeyU})
+	a.bindKey(actBoostHold, 0, keyCombo{0, ui.KeyO})
 	tt.Frame()
 	tvClickScrolled(t, a, tt, "恢复默认")
 	tt.Frame()
@@ -167,12 +167,12 @@ func TestBoostHold1045Key(t *testing.T) {
 	if len(a.bound(actBoostHold).combos) != 0 {
 		t.Fatalf("恢复默认: %q", a.bound(actBoostHold).name)
 	}
-	tt.KeyDown(ui.KeyU)
+	tt.KeyDown(ui.KeyO)
 	tt.Frame()
 	if a.fwd.boosted || a.rate() != 1.5 {
-		t.Fatalf("U after 恢复默认: boosted %v rate %g", a.fwd.boosted, a.rate())
+		t.Fatalf("O after 恢复默认: boosted %v rate %g", a.fwd.boosted, a.rate())
 	}
-	tt.KeyUp(ui.KeyU)
+	tt.KeyUp(ui.KeyO)
 }
 
 // #1045: 长按前进键行为 sits in 设置 → 播放与弹幕 beside 长按前进倍速 and
@@ -243,15 +243,15 @@ func TestHoldForward1045BiliWindow(t *testing.T) {
 		t.Fatalf("→ held two steps in the window: at %v rate %g; texts %q", vp.Position(), bw.rate(), child.Texts())
 	}
 
-	a.bindKey(actBoostHold, 0, keyCombo{0, ui.KeyU})
-	child.KeyDown(ui.KeyU)
+	a.bindKey(actBoostHold, 0, keyCombo{0, ui.KeyO})
+	child.KeyDown(ui.KeyO)
 	child.Frame()
 	if bw.rate() != 2 || a.rate() != 1 {
-		t.Fatalf("U held in the window: window %g, main %g", bw.rate(), a.rate())
+		t.Fatalf("O held in the window: window %g, main %g", bw.rate(), a.rate())
 	}
-	child.KeyUp(ui.KeyU)
+	child.KeyUp(ui.KeyO)
 	child.Frame()
 	if bw.rate() != 1 || vp.Position() != time.Minute+8*time.Second {
-		t.Fatalf("U let go of in the window: %g at %v", bw.rate(), vp.Position())
+		t.Fatalf("O let go of in the window: %g at %v", bw.rate(), vp.Position())
 	}
 }

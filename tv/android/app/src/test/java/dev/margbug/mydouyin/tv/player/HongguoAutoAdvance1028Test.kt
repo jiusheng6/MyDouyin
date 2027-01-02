@@ -1,19 +1,30 @@
 package dev.margbug.mydouyin.tv.player
 
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import dev.margbug.mydouyin.tv.core.CoreClient
 import dev.margbug.mydouyin.tv.core.CoreEndpoint
 import dev.margbug.mydouyin.tv.core.CoreJson
+import dev.margbug.mydouyin.tv.core.Detail
 import dev.margbug.mydouyin.tv.core.Episode
 import dev.margbug.mydouyin.tv.core.MediaCard
 import dev.margbug.mydouyin.tv.core.Mode
 import dev.margbug.mydouyin.tv.core.PlayRequest
 import dev.margbug.mydouyin.tv.core.PlaySession
+import dev.margbug.mydouyin.tv.core.Route
+import dev.margbug.mydouyin.tv.remote.KeyInput
+import dev.margbug.mydouyin.tv.remote.RemoteKey
+import dev.margbug.mydouyin.tv.remote.RemoteState
+import dev.margbug.mydouyin.tv.ui.AppRoot
 import dev.margbug.mydouyin.tv.ui.AppViewModel
 import dev.margbug.mydouyin.tv.ui.CoreUi
+import dev.margbug.mydouyin.tv.ui.Load
+import dev.margbug.mydouyin.tv.ui.LocalIsTv
 import dev.margbug.mydouyin.tv.ui.SleepTimerPreset
+import dev.margbug.mydouyin.tv.ui.saveUiCapture
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -23,6 +34,7 @@ import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -33,11 +45,13 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowLooper
 
 /** 红果's auto-play to the next episode on a TV (#1028). */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], qualifiers = "w960dp-h540dp-land-television-xhdpi")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
 class HongguoAutoAdvance1028Test {
     @get:Rule val compose = createComposeRule()
     private val server = MockWebServer()
@@ -61,6 +75,10 @@ class HongguoAutoAdvance1028Test {
                 if (path.startsWith("/hg-ep-")) {
                     streams.await(10, TimeUnit.SECONDS)
                     return MockResponse().addHeader("Connection", "close").setResponseCode(404)
+                }
+                if (path == "/api/v1/modes/hongguo/detail") {
+                    val detail = Detail(card = drama, routes = listOf(Route("r0", episodes = (0 until 3).map { Episode(it, id = "ep-$it", title = "第${it + 1}集") })))
+                    return MockResponse().addHeader("Connection", "close").setBody(CoreJson.encodeToString(detail))
                 }
                 if (path != "/api/v1/play") return MockResponse().addHeader("Connection", "close").setResponseCode(404)
                 val req = CoreJson.decodeFromString<PlayRequest>(request.body.readUtf8())
@@ -141,6 +159,38 @@ class HongguoAutoAdvance1028Test {
         val overlay = shortStageOverlay(pb.session, vm.playbackQueue?.current?.id, pb.switching, pb.renderedFirstFrame, pb.error != null, pb.preserveSeriesFrame)
         assertEquals(ShortStageOverlay.SEAMLESS_LOADING, overlay)
         waitFor { "hg-ep-0" in closed }
+    }
+
+    /** #1989: an episode picked on the detail page goes on as one opened from the tabs does: the next one buffered, no chrome over it. */
+    @Test fun anEpisodePickedOnTheDetailPageGoesOnFromTheQueuedOneWithoutTheControls() {
+        compose.mainClock.autoAdvance = false
+        compose.setContent { CompositionLocalProvider(LocalIsTv provides true) { AppRoot(vm) } }
+        fun pass(ms: Long) = repeat((ms / 100).toInt()) { compose.mainClock.advanceTimeBy(100); ShadowLooper.idleMainLooper() }
+        fun titleShown() = compose.onAllNodesWithText(drama.title).fetchSemanticsNodes().isNotEmpty()
+        vm.openDetail(drama)
+        waitFor { vm.detail?.load is Load.Ready }
+        vm.playFromDetail(0, resume = true)
+        waitFor { vm.playback.session?.sessionId == "hg-ep-0" }
+        vm.playback.onFirstFrameRendered()
+        pass(5_000)
+        reachEndOfEpisode()
+        waitFor { vm.playback.session?.sessionId == "hg-ep-1" }
+        vm.playback.onFirstFrameRendered()
+        pass(1_000)
+        compose.saveUiCapture("1989-next-episode")
+        assertFalse("the controls came back over episode 2", titleShown())
+        assertEquals("/hg-ep-1.mp4", vm.playback.player!!.currentMediaItem!!.localConfiguration!!.uri.path)
+        waitFor { vm.playback.queuedUris.size == 2 }
+        assertEquals(listOf("/hg-ep-1.mp4", "/hg-ep-2.mp4"), vm.playback.queuedUris)
+        assertEquals("episode 2 was resolved once, ahead of time", 1, plays.count { it == 1 })
+
+        vm.onKey(KeyInput(RemoteKey.MENU))
+        pass(1_000)
+        compose.saveUiCapture("1989-menu")
+        assertTrue("菜单 still brings the controls", titleShown())
+        vm.onKey(KeyInput(RemoteKey.BACK))
+        vm.onKey(KeyInput(RemoteKey.BACK))
+        assertEquals(RemoteState.DetailSheet, vm.remote)
     }
 
     @Test fun anEndThatDoesNotGoOnTakesTheQueuedEpisodeOutOfThePlayer() {

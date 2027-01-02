@@ -60,6 +60,7 @@ type pluginHooks struct {
 	settingsSchema     resolvedHook
 	callAction         resolvedHook
 	reportPlayProgress resolvedHook
+	watchHistory       resolvedHook
 }
 
 type compiledPlugin struct {
@@ -150,6 +151,7 @@ var hookCaps = map[string][]string{
 	"settingsSchema":      {CapSettings},
 	"callAction":          {CapSettings},
 	"reportPlayProgress":  {CapPlayProgress},
+	"watchHistory":        {CapPlayProgress},
 }
 
 // capHooks lists what a declared capability calls. Without a required hook its
@@ -279,6 +281,7 @@ func resolveAllHooks(mod *moejs.Module) (pluginHooks, []string) {
 		settingsSchema:     hook("settingsSchema"),
 		callAction:         hook("callAction"),
 		reportPlayProgress: hook("reportPlayProgress"),
+		watchHistory:       hook("watchHistory"),
 	}
 	return hooks, exported
 }

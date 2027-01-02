@@ -39,7 +39,7 @@ final class LongPlayerViewController: UIViewController {
     private let router: AppRouting
     private var detail: MediaDetailData
     /// A finished download playing from disk or the core's local bundle: no /api/v1/play, no detail fetch.
-    private let offlineDownload: CoreDownloadItem?
+    private var offlineDownload: CoreDownloadItem?
 
     enum StageLayoutMode: Equatable {
         case portraitStacked
@@ -81,6 +81,7 @@ final class LongPlayerViewController: UIViewController {
     private var commentsHasMore = false
     private var commentsTotalCount = 0
     private var commentsCanPost: Bool?
+    private var commentsCanLike = false
     private var commentSortNewest = false
     private var commentReplyTarget: InlineReplyTarget?
     private var isPostingComment = false
@@ -349,6 +350,21 @@ final class LongPlayerViewController: UIViewController {
         ([.bili, .youtube, .douyin, .tiktok].contains(card.source) || !card.authorToken.isEmpty) && !card.authorId.isEmpty
     }
 
+    /// The live room playing as its own session tells it: a card made from a room's address names neither host nor title (#1944).
+    private var liveRoom: MediaCard? {
+        guard isLiveMode, let room = session?.card, room.id == card.id else { return nil }
+        return room
+    }
+
+    private var shownTitle: String { liveRoom.flatMap { $0.title.isEmpty ? nil : $0.title } ?? card.title }
+
+    /// The number a live room is found by on its site, "" where it goes by a name.
+    private var liveRoomNumber: String {
+        guard isLiveMode, [.live, .bili].contains(card.source), let number = card.id.split(separator: ":").dropFirst().first,
+              number.allSatisfy({ $0.isASCII && $0.isNumber }) else { return "" }
+        return String(number)
+    }
+
     private var displayedChapters: [ChapterMarkerItem] {
         if let chapters = session?.chapters, !chapters.isEmpty { return chapters }
         if store.usesMockData, card.source == .youtube {
@@ -400,6 +416,11 @@ final class LongPlayerViewController: UIViewController {
     }
 
     private var currentEpisodes: [EpisodeItem] {
+        if let item = offlineDownload {
+            return OfflineDownloadGroup.playableEpisodes(store.downloads, around: item).map { job in
+                EpisodeItem(index: job.episodeIndex, id: job.episodeId, title: OfflineDownloadGroup.episodeTitle(job), durationSec: 0, isCurrent: job.episodeIndex == episodeIndex, badge: "已下载")
+            }
+        }
         if let session, !session.episodes.isEmpty { return session.episodes }
         guard detail.routes.indices.contains(selectedRouteIndex) else {
             return detail.routes.first?.episodes ?? []
@@ -2260,7 +2281,7 @@ final class LongPlayerViewController: UIViewController {
     // MARK: - Stage Content Refresh
 
     private func refreshStageContent() {
-        stageTitleLabel.text = card.source.player.hidesTitle ? "" : card.title
+        stageTitleLabel.text = card.source.player.hidesTitle ? "" : shownTitle
         applyScrubberStyle()
         airPlayButton.activeTintColor = accentColor
         airPlayButton.isHidden = useGrid
@@ -2278,9 +2299,8 @@ final class LongPlayerViewController: UIViewController {
             scrubRow.isHidden = true
             timeLabel.text = "LIVE · 实时直连"
         } else {
-            let epTitle = currentEpisodes.indices.contains(episodeIndex)
-                ? currentEpisodes[episodeIndex].title
-                : "第\(episodeIndex + 1)集"
+            let epTitle = currentEpisodes.first(where: { $0.index == episodeIndex })?.title
+                ?? "第\(episodeIndex + 1)集"
             stageEpisodePill.configure(text: epTitle, fill: UIColor(white: 1.0, alpha: 0.18), ink: .white)
             stageEpisodePill.isHidden = (!isFullscreen && currentStageLayoutMode != .landscapeSplit) || currentEpisodes.count <= 1
             liveGridButton.isHidden = true
@@ -2596,7 +2616,14 @@ final class LongPlayerViewController: UIViewController {
             self?.rebuildMoreMenu()
         })
 
-        if !isLiveMode {
+        if isLiveMode {
+            actions.append(UIAction(title: "直播信息", image: UIImage(systemName: "info.circle")) { [weak self] _ in
+                guard let self else { return }
+                LiveStreamInfoViewController.present(
+                    engine: self.engine, style: self.store.settings.appearance.resolvedInterfaceStyle, from: self
+                )
+            })
+        } else {
             let speeds: [Float] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0]
             let speedItems = speeds.map { rate in
                 UIAction(title: PlaybackMath.rateLabel(rate), state: abs(playbackSpeed - rate) < 0.05 ? .on : .off) { [weak self] _ in
@@ -2647,12 +2674,13 @@ final class LongPlayerViewController: UIViewController {
             })
 
             actions.append(UIAction(
-                title: store.settings.autoplayNext ? "关闭自动连播" : "开启自动连播",
+                title: store.settings.autoplaysNext(in: card.source) ? "关闭自动连播" : "开启自动连播",
                 image: UIImage(systemName: compatSymbol("play.square.stack", fallback: "rectangle.stack.badge.play"))
             ) { [weak self] _ in
                 guard let self else { return }
-                self.store.settings.autoplayNext.toggle()
-                ToastPresenter.show(self.store.settings.autoplayNext ? "已开启自动连播下一集" : "已关闭自动连播", in: self)
+                let on = !self.store.settings.autoplaysNext(in: self.card.source)
+                self.store.settings.setAutoplaysNext(on, in: self.card.source)
+                ToastPresenter.show(on ? "已开启自动连播下一集" : "已关闭自动连播", in: self)
                 self.rebuildMoreMenu()
             })
 
@@ -2693,7 +2721,7 @@ final class LongPlayerViewController: UIViewController {
         }
 
         actions.append(UIAction(
-            title: "分享视频",
+            title: isLiveMode ? "分享直播间" : "分享视频",
             image: UIImage(systemName: "square.and.arrow.up")
         ) { [weak self] _ in
             guard let self else { return }
@@ -2960,7 +2988,7 @@ final class LongPlayerViewController: UIViewController {
             titleAttr.append(NSAttributedString(string: " "))
         }
         titleAttr.append(NSAttributedString(
-            string: titleTranslation.flatMap { $0.original == card.title && !$0.showsOriginal && store.settings.autoTranslates(card.source) ? $0.chinese : nil } ?? card.title,
+            string: titleTranslation.flatMap { $0.original == card.title && !$0.showsOriginal && store.settings.autoTranslates(card.source) ? $0.chinese : nil } ?? shownTitle,
             attributes: [
                 .font: UIFont.systemFont(ofSize: 16.5 * textScale, weight: .semibold),
                 .foregroundColor: Theme.textPrimary,
@@ -3416,7 +3444,7 @@ final class LongPlayerViewController: UIViewController {
         authorControl.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         authorControl.addTarget(self, action: #selector(didTapCreatorRow), for: .touchUpInside)
 
-        let displayName = card.author.isEmpty ? (detail.studioName.isEmpty ? card.source.label : detail.studioName) : card.author
+        let displayName = liveRoom.flatMap { $0.author.isEmpty ? nil : $0.author } ?? (card.author.isEmpty ? (detail.studioName.isEmpty ? card.source.label : detail.studioName) : card.author)
         let avatar = AvatarBadgeView()
         avatar.isUserInteractionEnabled = false
         avatar.configure(
@@ -3442,7 +3470,7 @@ final class LongPlayerViewController: UIViewController {
         if !fansText.isEmpty || !videosText.isEmpty {
             authorMetaText = [fansText, videosText].filter { !$0.isEmpty }.joined(separator: "  ")
         } else if isLiveMode {
-            authorMetaText = [card.categoryTag, card.viewerCountText].filter { !$0.isEmpty }.joined(separator: " · ")
+            authorMetaText = [liveRoomNumber.isEmpty ? "" : "房间号 \(liveRoomNumber)", card.categoryTag, card.viewerCountText].filter { !$0.isEmpty }.joined(separator: " · ")
         } else {
             authorMetaText = detail.seriesMeta
         }
@@ -4119,7 +4147,7 @@ final class LongPlayerViewController: UIViewController {
                 self?.setInlineReplyTarget(InlineReplyTarget(root: item, replyTo: nil))
             }
         }
-        row.onLike = { [weak self] in self?.toggleCommentLike(item.id) }
+        if commentsCanLike { row.onLike = { [weak self] in self?.toggleCommentLike(item.id) } }
         autoTranslate(item.id, item.text, translatable: item.translatable)
         row.translation = commentTranslations.byId[item.id]
         row.onTranslate = { [weak self] in self?.toggleTranslation(item.id, text: item.text) }
@@ -4169,8 +4197,10 @@ final class LongPlayerViewController: UIViewController {
                         self?.setInlineReplyTarget(InlineReplyTarget(root: item, replyTo: reply))
                     }
                 }
-                replyRow.onLike = { [weak self] in
-                    self?.toggleReplyLike(parentId: item.id, replyId: reply.id)
+                if commentsCanLike {
+                    replyRow.onLike = { [weak self] in
+                        self?.toggleReplyLike(parentId: item.id, replyId: reply.id)
+                    }
                 }
                 autoTranslate(reply.id, reply.text, translatable: reply.translatable)
                 replyRow.translation = commentTranslations.byId[reply.id]
@@ -4404,7 +4434,7 @@ final class LongPlayerViewController: UIViewController {
         let target = card
         Task { [weak self] in
             do {
-                try await repository.likeComment(on: target, episodeId: nil, commentId: id, like: liked)
+                try await repository.likeComment(on: target, episodeId: nil, commentId: id, like: liked, reply: false)
             } catch {
                 guard let self, self.card == target else { return }
                 self.setCommentLike(id, liked: before.liked, count: before.likeCount)
@@ -4430,7 +4460,7 @@ final class LongPlayerViewController: UIViewController {
         let target = card
         Task { [weak self] in
             do {
-                try await repository.likeComment(on: target, episodeId: nil, commentId: replyId, like: liked)
+                try await repository.likeComment(on: target, episodeId: nil, commentId: replyId, like: liked, reply: true)
             } catch {
                 guard let self, self.card == target else { return }
                 self.setReplyLike(parentId: parentId, replyId: replyId, liked: before.liked, count: before.likeCount)
@@ -4674,6 +4704,20 @@ final class LongPlayerViewController: UIViewController {
 
     private func playEpisode(_ index: Int) {
         guard let episode = currentEpisodes.first(where: { $0.index == index }) else { return }
+        if let item = offlineDownload {
+            guard let job = OfflineDownloadGroup.playableEpisodes(store.downloads, around: item).first(where: { $0.episodeIndex == index }),
+                  let repository = store.coreRepository else { return }
+            offlineDownload = job
+            card = repository.offlineCard(job)
+            episodeIndex = job.episodeIndex
+            resetPortraitCollapseProgress()
+            startStream()
+            refreshStageContent()
+            refreshPortraitTabTitles()
+            updatePortraitStageHeight(for: view.bounds.size, animated: true)
+            rebuildInfoTab()
+            return
+        }
         episodeIndex = index
         resetPortraitCollapseProgress()
         engine.reopen({ $0.episodeIndex = index; $0.episodeId = episode.id }, keepPosition: false)
@@ -4701,7 +4745,7 @@ final class LongPlayerViewController: UIViewController {
             playEpisode(next.index)
             return next
         }
-        guard let next = nextSeasonEpisode else { return nil }
+        guard offlineDownload == nil, let next = nextSeasonEpisode else { return nil }
         playSeasonEpisode(next)
         return next
     }
@@ -4929,9 +4973,11 @@ final class LongPlayerViewController: UIViewController {
     }
 
     func playbackEnded() {
-        guard !isLiveMode, store.settings.autoplayNext else { return }
+        guard !isLiveMode, store.settings.autoplaysNext(in: card.source) else { return }
         if let next = playNextEpisode() {
             ToastPresenter.show("自动连播：\(next.title)", in: self)
+        } else if offlineDownload != nil {
+            return
         } else if let next = session?.nextCard {
             switchToCard(next)
         } else if card.source == .bili || card.source == .youtube, queue.current == card,
@@ -4956,6 +5002,7 @@ final class LongPlayerViewController: UIViewController {
         commentsHasMore = false
         commentsTotalCount = 0
         commentsCanPost = nil
+        commentsCanLike = false
         commentReplyTarget = nil
         resetInlineReplyState()
         commentsError = nil
@@ -5026,7 +5073,7 @@ final class LongPlayerViewController: UIViewController {
     }
 
     private func loadCommentsIfNeeded() {
-        guard !isLiveMode, let repository = store.coreRepository, commentsLoadedFor != card.id, !isLoadingComments else { return }
+        guard offlineDownload == nil, !isLiveMode, let repository = store.coreRepository, commentsLoadedFor != card.id, !isLoadingComments else { return }
         fetchCommentsPage(repository: repository, reset: true)
         loadCommentEmotes()
     }
@@ -5055,6 +5102,7 @@ final class LongPlayerViewController: UIViewController {
                     self.resetInlineReplyState()
                     self.comments = page.items
                     self.commentsCanPost = page.canPost
+                    self.commentsCanLike = page.canLike
                     if page.totalCount > 0 { self.commentsTotalCount = page.totalCount }
                 } else {
                     let known = Set(self.comments.map(\.id))
@@ -5390,9 +5438,14 @@ final class LongPlayerViewController: UIViewController {
         }
     }
 
+    /// Of a live room its address alone, which opens as it is where it is pasted (#1944).
+    var shareText: String {
+        let address = liveRoom == nil ? "" : session?.webURL ?? ""
+        return address.isEmpty ? "\(shownTitle) · \(card.author) (\(card.source.label))" : address
+    }
+
     private func shareCurrentMedia(from sourceView: UIView) {
-        let text = "\(card.title) · \(card.author) (\(card.source.label))"
-        let activity = UIActivityViewController(activityItems: [text], applicationActivities: nil)
+        let activity = UIActivityViewController(activityItems: [shareText], applicationActivities: nil)
         activity.popoverPresentationController?.sourceView = sourceView
         activity.popoverPresentationController?.sourceRect = sourceView.bounds
         present(activity, animated: true)
@@ -5771,6 +5824,7 @@ final class LongPlayerViewController: UIViewController {
         commentsHasMore = false
         commentsTotalCount = 0
         commentsCanPost = nil
+        commentsCanLike = false
         commentReplyTarget = nil
         resetInlineReplyState()
         commentsError = nil
@@ -6202,7 +6256,10 @@ final class LongPlayerViewController: UIViewController {
     }
 
     @objc private func didTapCreatorRow() {
-        if supportsCreatorProfile {
+        // Of the platforms in 聚合直播, B站 alone has the host's page in the app.
+        if let host = liveRoom, card.source == .bili || card.id.hasPrefix("bilibili:"), !host.authorId.isEmpty {
+            router.openCreator(authorId: host.authorId, name: host.author, source: .bili, from: self)
+        } else if supportsCreatorProfile {
             router.openCreator(of: card, from: self)
         } else {
             didTapToggleDescription()

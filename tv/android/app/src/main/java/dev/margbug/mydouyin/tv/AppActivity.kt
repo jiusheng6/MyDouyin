@@ -280,6 +280,7 @@ class AppActivity : ComponentActivity() {
     }
 
     /** Every key passes the remote state machine first; what it does not consume goes to Compose focus. */
+    @android.annotation.SuppressLint("RestrictedApi") // Public Activity override, restricted by AndroidX Core.
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val code = event.keyCode
         if (!isTv && event.action == KeyEvent.ACTION_DOWN && isTvPromotionKey(code)) {

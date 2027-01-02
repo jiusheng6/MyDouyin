@@ -2,7 +2,7 @@ package dev.margbug.mydouyin.tv.ui
 
 import android.content.Context
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.lifecycle.viewModelScope
 import dev.margbug.mydouyin.tv.core.CoreEndpoint

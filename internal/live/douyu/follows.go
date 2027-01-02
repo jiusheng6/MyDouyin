@@ -55,6 +55,7 @@ func (c *Client) fetchFollowedLiveOnce(ctx context.Context) ([]live.RoomStatus, 
 				Cover      string  `json:"room_src"`
 				Category   string  `json:"game_name"`
 				ShowStatus flexInt `json:"show_status"`
+				ShowTime   flexInt `json:"show_time"`
 				VideoLoop  flexInt `json:"videoLoop"`
 			} `json:"list"`
 		} `json:"data"`
@@ -86,6 +87,7 @@ func (c *Client) fetchFollowedLiveOnce(ctx context.Context) ([]live.RoomStatus, 
 			Cover:      it.Cover,
 			Avatar:     it.Avatar,
 			State:      live.StateLive,
+			StartedAt:  live.StartUnix(int64(it.ShowTime)),
 			CheckedAt:  now,
 		})
 	}

@@ -325,6 +325,7 @@ type SeasonEpisode struct {
 	Title    string
 	Cover    string
 	Duration time.Duration
+	PubDate  time.Time // zero when B站 does not say
 }
 
 // Season represents a Bilibili UGC collection (ugc_season).
@@ -642,7 +643,8 @@ type LiveRoom struct {
 	AreaName       string
 	ParentAreaName string
 	Online         int64
-	LiveStatus     int // 0=offline, 1=live, 2=round/replay
+	LiveStatus     int    // 0=offline, 1=live, 2=round/replay
+	LiveTime       string // when it went on air, 2026-12-31 11:43:32 in Beijing
 }
 
 // LiveRoomBaseInfo holds batch room status and metadata returned by
@@ -658,6 +660,7 @@ type LiveRoomBaseInfo struct {
 	ParentAreaName string
 	Online         int64
 	LiveStatus     int    // 1=live, 2=round/replay, 0=offline
+	LiveTime       string // as LiveRoom's
 	Status         string // "live", "replay", or "offline"
 }
 
@@ -675,6 +678,7 @@ type LiveFormat struct {
 // LivePlayback holds resolved HLS/stream URLs for a live room.
 type LivePlayback struct {
 	RoomID          int64
+	UID             int64
 	Title           string
 	UName           string
 	Face            string
@@ -833,6 +837,14 @@ type CollectionService interface {
 	Service
 	CollectedFolders(ctx context.Context) ([]Collection, error)
 	CollectionVideos(ctx context.Context, collection Collection) (Collection, []Video, error)
+}
+
+// SeasonSubscriptionService is 订阅合集: the 合集 a video is in, kept among
+// what CollectedFolders lists.
+type SeasonSubscriptionService interface {
+	// SeasonSubscribed reports whether the account subscribes to the 合集 bvid is in.
+	SeasonSubscribed(ctx context.Context, bvid string) (bool, error)
+	SubscribeSeason(ctx context.Context, seasonID int64, on bool) error
 }
 
 // SpaceCollectionService lists what an uploader groups their videos in: 合集,

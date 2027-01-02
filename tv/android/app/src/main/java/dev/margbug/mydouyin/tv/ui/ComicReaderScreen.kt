@@ -364,7 +364,7 @@ private fun PhoneWebtoonReader(
         }
     }
 
-    BoxWithConstraints(
+    Box(
         Modifier
             .fillMaxSize()
             .clipToBounds()
@@ -531,7 +531,7 @@ private fun PhonePagedComicReader(
                 .crossfade(false)
                 .build()
         }
-        BoxWithConstraints(
+        Box(
             Modifier
                 .fillMaxSize()
                 .clipToBounds()

@@ -60,9 +60,10 @@ func init() {
 	enText["匿名观看中，可搜索主播或粘贴直播间链接添加本地关注"] = "Watching as a guest. Search for a streamer or paste a room link to follow locally."
 	enText["匿名观看时弹幕只读"] = "Chat is read-only in guest mode"
 	enText["匿名观看时无法完成抖音登录或验证"] = "Douyin sign-in and verification are unavailable in guest mode"
-	enText["七平台直播状态"] = "Seven-platform live account status"
-	enText["使用此账号获取直播流，弹幕只读，关注请在本地添加"] = "Streams use this account. Chat is read-only. Add follows locally."
-	enText["Twitch 和 SOOP 请搜索主播或粘贴直播间链接添加本地关注"] = "For Twitch and SOOP, search for a streamer or paste a room link to follow locally."
+	enText["使用此账号播放，自动显示已关注的开播主播，弹幕只读"] = "Streams and live follows use this account. Chat is read-only."
+	enText["平台只向已登录并完成成人认证的账号列出 19+ 直播，请在「账号」里登录后刷新"] = "This platform lists 19+ rooms only for signed-in, age-verified accounts. Sign in under Accounts, then refresh."
+	enText["SOOP 登录已过期，请重新登录"] = "Your SOOP sign-in has expired. Sign in again."
+	enText["Twitch 登录已过期，请重新登录"] = "Your Twitch sign-in has expired. Sign in again."
 	enText["缺少有效的 auth-token"] = "A valid auth-token is required"
 	enText["缺少有效的 AuthTicket"] = "A valid AuthTicket is required"
 }

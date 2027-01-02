@@ -34,6 +34,7 @@ final class PhotoNoteViewController: UIViewController {
     private var comments = CommentsState()
     /// The first comment page's `canPost`; nil until it arrives.
     private var serverCanPost: Bool?
+    private var commentsCanLike = false
     private var emotePackages: [EmotePackageItem] = []
     private var emoteTable: [String: URL] = [:]
     private var replyTarget: ReplyTarget?
@@ -658,7 +659,7 @@ final class PhotoNoteViewController: UIViewController {
                 self.comments.nextCursor = page.nextCursor
                 self.comments.hasMore = page.hasMore && !page.nextCursor.isEmpty
                 if page.totalCount > 0 { self.social.commentCount = page.totalCount }
-                if reset { self.serverCanPost = page.canPost }
+                if reset { (self.serverCanPost, self.commentsCanLike) = (page.canPost, page.canLike) }
                 self.comments.isLoading = false
                 self.comments.loadedOnce = true
                 if reset {
@@ -728,7 +729,7 @@ final class PhotoNoteViewController: UIViewController {
         let target = ReplyTarget(parentId: item.id, replyId: nil, name: item.author)
         row.onReply = { [weak self] in self?.beginCompose(target) }
         row.onTap = { [weak self] in self?.beginCompose(target) }
-        row.onLike = { [weak self] in self?.toggleCommentLike(item.id, replyId: nil) }
+        if commentsCanLike { row.onLike = { [weak self] in self?.toggleCommentLike(item.id, replyId: nil) } }
         row.onOpenImage = { [weak self] index in
             self?.present(ImageGalleryViewController(urls: item.imageURLs, startIndex: index), animated: true)
         }
@@ -742,7 +743,7 @@ final class PhotoNoteViewController: UIViewController {
             let replyTarget = ReplyTarget(parentId: item.id, replyId: reply.id, name: reply.author)
             replyRow.onReply = { [weak self] in self?.beginCompose(replyTarget) }
             replyRow.onTap = { [weak self] in self?.beginCompose(replyTarget) }
-            replyRow.onLike = { [weak self] in self?.toggleCommentLike(item.id, replyId: reply.id) }
+            if commentsCanLike { replyRow.onLike = { [weak self] in self?.toggleCommentLike(item.id, replyId: reply.id) } }
             replyRow.onOpenImage = { [weak self] index in
                 self?.present(ImageGalleryViewController(urls: reply.imageURLs, startIndex: index), animated: true)
             }
@@ -830,7 +831,7 @@ final class PhotoNoteViewController: UIViewController {
         let note = card
         Task { [weak self] in
             do {
-                try await repository.likeComment(on: note, episodeId: nil, commentId: targetId, like: liked)
+                try await repository.likeComment(on: note, episodeId: nil, commentId: targetId, like: liked, reply: replyId != nil)
             } catch {
                 guard let self, let i = self.comments.items.firstIndex(where: { $0.id == commentId }) else { return }
                 self.comments.items[i] = before

@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -1401,7 +1402,7 @@ func TestSelf(t *testing.T) {
 	}
 	want := User{ID: "MS4wLjAB", Name: "我", Signature: "签名", UID: "42", Handle: "me_1", Place: "上海",
 		Following: 3, Followers: 12, Liked: 45, Works: 7, Saves: 19}
-	if u != want || (*reqs)[0].URL.Path != "/aweme/v1/web/user/profile/self/" {
+	if !reflect.DeepEqual(u, want) || (*reqs)[0].URL.Path != "/aweme/v1/web/user/profile/self/" {
 		t.Fatalf("Self = %+v from %s", u, (*reqs)[0].URL)
 	}
 	body = `{"status_code":0,"user":{}}`

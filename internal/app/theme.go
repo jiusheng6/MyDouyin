@@ -208,6 +208,10 @@ func glassLook() glass.Glass {
 	return glass.Glass{Tint: onOff(pal.dark, ui.RGBA(30, 33, 44, 0.62), ui.RGBA(255, 255, 255, 0.62))}
 }
 
+// meta is the ink of small facts worth reading, as a video's counts and publish
+// time: under text, over muted. faint is too light for them (#1970).
+func (p palette) meta() ui.Color { return p.text.Alpha(0.74) }
+
 func (a *app) paletteFor(dark bool, mode appMode) palette {
 	if mode.isPlugin() {
 		p := onOff(dark, darkPal, lightPal)
@@ -219,7 +223,11 @@ func (a *app) paletteFor(dark bool, mode appMode) palette {
 		}
 		return p
 	}
-	return paletteFor(dark, mode)
+	p := paletteFor(dark, mode)
+	if hex := a.modeAccents[mode.String()]; hex != "" {
+		p.accent = ui.Hex(hex)
+	}
+	return p
 }
 
 // normalizePluginTheme normalizes a per-plugin theme override to "light",
@@ -287,18 +295,14 @@ func (a *app) setPluginTheme(id, theme string) {
 }
 
 // effectiveThemeFor returns the effective theme preference ("dark", "light",
-// or "" for follow system) for mode: a plugin's own override takes precedence
-// over the global theme without mutating a.orbit.theme.
+// or "" for follow system) for mode: its own override takes precedence over
+// the global theme without mutating a.orbit.theme.
 func (a *app) effectiveThemeFor(mode appMode) string {
 	if a == nil {
 		return ""
 	}
-	if mode.isPlugin() {
-		if id := a.resolvePluginID(mode); id != "" {
-			if override := a.pluginTheme(id); override != "" {
-				return override
-			}
-		}
+	if override := a.ownTheme(mode); override != "" {
+		return override
 	}
 	return a.orbit.theme
 }
@@ -397,15 +401,18 @@ func (a *app) toggleOrbitTheme() {
 	a.applyThemeSource()
 }
 
-// toggleEffectiveTheme toggles the active plugin's override when the current
-// plugin has one set (keeping global a.orbit.theme untouched), and otherwise
-// toggles the global theme.
+// toggleEffectiveTheme toggles the active mode's override when it has one set
+// (keeping global a.orbit.theme untouched), and otherwise toggles the global
+// theme.
 func (a *app) toggleEffectiveTheme() {
-	if a.mode.isPlugin() {
-		if id := a.resolvePluginID(a.mode); id != "" && a.pluginTheme(id) != "" {
-			a.setPluginTheme(id, onOff(a.effectiveIsDark(), "light", "dark"))
-			return
-		}
+	if a.ownTheme(a.mode) == "" {
+		a.toggleOrbitTheme()
+		return
 	}
-	a.toggleOrbitTheme()
+	next := onOff(a.effectiveIsDark(), "light", "dark")
+	if a.mode.isPlugin() {
+		a.setPluginTheme(a.resolvePluginID(a.mode), next)
+	} else {
+		a.setModeTheme(a.mode, next)
+	}
 }

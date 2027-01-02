@@ -184,12 +184,12 @@ func livePandaTab(c *ui.Context, key, label string, active bool, selectTab func(
 // platform onto a row by itself or truncate PandaLive in a compact window.
 func (a *app) livePlatformTabs(c *ui.Context, l *liveApp) {
 	platforms := append([]livepkg.Platform{""}, a.liveShownPlatforms()...)
-	total := len(platforms)
+	total := len(platforms) + 1 // the switches end the last row
 	rows := (total + 3) / 4
 	for row, first := 0, 0; row < rows; row++ {
 		count := (total - first + rows - row - 1) / (rows - row)
 		ui.Row(c.Key(fmt.Sprintf("live-platforms-%d", row))).Gap(4).Children(func() {
-			for _, p := range platforms[first : first+count] {
+			for _, p := range platforms[first:min(first+count, len(platforms))] {
 				key, label := "pf:"+string(p), livePlatformLabel(p)
 				if p == "" {
 					key, label = "pf:all", "全平台"
@@ -200,6 +200,9 @@ func (a *app) livePlatformTabs(c *ui.Context, l *liveApp) {
 					}
 				})
 			}
+			if row == rows-1 {
+				a.livePlatformSwitches(c, l)
+			}
 		})
 		first += count
 	}
@@ -207,10 +210,8 @@ func (a *app) livePlatformTabs(c *ui.Context, l *liveApp) {
 
 // liveShownPlatforms are the platforms not hidden in the mode's dock settings.
 func (a *app) liveShownPlatforms() []livepkg.Platform {
-	hidden := a.modeDockLayout(modeLive, modeDockCatalogs[modeLive])
-	return slices.DeleteFunc(slices.Clone(liveFilterPlatforms), func(p livepkg.Platform) bool {
-		return hidden.isHidden(livePlatformDockID(p), nil)
-	})
+	off := a.livePlatformsOff()
+	return slices.DeleteFunc(slices.Clone(liveFilterPlatforms), func(p livepkg.Platform) bool { return slices.Contains(off, p) })
 }
 
 func (a *app) liveListControls(c *ui.Context, l *liveApp) {

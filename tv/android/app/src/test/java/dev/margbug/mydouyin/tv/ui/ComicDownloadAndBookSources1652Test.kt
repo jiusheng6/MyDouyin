@@ -64,10 +64,12 @@ class ComicDownloadAndBookSources1652Test {
     }
 
     @Test fun bookSourcesImportTurnOffAndDelete() {
+        val sheetReady = java.util.concurrent.CountDownLatch(1)
         var sources = emptyList<FanqieSource>()
         core.route = { req, body ->
             val path = req.requestUrl!!.encodedPath
             if (!path.startsWith("/api/v1/fanqie/sources")) null else {
+                check(sheetReady.await(10, java.util.concurrent.TimeUnit.SECONDS))
                 var added = 0
                 when (req.method) {
                     "POST" -> { assertTrue(body, "https://books.example/s.json" in body); added = 1; sources = listOf(FanqieSource("demo", "演示书源", "https://books.example", true, true)) }
@@ -81,6 +83,8 @@ class ComicDownloadAndBookSources1652Test {
         val client = core.readyVm(Mode.FANQIE).client!!
         compose.setContent { FanqieSourcesSheet(client) {} }
         fun shown(text: String) = compose.onAllNodes(hasText(text)).fetchSemanticsNodes().isNotEmpty()
+        compose.onNodeWithText("请稍候").assertExists()
+        sheetReady.countDown()
         core.await { shown("还没有自定义书源") }
         compose.onNode(hasSetTextAction()).performTextInput("https://books.example/s.json")
         compose.onNodeWithText("导入").performClick()

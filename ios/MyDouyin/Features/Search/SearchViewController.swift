@@ -114,6 +114,8 @@ final class SearchViewController: UIViewController, SystemNavigationBarHiding {
     private var sections: [SearchSection] = []
     private var hotByMode: [ModeID: [String]] = [:]
     private var hotLoading: Set<ModeID> = []
+    /// 隐藏搜索热搜 (#1956).
+    private lazy var hidesHot = store.settings.hidesHotSearch
     private var suggestions: [String] = []
     /// The query whose results (or failure) are on screen.
     private var submittedQuery = ""
@@ -172,10 +174,11 @@ final class SearchViewController: UIViewController, SystemNavigationBarHiding {
 
         setupSearchHeader()
         setupCollectionView()
+        target = defaultTarget // the platform may have changed since the app opened
         updateTargetControls()
         updateResultTabControls()
         rebuildSections()
-        loadHot(for: [target.mode ?? store.activeMode])
+        loadHot(for: target.mode.map { [$0] } ?? platformModes.filter(hasHotSearch))
 
         observeUserInterfaceStyleChange { vc in
             vc.updateSearchPillChrome(focused: vc.searchTextField.isFirstResponder)
@@ -401,6 +404,11 @@ final class SearchViewController: UIViewController, SystemNavigationBarHiding {
     /// declaring `search`), in the app's group order.
     private var platformModes: [ModeID] {
         store.visibleGroups.flatMap { store.visibleModes(in: $0) }.filter(\.supportsSearch)
+    }
+
+    /// 搜索默认范围 (#2026); 全部 on a platform without a search.
+    private var defaultTarget: SearchTarget {
+        store.settings.searchScope == .all || !platformModes.contains(store.activeMode) ? .all : .platform(store.activeMode)
     }
 
     private func hasHotSearch(_ mode: ModeID) -> Bool {
@@ -998,6 +1006,7 @@ final class SearchViewController: UIViewController, SystemNavigationBarHiding {
         func items(_ mode: ModeID, limit: Int) -> [HotTrendItem] {
             (hotByMode[mode] ?? []).prefix(limit).enumerated().map { HotTrendItem(rank: $0 + 1, keyword: $1, mode: mode) }
         }
+        if hidesHot { return [] }
         switch target {
         case .platform(let mode):
             let list = items(mode, limit: .max)
@@ -1031,6 +1040,7 @@ final class SearchViewController: UIViewController, SystemNavigationBarHiding {
     /// Each platform's hot keywords, and the recent queries, from GET /api/v1/search/suggest with q="";
     /// a platform loads once per screen, all of them in parallel.
     private func loadHot(for modes: [ModeID]) {
+        guard !hidesHot else { return loadRecent() }
         let wanted = modes.filter { hotByMode[$0] == nil && !hotLoading.contains($0) }
         guard !wanted.isEmpty else { return }
         hotLoading.formUnion(wanted)
@@ -1050,6 +1060,16 @@ final class SearchViewController: UIViewController, SystemNavigationBarHiding {
                     self.rebuildSections()
                 }
             }
+        }
+    }
+
+    /// The recent queries alone: 聚合直播 has no hot list for the core to go and fetch.
+    private func loadRecent() {
+        guard !store.usesMockData else { return }
+        Task { [weak self] in
+            guard let self, let reply = try? await self.store.client().suggest(query: "", mode: .live) else { return }
+            self.store.updateRecentSearches(reply.recent)
+            if self.currentQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { self.rebuildSections() }
         }
     }
 
@@ -1222,6 +1242,18 @@ final class SearchViewController: UIViewController, SystemNavigationBarHiding {
         applyQuery(trimmed, commitRecent: true)
     }
 
+    /// Search come to from another tab starts blank (#1954) and in 搜索默认范围. A page opened from the results still
+    /// covers them, and going back from it finds them as they were.
+    func startClean() {
+        guard isViewLoaded, navigationController?.topViewController === self else { return }
+        selectTarget(defaultTarget, search: false)
+        guard !currentQuery.isEmpty else { return }
+        suggestTask?.cancel()
+        suggestions = []
+        didTapClear()
+        collectionView.setContentOffset(.zero, animated: false)
+    }
+
     /// Starts over on `card`'s platform with its related searches: a chip each, the first in the empty box.
     func offerSearches(relatedTo card: MediaCard) {
         loadViewIfNeeded()
@@ -1285,6 +1317,11 @@ final class SearchViewController: UIViewController, SystemNavigationBarHiding {
 
     /// Hiding a platform or installing a plugin changes the chips, and may add or drop AI 找片.
     @objc private func handleSettingsDidChange() {
+        if hidesHot != store.settings.hidesHotSearch {
+            hidesHot = store.settings.hidesHotSearch
+            loadHot(for: target.mode.map { [$0] } ?? platformModes.filter(hasHotSearch))
+            rebuildSections()
+        }
         let chips = platformStack.arrangedSubviews.count
         let hadAI = !aiControl.isHidden
         guard chips != platformModes.count + 1 || hadAI != offersAISearch(target) else { return }

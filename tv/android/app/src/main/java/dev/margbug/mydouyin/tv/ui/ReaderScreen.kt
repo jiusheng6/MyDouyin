@@ -148,15 +148,17 @@ fun ReaderScreen(vm: AppViewModel, state: RemoteState.Reader) {
                 is Load.Failed -> Hint(
                     text = "没打开：${load.error.message}\n按 OK 重试，返回键退出",
                 )
-                is Load.Ready -> ChapterReader(
-                    vm = vm,
-                    r = r,
-                    ch = load.value,
-                    paperTheme = paperTheme,
-                    overlayOpen = state.overlay != ReaderOverlay.NONE,
-                    spoken = voice?.state?.paragraphIndex ?: -1,
-                    highlight = accentOf(Mode.FANQIE, vm.modeInfo(Mode.FANQIE), paperTheme.isDarkPaper).copy(alpha = 0.16f),
-                )
+                is Load.Ready -> OwnTextSize {
+                    ChapterReader(
+                        vm = vm,
+                        r = r,
+                        ch = load.value,
+                        paperTheme = paperTheme,
+                        overlayOpen = state.overlay != ReaderOverlay.NONE,
+                        spoken = voice?.state?.paragraphIndex ?: -1,
+                        highlight = accentOf(Mode.FANQIE, vm.modeInfo(Mode.FANQIE), paperTheme.isDarkPaper).copy(alpha = 0.16f),
+                    )
+                }
             }
             when (state.overlay) {
                 ReaderOverlay.MENU -> ReaderMenu(vm, r.chapter.valueOrNull, voice)

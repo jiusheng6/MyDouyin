@@ -5,7 +5,6 @@ import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.test.SemanticsNodeInteraction
-import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasText
@@ -100,7 +99,7 @@ class PhoneOverlay1120Test {
     }
 
     /** The brightest channel of [node]'s pixels: white at full strength is near 255, faded far below. */
-    private fun brightest(node: SemanticsNodeInteraction): Int = node.captureToImage().toPixelMap().let { map ->
+    private fun brightest(node: SemanticsNodeInteraction): Int = node.capturePixels().toPixelMap().let { map ->
         var max = 0
         for (x in 0 until map.width) for (y in 0 until map.height) {
             val p = map[x, y]
@@ -110,7 +109,7 @@ class PhoneOverlay1120Test {
     }
 
     /** How many of [node]'s pixels are clearly red rather than white or grey. */
-    private fun reddish(node: SemanticsNodeInteraction): Int = node.captureToImage().toPixelMap().let { map ->
+    private fun reddish(node: SemanticsNodeInteraction): Int = node.capturePixels().toPixelMap().let { map ->
         var n = 0
         for (x in 0 until map.width) for (y in 0 until map.height) {
             val p = map[x, y]

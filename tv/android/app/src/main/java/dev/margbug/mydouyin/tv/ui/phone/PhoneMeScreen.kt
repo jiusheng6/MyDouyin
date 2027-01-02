@@ -8,6 +8,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -18,9 +19,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -62,7 +63,10 @@ import dev.margbug.mydouyin.tv.ui.designsystem.AvatarBadgeView
 import dev.margbug.mydouyin.tv.ui.designsystem.MyDouyinColors
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneBottomSheet
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneCard
+import dev.margbug.mydouyin.tv.ui.designsystem.PhoneChip
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneHairlineDivider
+import dev.margbug.mydouyin.tv.ui.designsystem.PhoneIcon
+import dev.margbug.mydouyin.tv.ui.designsystem.PhoneIcons
 import dev.margbug.mydouyin.tv.ui.designsystem.PhonePrimaryButton
 import dev.margbug.mydouyin.tv.ui.designsystem.PhonePullToRefreshBox
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneSecondaryButton
@@ -71,16 +75,23 @@ import dev.margbug.mydouyin.tv.ui.designsystem.PhoneSegmentedControl
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneText
 import dev.margbug.mydouyin.tv.ui.designsystem.PhoneTypography
 import dev.margbug.mydouyin.tv.ui.nearGridEnd
+import dev.margbug.mydouyin.tv.ui.theme.LocalAccent
 import dev.margbug.mydouyin.tv.ui.valueOrNull
 import kotlinx.coroutines.launch
 
-/** 我的 (#1702): the user's own page on Douyin or TikTok, their lists, and what they may change there. */
+/**
+ * 我的 (#1702), of the platform being browsed (#2009): the user's own page on Douyin or TikTok, their lists and what they
+ * may change there, and elsewhere [PlatformMe].
+ */
 @Composable
 internal fun PhoneMeScreen(vm: AppViewModel) {
     val me = vm.myPage
     val mode = me.mode
     var privacyOpen by rememberSaveable { mutableStateOf(false) }
     if (privacyOpen) return PhonePrivacyPage(vm, mode) { privacyOpen = false }
+    var people by rememberSaveable { mutableStateOf<MyPeople?>(null) }
+    people?.let { return PhonePeoplePage(vm, mode, it) { people = null } }
+    var praised by remember { mutableStateOf<MyProfile?>(null) }
     var editing by remember { mutableStateOf<MyProfile?>(null) }
     val signedIn = vm.isSignedIn(mode)
     val locked = vm.platformLocks.isLocked(mode)
@@ -91,11 +102,17 @@ internal fun PhoneMeScreen(vm: AppViewModel) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             PhoneText(stringResource(R.string.me_title), style = PhoneTypography.pageTitle.copy(fontSize = 24.sp, fontWeight = FontWeight.Bold), maxLines = 1)
-            Spacer(Modifier.weight(1f))
             val modes = vm.myPageModes
-            if (modes.size > 1) PhoneSegmentedControl(modes, mode, { it.fallbackLabel }, { me.mode = it }, Modifier.widthIn(max = 200.dp))
+            Row(
+                Modifier.weight(1f).padding(start = 16.dp).horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+            ) {
+                if (modes.size > 1) modes.forEach { PhoneChip(vm.modeInfo(it).label, selected = it == mode, onClick = { me.mode = it }) }
+            }
         }
         if (locked) return@Column PlatformLockPane(vm, mode)
+        if (mode !in MyPageModes) return@Column PlatformMe(vm, mode)
+        if (mode == Mode.HONGGUO) return@Column HongguoMe(vm)
         if (!signedIn) return@Column SignInCard(vm, mode)
 
         val profile = me.profiles[mode]
@@ -103,13 +120,14 @@ internal fun PhoneMeScreen(vm: AppViewModel) {
         LaunchedEffect(mode, me.list, vm.feeds[vm.feedKey(mode, me.list.channel)] == null) { vm.openMyList() }
         MyLists(vm, mode) {
             when (profile) {
-                is Load.Ready -> MyHeader(vm, mode, profile.value, onEdit = { editing = profile.value }, onPrivacy = { privacyOpen = true })
+                is Load.Ready -> MyHeader(vm, mode, profile.value, onLikes = { praised = profile.value }, onPeople = { people = it }, onEdit = { editing = profile.value }, onPrivacy = { privacyOpen = true })
                 is Load.Failed -> ErrorPane(vm, profile.error, autoFocus = false, mode = mode) { me.load(mode) }
                 else -> StatusMessage(stringResource(R.string.me_loading))
             }
         }
     }
     editing?.let { EditProfileSheet(vm, mode, it) { editing = null } }
+    praised?.let { LikesSheet(it) { praised = null } }
 }
 
 @Composable
@@ -151,9 +169,10 @@ private fun MyLists(vm: AppViewModel, mode: Mode, header: @Composable () -> Unit
             ) {
                 item("header", { GridItemSpan(maxLineSpan) }) { header() }
                 item("lists", { GridItemSpan(maxLineSpan) }) {
-                    val labels = MyList.entries.associateWith { stringResource(it.label) }
+                    val lists = MyList.of(mode)
+                    val labels = lists.associateWith { stringResource(it.label) }
                     PhoneSegmentedControl(
-                        MyList.entries, me.list, { labels.getValue(it) }, { me.list = it },
+                        lists, me.list, { labels.getValue(it) }, { me.list = it },
                         Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 12.dp),
                     )
                 }
@@ -181,7 +200,9 @@ private fun MyLists(vm: AppViewModel, mode: Mode, header: @Composable () -> Unit
 private const val HEADER_ITEMS = 2
 
 @Composable
-private fun MyHeader(vm: AppViewModel, mode: Mode, p: MyProfile, onEdit: () -> Unit, onPrivacy: () -> Unit) {
+private fun MyHeader(
+    vm: AppViewModel, mode: Mode, p: MyProfile, onLikes: () -> Unit, onPeople: (MyPeople) -> Unit, onEdit: () -> Unit, onPrivacy: () -> Unit,
+) {
     val tokens = MyDouyinColors.current
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -193,10 +214,10 @@ private fun MyHeader(vm: AppViewModel, mode: Mode, p: MyProfile, onEdit: () -> U
                 PhoneText(handle + place, style = PhoneTypography.caption, color = tokens.textSecondary, maxLines = 1)
             }
         }
-        Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-            InlineStat(formatCreatorCount(p.likes), stringResource(R.string.me_stat_likes))
-            InlineStat(formatCreatorCount(p.following), stringResource(R.string.me_stat_following))
-            InlineStat(formatCreatorCount(p.followers), stringResource(R.string.me_stat_followers))
+        Row(Modifier.offset(x = (-10).dp), verticalAlignment = Alignment.Bottom) {
+            StatButton(p.likes, stringResource(R.string.me_stat_likes), onLikes)
+            StatButton(p.following, stringResource(R.string.me_stat_following)) { onPeople(MyPeople.FOLLOWING) }
+            StatButton(p.followers, stringResource(R.string.me_stat_followers)) { onPeople(MyPeople.FOLLOWERS) }
         }
         if (p.signature.isBlank()) {
             PhoneText(stringResource(R.string.me_no_bio), style = PhoneTypography.body.copy(fontSize = 14.sp), color = tokens.textTertiary)
@@ -207,6 +228,31 @@ private fun MyHeader(vm: AppViewModel, mode: Mode, p: MyProfile, onEdit: () -> U
             PhoneSecondaryButton(stringResource(R.string.me_edit), onEdit, Modifier.weight(1f))
             PhoneSecondaryButton(stringResource(R.string.me_privacy), onPrivacy, Modifier.weight(1f))
             PhoneSecondaryButton(stringResource(R.string.me_accounts), { vm.openAccount(mode) }, Modifier.weight(1f))
+        }
+    }
+}
+
+@Composable
+private fun StatButton(count: Long, caption: String, onClick: () -> Unit) {
+    Box(Modifier.clip(CircleShape).clickable(role = Role.Button, onClick = onClick).padding(horizontal = 10.dp, vertical = 8.dp)) {
+        InlineStat(formatCreatorCount(count), caption)
+    }
+}
+
+/** What Douyin's own page says of 获赞: the total, which has no list behind it. */
+@Composable
+private fun LikesSheet(p: MyProfile, onDismiss: () -> Unit) {
+    PhoneRootSheet {
+        PhoneBottomSheet(onDismiss = onDismiss) {
+            val sheet = this
+            Column(
+                Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, top = 8.dp, bottom = 24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                PhoneIcon(PhoneIcons.HeartFilled, null, Modifier.size(44.dp), tint = LocalAccent.current)
+                PhoneText(stringResource(R.string.me_likes_total, p.name, formatCreatorCount(p.likes)), style = PhoneTypography.sheetTitle, textAlign = TextAlign.Center)
+                PhonePrimaryButton(stringResource(R.string.me_got_it), { sheet.dismiss() }, Modifier.fillMaxWidth())
+            }
         }
     }
 }

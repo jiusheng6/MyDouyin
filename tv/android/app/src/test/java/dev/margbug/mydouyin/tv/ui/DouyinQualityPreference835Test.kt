@@ -204,6 +204,10 @@ class DouyinQualityPreference835Test {
         vm.switchQuality("蓝光")
         waitFor { vm.settings.douyinLiveQuality == "蓝光" && activeQuality == "蓝光" }
         val saves = saved.size
+        // The first cut opens the room again as it was (#1959), the next steps down.
+        vm.playback.handlePlayerError(PlaybackException("io", null, PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED))
+        waitFor { !vm.playback.switching }
+        assertEquals("蓝光", activeQuality)
         vm.playback.handlePlayerError(PlaybackException("io", null, PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED))
         waitFor { activeQuality == "超清" }
         ShadowLooper.idleMainLooper()

@@ -241,6 +241,11 @@ func Start(dataDir, cacheDir string, cfg Config) (*Core, error) {
 		hub:         log,
 		events:      &events{},
 		bridge:      &bridge{browser: cfg.Browser},
+		h5e: media.NewWazeroH5E(cacheDir, cctvH5EScript,
+			&http.Client{Transport: netproxy.NewTransport((*netproxy.Resolver)(nil).Proxy)}),
+	}
+	if c.env.h5e != nil {
+		media.SetH5EDecryptNals(c.decryptH5E)
 	}
 	c.env.bridge.onConnect = c.onBridgeConnect
 	c.env.bridge.webProxyURL = c.env.activeWebProxyEndpoint
@@ -593,6 +598,9 @@ func (c *Core) Stop() {
 		_ = c.plugins.Close()
 	}
 	c.profileMu.Unlock()
+	if c.env.h5e != nil {
+		_ = c.env.h5e.Close()
+	}
 	c.env.closeWebProxy()
 	unregisterEnvCore(c.env)
 	if c.env.hub != nil {
@@ -601,7 +609,7 @@ func (c *Core) Stop() {
 }
 
 func (c *Core) onBridgeConnect() {
-	media.SetH5EDecryptNals(c.env.bridge.decryptH5E)
+	media.SetH5EDecryptNals(c.decryptH5E)
 	if ep := c.env.activeWebProxyEndpoint(); ep != "" {
 		c.pushWebProxy(ep, false)
 	}

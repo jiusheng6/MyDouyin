@@ -119,11 +119,20 @@ internal fun PhoneMixSheet(
     }
 }
 
+/** 第12集 · 01:15 · 正在播放, the line under an episode's title. */
+internal fun mixEpisodeMeta(card: MediaCard, playing: Boolean): String = listOfNotNull(
+    card.mixEpisode,
+    card.durationSec.takeIf { it > 0 }?.let { formatTime(it.toLong()) },
+    "正在播放".takeIf { playing },
+).joinToString(" · ")
+
+internal val MediaCard.mixEpisode: String?
+    get() = (extra["mixEpisode"] as? JsonPrimitive)?.intOrNull?.let { "第${it}集" }
+
 @Composable
 private fun MixEpisodeRow(card: MediaCard, playing: Boolean, onClick: () -> Unit) {
     val tokens = MyDouyinColors.current
     val accent = LocalAccent.current
-    val number = (card.extra["mixEpisode"] as? JsonPrimitive)?.intOrNull?.let { "第${it}集" }
     Row(
         Modifier.fillMaxWidth().semantics { selected = playing }.clickable(role = Role.Button, onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 6.dp),
@@ -135,13 +144,13 @@ private fun MixEpisodeRow(card: MediaCard, playing: Boolean, onClick: () -> Unit
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
             PhoneText(
-                card.title.ifBlank { number.orEmpty() },
+                card.title.ifBlank { card.mixEpisode.orEmpty() },
                 style = PhoneTypography.body.copy(fontWeight = if (playing) FontWeight.SemiBold else FontWeight.Normal),
                 color = if (playing) accent else tokens.textPrimary,
                 maxLines = 2,
             )
             PhoneText(
-                listOfNotNull(number, card.durationSec.takeIf { it > 0 }?.let { formatTime(it.toLong()) }, "正在播放".takeIf { playing }).joinToString(" · "),
+                mixEpisodeMeta(card, playing),
                 style = PhoneTypography.meta,
                 color = if (playing) accent else tokens.textTertiary,
                 maxLines = 1,

@@ -165,6 +165,9 @@ type hgAccountAPI interface {
 	CloudReserve(ctx context.Context, seriesID string) error
 	DeleteCloudReservations(ctx context.Context, itemIDs []string, online bool) ([]hg.CloudReservation, error)
 	SendDanmaku(ctx context.Context, seriesID, episodeID string, at time.Duration, text string) (hg.Danmaku, error)
+	PostEpisodeComment(ctx context.Context, seriesID, episodeID, text string) (hg.Comment, error)
+	ReplyEpisodeComment(ctx context.Context, seriesID, episodeID, commentID, replyToReplyID, text string) (hg.Comment, error)
+	PostSeriesReview(ctx context.Context, seriesID string, score int, text string) (hg.Comment, error)
 }
 
 // hgAuth is the signed-in account state. Logout replaces it wholesale, so

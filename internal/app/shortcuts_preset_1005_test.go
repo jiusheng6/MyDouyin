@@ -39,7 +39,7 @@ func pick(t *testing.T, a *app, tt *ui.Tester, option string) {
 func TestShortcut1005SplitPresetKeys(t *testing.T) {
 	t.Parallel()
 	a, tt := presetApp(t, filepath.Join(t.TempDir(), "settings.json"))
-	if a.keyPreset() != presetMerged || !tt.HasText("WASD 与 ↑↓←→ 同为切换视频与快退 / 快进") {
+	if a.keyPreset() != presetMerged || !tt.HasText("WASD 与 ↑↓←→ 同为切换视频与快退 / 快进；长视频和直播里 ↑ / ↓ 调音量") {
 		t.Fatalf("first launch: preset %d", a.keyPreset())
 	}
 	pick(t, a, tt, "分离")

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/url"
 	"strconv"
 	"strings"
 )
@@ -159,6 +160,39 @@ func (c *Client) CollectionVideos(ctx context.Context, f Collection) (Collection
 			return f, out, nil
 		}
 	}
+}
+
+// SeasonSubscribed asks with the relations of bvid, as bilibili.com does: a
+// 合集 itself does not say whether the account subscribes to it.
+func (c *Client) SeasonSubscribed(ctx context.Context, bvid string) (bool, error) {
+	if err := c.requireLogin(); err != nil {
+		return false, err
+	}
+	data, _, err := c.getAPI(ctx, "/x/web-interface/archive/relation", map[string]string{"bvid": bvid}, false, "https://www.bilibili.com/video/"+bvid+"/")
+	if err != nil {
+		return false, err
+	}
+	var p struct {
+		SeasonFav flexBool `json:"season_fav"`
+	}
+	err = json.Unmarshal(data, &p)
+	return bool(p.SeasonFav), err
+}
+
+// SubscribeSeason subscribes the account to a 合集, or takes it off again.
+func (c *Client) SubscribeSeason(ctx context.Context, seasonID int64, on bool) error {
+	if err := c.requireCSRF(); err != nil {
+		return err
+	}
+	if seasonID <= 0 {
+		return errors.New("bili: missing season id")
+	}
+	path := "/x/v3/fav/season/unfav"
+	if on {
+		path = "/x/v3/fav/season/fav"
+	}
+	_, _, err := c.postAPI(ctx, path, url.Values{"season_id": {strconv.FormatInt(seasonID, 10)}, "platform": {"web"}}, defaultReferer)
+	return err
 }
 
 // SpaceCollections lists mid's 合集, then their 系列, as the 合集和系列 tab of

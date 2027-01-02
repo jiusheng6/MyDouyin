@@ -69,16 +69,13 @@ func TestWave1MyLiveStatusBadgesAndBackupGroupCleanup(t *testing.T) {
 		t.Fatalf("import backup = HTTP %d %+v", code, imp)
 	}
 
-	// Channels must not resurrect hidden default group LOL or include empty "空分组".
-	var chResp struct {
-		Channels []ChannelTab `json:"channels"`
+	var followed FeedPage
+	if code := call(t, c, "GET", "/api/v1/modes/live/feed?channel=live", nil, &followed); code != http.StatusOK || len(followed.Filters) != 1 {
+		t.Fatalf("follow filters HTTP %d: %+v", code, followed.Filters)
 	}
-	if code := call(t, c, "GET", "/api/v1/modes/live/channels", nil, &chResp); code != http.StatusOK {
-		t.Fatalf("channels HTTP %d", code)
-	}
-	gotIDs := make([]string, 0, len(chResp.Channels))
-	for _, tab := range chResp.Channels {
-		gotIDs = append(gotIDs, tab.ID)
+	var gotIDs []string
+	for _, opt := range followed.Filters[0].Options {
+		gotIDs = append(gotIDs, opt.Value)
 	}
 	if slices.Contains(gotIDs, "group:LOL") {
 		t.Fatalf("hidden default group LOL resurrected in channels: %v", gotIDs)

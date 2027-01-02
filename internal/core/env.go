@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/url"
 	"sync"
+	"sync/atomic"
 
 	"douyin/internal/companion"
 	"douyin/internal/dy"
@@ -37,6 +38,12 @@ type env struct {
 	hub      *hub.Log
 	events   *events
 	bridge   *bridge
+	// h5e decrypts CCTV's live streams without a WebView; nil where it is too
+	// slow. webviewH5EMisses counts the WebView's failures to run the module in
+	// a row, and webviewH5EFailed tells that it cannot.
+	h5e              *media.WazeroH5E
+	webviewH5EMisses atomic.Int32
+	webviewH5EFailed atomic.Bool
 	// offload is the paired desktop companion; nil until paired.
 	offload offloader
 	// built is told of each adapter as it is built.

@@ -361,7 +361,7 @@ class PhoneRedesignUiTest {
     }
 
     @Test
-    fun dockSearchTabKeepsTheQueryAndHasNoBackArrow() {
+    fun dockSearchTabStartsCleanAndHasNoBackArrow() {
         val vm = createReadyVm()
         compose.setContent { CompositionLocalProvider(LocalIsTv provides false) { AppRoot(vm) } }
         awaitCondition { vm.channels is Load.Ready }
@@ -378,8 +378,8 @@ class PhoneRedesignUiTest {
         compose.idleMain()
         assertEquals(Page.SEARCH, vm.page)
         assertEquals(null, vm.search.lockedMode)
-        assertEquals("三体", vm.search.text)
-        compose.onNode(hasSetTextAction() and hasText("三体")).assertExists()
+        assertEquals("", vm.search.text)
+        compose.onNode(hasSetTextAction() and hasText("三体")).assertDoesNotExist()
         compose.onNodeWithContentDescription("返回").assertDoesNotExist()
     }
 

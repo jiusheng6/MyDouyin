@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"testing"
 	"time"
 
@@ -95,4 +96,37 @@ func TestLiveTwitchUsesOverseasProxyDomesticDoesNot(t *testing.T) {
 	check("proxy-1")
 	setProxy(proxy2.URL)
 	check("proxy-2")
+}
+
+// The 19+ tab leads SOOP's areas and its cards say 19+ (#2005).
+func TestLiveAdultArea(t *testing.T) {
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/broadcast-main-list" && r.FormValue("actionType") == "3":
+			_, _ = io.WriteString(w, `{"data":{"broadcasts":[{"userId":"grownup","broadTitle":"방송","categoryName":"토크","broadGrade":19,"currentViewCnt":42}]}}`)
+		case r.URL.Path == "/broadcast-main-list":
+			_, _ = io.WriteString(w, `{"data":{"broadcasts":[{"userId":"anyone","broadCateNo":"1","categoryName":"토크"}]}}`)
+		default:
+			_, _ = io.WriteString(w, `{"result":true,"list":[{"userId":"anyone","isLive":true}],"page":{"page":1,"lastPage":1}}`)
+		}
+	}))
+	defer origin.Close()
+	c := startCore(t, Config{})
+	a, err := c.mode(ModeLive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lm := a.(*liveMode)
+	lm.hub.SOOP().APIURL = origin.URL
+	feed := func(p live.Platform) FeedPage {
+		t.Helper()
+		page, err := lm.directory(t.Context(), p, FeedQuery{Filter: url.Values{"area0": {live.AdultArea.ID}}})
+		if err != nil || len(page.Filters) == 0 || len(page.Filters[0].Options) < 2 || page.Filters[0].Options[1].Label != "19+" {
+			t.Fatalf("%s: %+v, %v", p, page.Filters, err)
+		}
+		return page
+	}
+	if page := feed(live.PlatformSOOP); len(page.Items) != 1 || page.Items[0].Subtitle != "19+ · 토크 · 42人气" {
+		t.Errorf("SOOP: %+v", page.Items)
+	}
 }

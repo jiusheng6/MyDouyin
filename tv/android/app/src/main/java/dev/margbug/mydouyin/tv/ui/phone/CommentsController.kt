@@ -70,6 +70,8 @@ internal data class CommentThread(
     val replyVerify: Map<String, VerifyChallenge> = emptyMap(),
     val loadingReplies: Set<String> = emptySet(),
     val collapsed: Set<String> = emptySet(),
+    /** The first page's `canLike`: without it the hearts only count. */
+    val canLike: Boolean = false,
 )
 
 /** Who the compose bar answers: the root [parent], or its reply [replyToReplyId] by [recipient]. */
@@ -286,7 +288,7 @@ internal class CommentsController(
         val t = threads.getValue(scope)
         return when {
             t.total > 0 -> t.total
-            scope == CommentScope.SERIES && !target.hasEpisodeTab && target.seedCount > 0 -> target.seedCount
+            scope == CommentScope.SERIES && !target.hasEpisodeTab && target.seedCount > 0 -> maxOf(target.seedCount, t.items.size.toLong())
             else -> t.items.size.toLong()
         }
     }
@@ -335,8 +337,11 @@ internal class CommentsController(
                         hasMore = page.hasMore && page.nextCursor.isNotEmpty(),
                         loading = false,
                         loadedOnce = true,
+                        canLike = if (reset) page.canLike else t.canLike,
                         total = when {
                             page.total > 0 -> page.total
+                            // More to come and no total: the page loaded is not the whole, so countFor counts on (#1863).
+                            page.hasMore && page.nextCursor.isNotEmpty() -> t.total
                             // A plugin's page says no total: the video's own count beats the one page loaded (#1484).
                             reset && t.total == 0L -> maxOf(items.size.toLong(), if (target.hasEpisodeTab) 0 else target.seedCount)
                             else -> t.total
@@ -485,7 +490,7 @@ internal class CommentsController(
         val likedId = replyId ?: commentId
         this.scope.launch {
             try {
-                val result = core.likeComment(target.mode, target.idFor(scope), likedId, !wasLiked)
+                val result = core.likeComment(target.mode, target.idFor(scope), likedId, !wasLiked, reply = replyId != null)
                 if (result.liked == wasLiked) setLiked(scope, commentId, replyId, result.liked)
             } catch (e: CancellationException) {
                 throw e
@@ -571,7 +576,7 @@ internal class CommentsController(
             return
         }
         update(scope) { t ->
-            t.copy(items = listOf(posted.copy(timeText = posted.timeText.ifEmpty { "刚刚" })) + t.items, total = maxOf(t.total + 1, t.items.size + 1L))
+            t.copy(items = listOf(posted.copy(timeText = posted.timeText.ifEmpty { "刚刚" })) + t.items, total = if (t.total == 0L && t.hasMore) 0 else maxOf(t.total + 1, t.items.size + 1L))
         }
         sortByTime = true
     }

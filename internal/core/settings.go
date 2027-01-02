@@ -14,6 +14,7 @@ import (
 	"douyin/internal/dy"
 	"douyin/internal/hub"
 	"douyin/internal/securestore"
+	"douyin/internal/yt"
 )
 
 // Short-video display scale modes for touch/mobile playback (Settings.ShortVideoScale).
@@ -108,6 +109,11 @@ type Settings struct {
 	// only what YouTube wants a sign-in for.
 	YouTubeSignedPlay bool   `json:"youtubeSignedPlay"`
 	BiliAudioQuality  string `json:"biliAudioQuality"`
+	// YouTubeLanguage and YouTubeRegion are the content language and region
+	// YouTube is asked for, of yt.Languages and yt.Regions; "" is 自动. They
+	// have the desktop's names, whose sync brings them (#1863).
+	YouTubeLanguage string `json:"youtubeLanguage,omitempty"`
+	YouTubeRegion   string `json:"youtubeRegion,omitempty"`
 	// HiddenModes lists platforms the user chose to hide; at least one mode in
 	// AllModes always remains visible.
 	HiddenModes []Mode `json:"hiddenModes,omitempty"`
@@ -151,6 +157,9 @@ type Settings struct {
 	// DouyinPauseAtEnd has a phone stop at the end of each Douyin video,
 	// whatever AutoNext is, rather than loop it or go on (#1820).
 	DouyinPauseAtEnd bool `json:"douyinPauseAtEnd"`
+	// DouyinLoopSingle has a phone play each Douyin video over until the user
+	// swipes past it, whatever AutoNext is (#1974).
+	DouyinLoopSingle bool `json:"douyinLoopSingle"`
 	// DouyinCompactRail has a phone's Douyin feed keep like, collect and
 	// listen behind one key of its right rail, which leaves four (#1845).
 	DouyinCompactRail bool `json:"douyinCompactRail"`
@@ -419,6 +428,9 @@ func (st *settingsStore) Patch(patch []byte) (old, cur Settings, err error) {
 	}
 	if !slices.Contains(youtubeQualities, next.YouTubeQuality) {
 		return old, old, errBadRequest("未知 YouTube 画质")
+	}
+	if !yt.HasLocale(yt.Languages, next.YouTubeLanguage) || !yt.HasLocale(yt.Regions, next.YouTubeRegion) {
+		return old, old, errBadRequest("未知 YouTube 内容语言或地区")
 	}
 	if !bili.ValidAudioTier(next.BiliAudioQuality) {
 		return old, old, errBadRequest("未知 B 站音质：" + next.BiliAudioQuality)

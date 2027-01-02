@@ -39,6 +39,7 @@ import java.util.concurrent.TimeUnit
 /** The remote on MyTV's 片库: its filter rows hold focus while a pick reloads the grid, and 筛选's rows take it. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28], qualifiers = "w960dp-h540dp-land-television-xhdpi")
+@OptIn(androidx.compose.ui.test.ExperimentalTestApi::class)
 class TvboxLibraryFocusTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
     private val core = PhoneTestCore(compose)

@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import MediaPlayer
 
 /// Pure Unicode-scalar-weighted paragraph <-> millisecond mapper, matching Go's `ChapterTimeline`.
 struct FanqieAudioTimeline: Sendable, Equatable {
@@ -354,8 +355,8 @@ final class FanqieAudioPlayer {
     private(set) var preferStreamTTS: Bool
     private(set) var speed: Float
 
-    private(set) var activeMode: ActiveMode = .idle
-    private(set) var isPaused = false
+    private(set) var activeMode: ActiveMode = .idle { didSet { updateMediaKeys() } }
+    private(set) var isPaused = false { didSet { updateMediaKeys() } }
     private(set) var tones: [CoreFanqieAudioTone] = []
     private(set) var tonesBookId = ""
     private(set) var currentToneTitle = ""
@@ -400,6 +401,10 @@ final class FanqieAudioPlayer {
             if isPaused { return "‖ 已暂停 · 系统语音" }
             return "♪ 系统语音 · \(Self.formatSpeed(speed))"
         }
+    }
+
+    private func updateMediaKeys() {
+        if isActive { MediaKeys.shared.update(self) } else { MediaKeys.shared.drop(self) }
     }
 
     private let backend: (any FanqieAudioBackend)?
@@ -1370,4 +1375,12 @@ final class FanqieAudioPlayer {
         guard !trimmed.isEmpty, let backend else { return }
         Task { try? await backend.closePlay(sessionId: trimmed) }
     }
+}
+
+extension FanqieAudioPlayer: MediaKeyTarget {
+    var mediaKeysPlaying: Bool { isActive && !isPaused }
+    var mediaKeyInfo: [String: Any] {
+        [MPMediaItemPropertyTitle: "正在听书", MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue]
+    }
+    func mediaKey(play: Bool) { play ? resume() : pause() }
 }

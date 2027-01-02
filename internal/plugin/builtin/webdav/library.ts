@@ -103,6 +103,7 @@ export function naturalCompare(a: string, b: string): number {
 export function coverOf(video: string, images: string[]): string | undefined {
   const base = stem(video).toLowerCase();
   const names = ["", "-thumb", "-poster", "-cover", "-fanart"].map((s) => base + s);
+  names.push("poster", "folder", "cover");
   return names.map((n) => images.find((i) => stem(i).toLowerCase() === n)).find((i) => i);
 }
 
@@ -169,7 +170,7 @@ function cleanTitle(raw: string): string {
 const EPISODE_MARKS = [
   /S(\d{1,2})[ ._-]*EP?(\d{1,4})/i,
   new RegExp(`()第\\s*(${NUM})\\s*[集话話回期]`),
-  /(?:^|[ ._\-\[【(])()EP?[ ._-]?(\d{1,4})(?=$|[ ._\-\]】)v])/i,
+  /(?:^|[ ._\-\[【(]|(?<=[\u4e00-\u9fff]))()EP?[ ._-]?(\d{1,4})(?=$|[ ._\-\]】)v\u4e00-\u9fff])/i,
   /()\[(\d{1,3})(?:v\d)?(?: ?END)?\]/i,
   / - ()(\d{1,3})(?=$|[ ._\[(v])/i,
 ];
@@ -222,6 +223,8 @@ export function parseFolder(dir: string, names: string[]): Parsed[] {
   const films = marks.filter((m) => !m).length;
 
   return stems.map((s, i) => {
+    // Keep extras separate from the main feature even when both share a title and year.
+    if (/(^|[ ._-])(sample|trailer|预告片?)([ ._-]|$)/i.test(s)) return { title: s, year: yearOf(s).year };
     const m = marks[i];
     if (m) {
       const own = titleOf(m.before);
@@ -246,7 +249,7 @@ export function titleKey(title: string): string {
 // ---- scan ----
 
 function skipFolder(name: string): boolean {
-  return /^[.@#$]/.test(name) || /^(System Volume Information|BDMV|CERTIFICATE|lost\+found)$/i.test(name);
+  return /^[.@#$]/.test(name) || /^(System Volume Information|CERTIFICATE|lost\+found)$/i.test(name);
 }
 
 export function getIndex(srv: Server): Index | null {
@@ -322,7 +325,7 @@ export async function scanStep(srv: Server, deadline: number): Promise<boolean> 
 function videoRows(entries: Entry[]): FileRow[] {
   const images = entries.filter((e) => !e.dir && isImage(e.name)).map((e) => e.name);
   return entries
-    .filter((e) => !e.dir && isVideo(e.name) && !/(^|[ ._-])(sample|trailer|预告片?)([ ._-]|$)/i.test(stem(e.name)))
+    .filter((e) => !e.dir && isVideo(e.name))
     .map((e) => [e.name, e.size, Math.round(e.mtime / 1000), coverOf(e.name, images)]);
 }
 

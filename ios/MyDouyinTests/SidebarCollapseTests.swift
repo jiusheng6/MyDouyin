@@ -175,7 +175,7 @@ final class SidebarCollapseTests: XCTestCase {
         XCTAssertGreaterThan(tabBar.alpha, 0.9)
         XCTAssertEqual(tabBar.overrideUserInterfaceStyle, .dark)
         XCTAssertEqual(tabBar.tintColor, .white)
-        XCTAssertEqual(tabBar.items?.compactMap(\.title), ["发现", "搜索", "片库", "设置"])
+        XCTAssertEqual(tabBar.items?.compactMap(\.title), ["发现", "搜索", "片库", "我的", "设置"])
 
         let tabBarFrame = tabBar.convert(tabBar.bounds, to: shell.view)
         let expectedFromBottom = shell.view.bounds.maxY - tabBarFrame.minY

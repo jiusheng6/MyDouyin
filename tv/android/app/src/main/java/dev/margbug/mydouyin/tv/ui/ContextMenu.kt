@@ -588,6 +588,17 @@ internal fun buildContextMenu(vm: AppViewModel, returnTo: RemoteState, historyPi
     return ContextMenuUi(title = pageTitle, actions = actions)
 }
 
+/** The OK still held as an overlay takes the focus does nothing in it: only a new press picks something (#1836). */
+@Composable
+internal fun Modifier.onlyFreshOk(): Modifier {
+    var okPressedHere by remember { mutableStateOf(false) }
+    return onPreviewKeyEvent { e ->
+        if (AppActivity.remoteKeyOf(e.nativeKeyEvent.keyCode) != RemoteKey.OK) return@onPreviewKeyEvent false
+        if (e.type == KeyEventType.KeyDown && e.nativeKeyEvent.repeatCount == 0) okPressedHere = true
+        !okPressedHere
+    }
+}
+
 @Composable
 internal fun ContextMenuModal(vm: AppViewModel, returnTo: RemoteState) {
     val isTv = LocalIsTv.current
@@ -595,8 +606,6 @@ internal fun ContextMenuModal(vm: AppViewModel, returnTo: RemoteState) {
     if (!isTv && returnTo !is RemoteState.ShortFeed && returnTo !is RemoteState.LongPlayer) return PhoneContextMenuSheet(vm, returnTo)
     val menu = buildContextMenu(vm, returnTo, historyPicks = isTv)
     val firstFocus = remember { FocusRequester() }
-    // The OK held to open the menu is still down as it takes the focus: only a new press picks a row (#1836).
-    var okPressedHere by remember { mutableStateOf(false) }
     OverlayFrame(TvColors.scrim, vm::closeModal) {
         Column(
             Modifier
@@ -605,18 +614,9 @@ internal fun ContextMenuModal(vm: AppViewModel, returnTo: RemoteState) {
                 .border(1.dp, TvColors.border, RoundedCornerShape(20.dp))
                 .pointerInput(Unit) { detectTapGestures {} }
                 .onPreviewKeyEvent { e ->
-                    when {
-                        e.type == KeyEventType.KeyDown && e.key == Key.Menu -> {
-                            vm.closeModal()
-                            true
-                        }
-                        AppActivity.remoteKeyOf(e.nativeKeyEvent.keyCode) == RemoteKey.OK -> {
-                            if (e.type == KeyEventType.KeyDown && e.nativeKeyEvent.repeatCount == 0) okPressedHere = true
-                            !okPressedHere
-                        }
-                        else -> false
-                    }
+                    (e.type == KeyEventType.KeyDown && e.key == Key.Menu).also { if (it) vm.closeModal() }
                 }
+                .onlyFreshOk()
                 .verticalScroll(rememberScrollState())
                 .padding(if (isTv) 24.dp else 20.dp)
                 .focusRestorer(firstFocus),

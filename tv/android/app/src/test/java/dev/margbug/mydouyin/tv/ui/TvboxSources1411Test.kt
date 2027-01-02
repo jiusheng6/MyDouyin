@@ -42,6 +42,7 @@ import org.robolectric.shadows.ShadowLooper
 
 /** A title several MyTV sites have: its page lists them, and another opens in place of the one shown (#1411). */
 @RunWith(RobolectricTestRunner::class)
+@OptIn(androidx.compose.ui.test.ExperimentalTestApi::class)
 class TvboxSources1411Test {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
     private val core = PhoneTestCore(compose)

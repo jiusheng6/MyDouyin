@@ -415,6 +415,65 @@ final class DouyinCommentReplies1325Tests: XCTestCase {
         XCTAssertEqual(countLabels(in: vc.view, textContains: "第二条回复"), 1)
     }
 
+    /// #2017: the sheet's heart reaches the site and flips back when it refuses; where the site takes no like
+    /// it only counts.
+    @MainActor
+    func testCommentsSheetLikesReachTheSiteAndRollBack() throws {
+        let lock = NSLock()
+        nonisolated(unsafe) var canLike = true
+        nonisolated(unsafe) var refuses = false
+        Replies1325URLProtocol.reset { request in
+            lock.lock()
+            defer { lock.unlock() }
+            switch request.url?.path {
+            case "/api/v1/modes/douyin/comments/like":
+                return refuses
+                    ? (502, Data(#"{"error":{"code":"upstream","message":"抖音没接受"}}"#.utf8))
+                    : (200, Data(#"{"liked":true}"#.utf8))
+            case "/api/v1/modes/douyin/comments":
+                return (200, Data(#"{"items":[{"id":"c1","author":"一楼","text":"一级评论","likeCount":12}],"nextCursor":"","hasMore":false,"canLike":\#(canLike),"total":1}"#.utf8))
+            default:
+                return (200, Data("{}".utf8))
+            }
+        }
+        let client = try makeClient()
+        let repo = CoreMediaRepository(client: client)
+        let store = AppStore(repository: MockMediaRepository.shared)
+        store.attachCore(state: .running(endpoint), client: client, repository: repo)
+        func open() -> UIViewController {
+            let vc = CommentsSheetController(card: repo.card(CoreMediaCard(source: .douyin, id: "v1", title: "视频")), store: store)
+            let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+            window.rootViewController = vc
+            window.makeKeyAndVisible()
+            addTeardownBlock { @MainActor in
+                window.isHidden = true
+                window.rootViewController = nil
+            }
+            return vc
+        }
+        func likes() -> Int {
+            Replies1325URLProtocol.recordedRequests().filter { $0.url?.path.hasSuffix("/comments/like") == true }.count
+        }
+
+        let vc = open()
+        waitUntil(timeout: 3.0, layout: vc.view) { self.findButton(in: vc.view, titleContains: "12") != nil }
+        try XCTUnwrap(findButton(in: vc.view, titleContains: "12")).sendActions(for: .touchUpInside)
+        waitUntil(timeout: 3.0, layout: vc.view) { likes() == 1 && self.findButton(in: vc.view, titleContains: "13") != nil }
+        XCTAssertEqual(likes(), 1, "the like never left the phone")
+        XCTAssertNotNil(findButton(in: vc.view, titleContains: "13"))
+
+        lock.withLock { refuses = true }
+        try XCTUnwrap(findButton(in: vc.view, titleContains: "13")).sendActions(for: .touchUpInside)
+        XCTAssertNotNil(findButton(in: vc.view, titleContains: "12"))
+        waitUntil(timeout: 3.0, layout: vc.view) { self.findButton(in: vc.view, titleContains: "13") != nil }
+        XCTAssertNotNil(findButton(in: vc.view, titleContains: "13"), "the refused unlike stayed")
+
+        lock.withLock { canLike = false }
+        let counting = open()
+        waitUntil(timeout: 3.0, layout: counting.view) { self.findButton(in: counting.view, titleContains: "12") != nil }
+        XCTAssertEqual(findButton(in: counting.view, titleContains: "12")?.isUserInteractionEnabled, false)
+    }
+
     // MARK: - Helpers
 
     @MainActor

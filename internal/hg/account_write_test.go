@@ -33,7 +33,7 @@ func TestPostEpisodeCommentUsesItemCommentEnums(t *testing.T) {
 		writeJSON(w, map[string]any{
 			"code": 0,
 			"data": map[string]any{
-				"comment": map[string]any{
+				"comment_info": map[string]any{
 					"comment_id": "9001",
 					"common":     map[string]any{"content": map[string]any{"text": "好看"}, "create_timestamp": 1767000000},
 				},
@@ -71,15 +71,29 @@ func TestPostEpisodeCommentMinimalResponseFallsBack(t *testing.T) {
 	}
 }
 
+// A comment 红果 gives no id for was not posted as far as anyone can tell.
+func TestPostEpisodeCommentUnconfirmed(t *testing.T) {
+	s, f := signedIn(t)
+	f.handle("/novel/commentapi/comment/add/v1/", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, map[string]any{"code": 0, "data": map[string]any{}})
+	})
+	if c, err := s.PostEpisodeComment(t.Context(), "7300000000000000001", "7400000000000000001", "棒"); err == nil {
+		t.Fatalf("no id passed for posted: %+v", c)
+	}
+}
+
 func TestReplyEpisodeCommentPayload(t *testing.T) {
 	s, f := signedIn(t)
 	var bodies []map[string]any
 	f.handle("/novel/commentapi/reply/add/v1/", func(w http.ResponseWriter, r *http.Request) {
 		bodies = append(bodies, readGzipJSON(t, r))
-		writeJSON(w, map[string]any{"code": 0, "data": map[string]any{"reply_id": "r1"}})
+		writeJSON(w, map[string]any{"code": 0, "data": map[string]any{"reply": map[string]any{
+			"reply_id": "r1", "Common": map[string]any{"create_timestamp": 1798722394},
+		}}})
 	})
-	if _, err := s.ReplyEpisodeComment(t.Context(), "7300000000000000001", "7400000000000000001", "c1", "", "回复一"); err != nil {
-		t.Fatal(err)
+	c, err := s.ReplyEpisodeComment(t.Context(), "7300000000000000001", "7400000000000000001", "c1", "", "回复一")
+	if err != nil || c.ID != "r1" || c.CreatedAt.Unix() != 1798722394 {
+		t.Fatalf("reply = %+v, %v", c, err)
 	}
 	if _, err := s.ReplyEpisodeComment(t.Context(), "7300000000000000001", "7400000000000000001", "c1", "r0", "回复楼中楼"); err != nil {
 		t.Fatal(err)
@@ -124,9 +138,9 @@ func TestLikeCommentByIDActionsAndLikeFlag(t *testing.T) {
 func TestPostAndLikeSeriesReview(t *testing.T) {
 	s, f := signedIn(t)
 	var addBody, diggBody map[string]any
-	f.handle("/reading/ugc/novel_comment/add/v1/", func(w http.ResponseWriter, r *http.Request) {
+	f.handle("/novel/commentapi/comment/add/v1/", func(w http.ResponseWriter, r *http.Request) {
 		addBody = readGzipJSON(t, r)
-		writeJSON(w, map[string]any{"code": 0, "data": map[string]any{"comment_id": "sr1"}})
+		writeJSON(w, map[string]any{"code": 0, "data": map[string]any{"comment_info": map[string]any{"comment_id": "sr1"}}})
 	})
 	f.handle("/reading/ugc/novel_comment/digg/v1/", func(w http.ResponseWriter, r *http.Request) {
 		diggBody = readGzipJSON(t, r)
@@ -136,7 +150,10 @@ func TestPostAndLikeSeriesReview(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if jsonNum(addBody, "score") != 9 || addBody["book_id"] != "7300000000000000001" || addBody["group_id"] != "7300000000000000001" || addBody["text"] != "节奏紧凑" {
+	// As 红果 took it for real; the score and data_type make it a review.
+	param, _ := addBody["business_param"].(map[string]any)
+	if jsonNum(param, "score") != 9 || param["book_id"] != "7300000000000000001" || jsonNum(addBody, "data_type") != 2 ||
+		jsonNum(addBody, "group_type") != 1 || jsonNum(addBody, "commit_source") != 3 || addBody["group_id"] != "7300000000000000001" || addBody["text"] != "节奏紧凑" {
 		t.Fatalf("review body = %v", addBody)
 	}
 	if c.ID != "sr1" || c.Score != "9" || c.Text != "节奏紧凑" {

@@ -15,8 +15,9 @@ import (
 	"douyin/internal/live/livehub"
 )
 
-// A room met in a feed is previewed until the viewer enters it; one of a 直播
-// tab is entered as it shows, and 无痕模式 keeps the account out (#1622).
+// A room opened from its card is watched from outside until the viewer enters
+// it, and one met in a feed has no chat either till then (#1967); one of a
+// 直播 tab is entered as it shows, and 无痕模式 keeps the account out (#1622).
 func TestLiveRoomEntersWhenAsked1622(t *testing.T) {
 	t.Parallel()
 	p := stub("推荐", 2)
@@ -35,10 +36,14 @@ func TestLiveRoomEntersWhenAsked1622(t *testing.T) {
 		return a.liveChat
 	}
 	tt := newTester(a)
+	if sync() != nil {
+		t.Fatal("a room met in a feed has its chat read before it is entered")
+	}
+	a.pickLiveRoom(p.list[0])
 	chat := sync()
 	tt.Frame()
 	if chat.presence != liveOut || !tt.HasText("预览中，主播看不到你") {
-		t.Fatalf("a feed's room: presence %d, %q", chat.presence, tt.Texts())
+		t.Fatalf("a room picked: presence %d, %q", chat.presence, tt.Texts())
 	}
 	withWindow(func() { a.joinLiveRoom(chat, time.Hour) })
 	tt.Frame()
@@ -46,8 +51,15 @@ func TestLiveRoomEntersWhenAsked1622(t *testing.T) {
 		t.Fatalf("entered by hand: presence %d, %q", chat.presence, tt.Texts())
 	}
 	p.idx = 1
-	if next := sync(); next.presence != liveOut || chat.presence != liveOut || chat.ctx.Err() == nil {
-		t.Fatalf("scrolled on: next room %d, last room %d, %v", next.presence, chat.presence, chat.ctx.Err())
+	if next := sync(); next != nil || chat.presence != liveOut || chat.ctx.Err() == nil {
+		t.Fatalf("scrolled on: next room %v, last room %d, %v", next, chat.presence, chat.ctx.Err())
+	}
+	a.enterLiveRoom(p.list[1])
+	if chat = sync(); chat == nil || chat.presence != liveJoining {
+		t.Fatalf("entered from its preview: %+v, want joining", chat)
+	}
+	if !a.leaveLiveRoom() || sync() != nil || chat.presence != liveOut || chat.ctx.Err() == nil {
+		t.Fatalf("left for its preview: chat %v, presence %d, %v", a.liveChat, chat.presence, chat.ctx.Err())
 	}
 	p.liveOnly = true
 	if chat = sync(); chat.presence != liveJoining {

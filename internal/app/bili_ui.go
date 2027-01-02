@@ -188,13 +188,22 @@ func (a *app) biliView(c *ui.Context) {
 	root.Children(func() {
 		a.mainVideo.background(c, pal.bg)
 		if a.theater && (a.biliPlaying() || a.biliLivePlaying()) {
-			ui.Row(c.Key("bili-theater-row")).Fill().AlignItems(ui.Stretch).Children(func() {
+			player := func() {
 				if a.biliLivePlaying() {
 					a.biliLivePlayerView(c, b, b.top())
 				} else {
 					a.biliPlayerView(c, b, b.top())
 				}
-			})
+			}
+			if a.biliKeepsTopBar() {
+				a.topRight(c)
+				ui.Column(c.Key("bili-theater-shell")).Fill().Children(func() {
+					a.biliTopBar(c, b)
+					ui.Row(c.Key("bili-theater-row")).Grow(1).MinHeight(0).AlignItems(ui.Stretch).Children(player)
+				})
+			} else {
+				ui.Row(c.Key("bili-theater-row")).Fill().AlignItems(ui.Stretch).Children(player)
+			}
 			a.biliDock(c, b, winH) // at the left edge (#890)
 			a.biliDownloadPickerDialog(c)
 			return
@@ -259,15 +268,18 @@ func (a *app) biliView(c *ui.Context) {
 				})
 			}
 		} else {
+			immersive := a.biliImmersivePage() // its top bar kept (#1957): the page has no dock still
 			if b.player != nil {
 				b.player.immTopAt = time.Time{}
 			}
 			a.topRight(c)
 			ui.Column(c.Key("bili-shell")).Fill().Children(func() {
 				a.biliTopBar(c, b)
-				ui.Column(c.Key("bili-main-body")).Grow(1).MinHeight(0).PaddingStart(a.pageLeft()).Children(renderMainBody)
+				ui.Column(c.Key("bili-main-body")).Grow(1).MinHeight(0).PaddingStart(onOff(immersive, 0, a.pageLeft())).Children(renderMainBody)
 			})
-			a.biliDock(c, b, winH)
+			if !immersive {
+				a.biliDock(c, b, winH)
+			}
 			a.renderDockBackToTop(c)
 			if a.biliMultiWindow() && a.biliHasWindows() && !a.biliPlaying() && !a.biliLivePlaying() {
 				a.biliWindowManager(c, b.windows)
@@ -422,15 +434,20 @@ func (a *app) biliTopBar(c *ui.Context, b *biliApp) {
 	ui.Row(c.Key("bili-topbar")).Height(topBarHeight).Padding(0, 8, 0, brandBarLeft()).Gap(4).AlignItems(ui.Center).DragWindow().Children(func() {
 		a.topLeft(c, "bili-top-left", func() {
 			if top := b.top(); top != nil {
-				if iconButton(c.Key("bili-back"), iconBack, 18, pal.muted, "返回").Clicked() {
-					a.biliPop()
+				// Kept over 网页全屏 (#1957), it stands in for the stage's own strip.
+				if iconButton(c.Key("bili-back"), iconBack, 18, pal.muted, onOff(a.theater, "退出网页全屏", "返回")).Clicked() {
+					if a.theater {
+						a.setFullScreen(false)
+					} else {
+						a.biliPop()
+					}
 				}
 				if top.kind == biliPagePlayer {
-					if !a.commentsBelow {
+					if !a.commentsBelow && !a.theater {
 						a.biliWatchLayoutToggle(c)
 					}
 					// The title stays up here in 沉浸, the side panel open on any tab (#295).
-					if a.biliImmersiveWatch() && !a.commentsBelow && b.player != nil {
+					if (a.theater || a.biliImmersiveWatch() && !a.commentsBelow) && b.player != nil {
 						ui.Text(c, tl(biliFirstNonEmpty(b.player.video.Title, b.player.video.BVID))).FontSize(14).FontWeight(boldWeight(600)).
 							TextColor(pal.text).SingleLine().Shrink(1).MinWidth(0).MaxWidth(260)
 					}

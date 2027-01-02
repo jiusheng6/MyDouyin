@@ -435,7 +435,8 @@
   "commentLikeRequest": {
     "id": "BV1xx411c7mD",
     "commentId": "c1",
-    "like": true
+    "like": true,
+    "reply": true
   },
   "commentLikeResult": {
     "liked": true
@@ -504,6 +505,7 @@
     ],
     "nextCursor": "p2",
     "hasMore": true,
+    "canLike": true,
     "total": 26000,
     "searchWord": "行者书单"
   },
@@ -586,6 +588,63 @@
     "skippedPlugins": [
       "mine（脚本有错）"
     ]
+  },
+  "creatorHero": {
+    "source": "douyin",
+    "id": "user:sec-u1",
+    "title": "林",
+    "subtitle": "5.5万粉丝 · 34作品",
+    "author": "林",
+    "authorId": "sec-u1",
+    "cover": "",
+    "coverFormat": "auto",
+    "aspect": "3:4",
+    "badge": "",
+    "score": "",
+    "durationSec": 0,
+    "progressSec": 0,
+    "episode": 0,
+    "totalEpisodes": 0,
+    "ref": 0,
+    "isLive": false,
+    "isVertical": false,
+    "watchedAt": null,
+    "extra": {
+      "canFollow": true,
+      "followed": false,
+      "followers": 55000,
+      "following": 1287,
+      "handle": "52451718156",
+      "kind": "user",
+      "liked": 301000,
+      "likes": 301000,
+      "place": "河南",
+      "profileTags": [
+        "女·20岁",
+        "河南·郑州",
+        "郑州大学",
+        "认证：舞蹈博主"
+      ],
+      "signature": "恩师@小臭鱼香rose（恩师SHUE） 加油",
+      "signatureSegments": [
+        {
+          "kind": "text",
+          "text": "恩师"
+        },
+        {
+          "kind": "mention",
+          "text": "@小臭鱼香rose（恩师SHUE）",
+          "authorId": "sec-m1"
+        },
+        {
+          "kind": "text",
+          "text": " 加油"
+        }
+      ],
+      "uid": "2001",
+      "works": 34,
+      "worksCount": 34
+    }
   },
   "danmakuPage": {
     "items": [
@@ -1181,6 +1240,26 @@
       }
     ]
   },
+  "liveGuests": {
+    "guests": [
+      {
+        "id": "live:7725798344823474959",
+        "name": "叶清清",
+        "authorId": "sec-b",
+        "avatar": "http://127.0.0.1:43210/api/v1/image?source=douyin\u0026url=b",
+        "seat": {
+          "x": 0.5,
+          "y": 0.19,
+          "w": 0.5,
+          "h": 0.25
+        }
+      },
+      {
+        "name": "观众",
+        "authorId": "sec-c"
+      }
+    ]
+  },
   "liveQRLogins": [
     {
       "id": "huya",
@@ -1304,6 +1383,9 @@
     "aspectRatio": 1.7777,
     "streamUrl": "http://127.0.0.1:43211/s/xxxx/stream.m3u8",
     "streamType": "hls",
+    "webUrl": "https://live.bilibili.com/21678026",
+    "streamHost": "cn-jsyz-ct-03-90.bilivideo.com",
+    "streamProtocol": "flv",
     "headers": {},
     "audioUrl": "",
     "volumeGain": 0.75,
@@ -1407,6 +1489,7 @@
     },
     "nextCard": null,
     "seekPreviewEndpoint": "/api/v1/seek-preview?ep=0\u0026id=BV1xx411c7mD\u0026source=bili",
+    "liveGuestsEndpoint": "/api/v1/live/guests?id=live%3A1\u0026session=sess-1\u0026source=douyin",
     "drama": {
       "seasonNumber": 2,
       "seasonCount": 3,
@@ -1865,6 +1948,7 @@
     "danmakuBehindHeader": true,
     "autoNextShuffle": true,
     "douyinPauseAtEnd": true,
+    "douyinLoopSingle": true,
     "douyinCompactRail": true,
     "showAINotice": true,
     "backgroundPlayback": true,

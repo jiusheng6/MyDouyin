@@ -818,7 +818,7 @@ func TestHongguoResumeEachEpisode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for idx, sec := range []int{23, 87} {
+	for idx, sec := range []int{23, 89} {
 		r := ProgressReport{ID: "839", Source: ModeHongguo, EpisodeIndex: idx, PositionSec: sec, DurationSec: 90}
 		if err := h.Report(context.Background(), r); err != nil {
 			t.Fatal(err)

@@ -909,6 +909,16 @@ func (s *AccountService) DeleteCloudReservations(ctx context.Context, itemIDs []
 	return nil, ErrReservationDeleteUnconfirmed
 }
 
+// refusalInWords is err in the words the service gives a user for refusing a
+// post, as 弹幕长度不正确 (103001, 2026-12-04), when it gives any.
+func refusalInWords(err error) error {
+	var apiErr *AccountAPIError
+	if errors.As(err, &apiErr) && apiErr.Message != "" {
+		return errors.New(apiErr.Message)
+	}
+	return err
+}
+
 // MaxDanmakuRunes is the longest 弹幕 SendDanmaku takes.
 const MaxDanmakuRunes = 100
 
@@ -958,14 +968,8 @@ func (s *AccountService) SendDanmaku(ctx context.Context, seriesID, episodeID st
 			},
 		},
 	}, danmakuHeaders)
-	// The service says why in words a user reads, as 弹幕长度不正确
-	// (103001, 2026-12-04).
-	var apiErr *AccountAPIError
-	if errors.As(err, &apiErr) && apiErr.Message != "" {
-		return Danmaku{}, errors.New(apiErr.Message)
-	}
 	if err != nil {
-		return Danmaku{}, err
+		return Danmaku{}, refusalInWords(err)
 	}
 	data := mapField(obj, "data")
 	posted := data

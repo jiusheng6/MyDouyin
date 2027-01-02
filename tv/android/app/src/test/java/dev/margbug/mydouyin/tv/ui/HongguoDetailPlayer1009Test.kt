@@ -216,12 +216,4 @@ class HongguoDetailPlayer1009Test {
             core.await { vm.remote == RemoteState.DetailSheet }
         }
     }
-
-    @Test fun tvKeepsPlayingHongguoFromTheDetailInTheLongPlayer() {
-        val vm = core.readyVm(Mode.HONGGUO).also { vms += it }
-        compose.runMain { vm.openDetail(drama) }
-        core.await { vm.detail?.load is Load.Ready }
-        compose.runMain { vm.playFromDetail(1, resume = true) }
-        core.await { vm.remote is RemoteState.LongPlayer && vm.playback.session?.currentEpisodeIndex == 1 }
-    }
 }

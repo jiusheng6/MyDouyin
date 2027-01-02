@@ -312,20 +312,25 @@ func (l *Log) Pause() Pause {
 
 // Recent is the timeline, newest first, up to limit (all when 0), without the
 // paused sources.
-func (l *Log) Recent(limit int) []Item {
+func (l *Log) Recent(limit int) []Item { return clip(l.recent(""), limit) }
+
+// RecentOf is src's part of the timeline, newest first.
+func (l *Log) RecentOf(src Source) []Item { return l.recent(src) }
+
+func (l *Log) recent(src Source) []Item {
 	if l == nil {
 		return nil
 	}
 	l.mu.Lock()
-	out := make([]Item, 0, len(l.watched))
+	var out []Item
 	for _, it := range l.watched {
-		if !l.paused.For(it.Source) {
+		if (src == "" || it.Source == src) && !l.paused.For(it.Source) {
 			out = append(out, it)
 		}
 	}
 	l.mu.Unlock()
 	sortNewest(out)
-	return clip(out, limit)
+	return out
 }
 
 // RecordSearch remembers a search typed in source. Repeating one moves it to

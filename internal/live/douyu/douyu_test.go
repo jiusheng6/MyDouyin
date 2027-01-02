@@ -867,7 +867,7 @@ func TestConnectDanmakuHandshakeHeartbeatAndReconnectBackoff(t *testing.T) {
 	client := NewClient(apiSrv.Client(), nil)
 	client.WebBaseURL = apiSrv.URL
 	client.MobileBaseURL = apiSrv.URL
-	client.WSURL = u.String()
+	client.WSURLs = []string{u.String()}
 	client.heartbeatInterval = 15 * time.Millisecond
 	client.sleepFn = func(ctx context.Context, d time.Duration) error {
 		sleepMu.Lock()

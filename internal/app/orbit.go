@@ -998,13 +998,21 @@ func (a *app) topRight(c *ui.Context) {
 			a.browserTopRightButton(c)
 			ui.Box(c.Key("top-dl-wrap")).Children(func() {
 				active := a.hasActiveDownloads()
-				if iconButton(c.Key("top-downloads"), iconDownload, 16, onOff(active, pal.accent, pal.muted), "下载列表").Clicked() {
-					a.openDownloadsList()
+				running := activeDownloadCount(a.dls().jobs)
+				btn := iconButton(c.Key("top-downloads"), iconDownload, 16, onOff(active, pal.accent, pal.muted), "下载列表")
+				if btn.Clicked() {
+					a.toggleDownloads()
 				}
-				if active {
+				switch {
+				case running > 0:
+					countBadge(c, running)
+				case active:
 					ui.Box(c).Absolute().Top(5).Right(5).Size(7, 7).Radius(4).
 						Background(pal.accent).
 						HitTest(func(float32, float32, ui.Rect) bool { return false })
+				}
+				if a.mode != modeYouTube {
+					a.downloadDock(c, btn)
 				}
 			})
 			dark := a.effectiveIsDark()
@@ -1099,6 +1107,7 @@ func (a *app) topRight(c *ui.Context) {
 		} else if a.mode == modeBili && a.bili != nil {
 			b := a.bili
 			if b.signedIn {
+				a.biliPersonalNav(c, b, w, availW, nameW)
 				btn := ui.ButtonBase(c.Key("bili-account")).Height(32).Padding(0, onOff(nameW > 0, float32(11), 5), 0, 5).Gap(7).Radius(16).
 					AlignItems(ui.Center).FocusRing(false).Label(tl(biliFirstNonEmpty(b.account.Name, "B站账号")))
 				on := b.accountOpen

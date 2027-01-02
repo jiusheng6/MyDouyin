@@ -21,6 +21,12 @@ func TestLiveHotChannels1494(t *testing.T) {
 		return &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 			body := ""
 			switch u := r.URL.String(); {
+			case strings.HasSuffix(u, "bussLive?bussType=1"):
+				body = `{"data":[{"gid":1.0,"gameFullName":"英雄联盟"},{"gid":2.0,"gameFullName":"穿越火线"}]}`
+			case strings.Contains(u, "bussLive?"):
+				body = `{"data":[]}`
+			case strings.HasSuffix(u, "getLiveList?iGid=2&iPageNo=1"):
+				body = `{"vList":[{"lProfileRoom":123,"sNick":"解说"}],"iTotalPage":1}`
 			case strings.HasSuffix(u, "getLiveList?iGid=0&iPageNo=1"):
 				body = `{"vList":[{"lProfileRoom":998,"sNick":"楚河","sIntroduction":"新主播","sGameFullName":"主机游戏","sScreenshot":"https://live-cover.msstatic.com/a.jpg","lTotalCount":5160729}],"iTotalPage":2}`
 			case strings.HasSuffix(u, "getLiveList?iGid=0&iPageNo=2"):
@@ -49,7 +55,7 @@ func TestLiveHotChannels1494(t *testing.T) {
 		Channels []ChannelTab `json:"channels"`
 	}
 	call(t, c, "GET", "/api/v1/modes/live/channels", nil, &tabs)
-	for _, want := range []string{"twitch", "rec_huya", "rec_douyu", "rec_bili", "rec_dy", "rec_twitch"} {
+	for _, want := range []string{"rec_huya", "rec_douyu", "rec_bili", "rec_dy", "rec_twitch"} {
 		if !slices.ContainsFunc(tabs.Channels, func(ch ChannelTab) bool { return ch.ID == want && ch.Kind == "live" }) {
 			t.Errorf("no channel %q in %+v", want, tabs.Channels)
 		}
@@ -66,6 +72,14 @@ func TestLiveHotChannels1494(t *testing.T) {
 	page := feed("rec_huya", "")
 	if len(page.Items) != 1 || !page.HasMore {
 		t.Fatalf("rec_huya = %+v", page)
+	}
+	if len(page.Filters) != 1 || len(page.Filters[0].Options) != 2 || page.Filters[0].Options[1].Label != "网游竞技" {
+		t.Fatalf("Huya categories: %+v", page.Filters)
+	}
+	filter := url.Values{"area0": {page.Filters[0].Options[1].Value}, "area1": {"2"}}
+	selected := feed("rec_huya&filter="+url.QueryEscape(filter.Encode()), "")
+	if len(selected.Filters) != 2 || selected.Filters[1].Options[1].Label != "穿越火线" || len(selected.Items) != 1 || selected.Items[0].ID != "huya:123" {
+		t.Fatalf("Huya selection: %+v", selected)
 	}
 	card := page.Items[0]
 	if card.ID != "huya:998" || !card.IsLive || card.Author != "楚河" || card.Badge != "[虎牙] 直播中" || card.Extra["group"] != "虎牙热门" || !strings.Contains(card.Cover, "source=live") {

@@ -66,6 +66,9 @@ import dev.margbug.mydouyin.tv.ui.theme.TvColors
 import dev.margbug.mydouyin.tv.ui.theme.TvDims
 import dev.margbug.mydouyin.tv.ui.theme.TvIcons
 
+/** The TV's rail, for a pane whose ← would stop at something else on the way. */
+internal val LocalRailFocus = staticCompositionLocalOf<FocusRequester?> { null }
+
 internal val LocalRailDrawerDismiss = staticCompositionLocalOf<(() -> Unit)?> { null }
 
 /**
@@ -78,7 +81,7 @@ fun Rail(vm: AppViewModel, requester: FocusRequester, content: FocusRequester, m
     val focusManager = LocalFocusManager.current
     val inDrawer = LocalRailDrawerDismiss.current != null
     var expanded by rememberSaveable { mutableStateOf(inDrawer) }
-    val width by animateDpAsState(if (expanded) TvDims.railExpanded else TvDims.railCollapsed, tween(TvDims.FOCUS_ANIM_MS), label = "rail")
+    val width by animateDpAsState(if (expanded) LocalUiSize.current.forText(TvDims.railExpanded) else TvDims.railCollapsed, tween(TvDims.FOCUS_ANIM_MS), label = "rail")
     /** On the item of the page showing: the channel, or 搜索, 设置 and the like. */
     val current = remember { FocusRequester() }
     val interaction = if (isTv) Modifier
@@ -312,7 +315,7 @@ private fun RailItem(
                 afterClick()
             }
         },
-        modifier = Modifier.fillMaxWidth().height(if (isTv) 38.dp else 46.dp).then(touchLabel)
+        modifier = Modifier.fillMaxWidth().height(if (isTv) 38.dp + (LocalUiSize.current.forText(8.dp) - 8.dp) else 46.dp).then(touchLabel)
             .then(if (selected && current != null) Modifier.focusRequester(current) else Modifier),
         shape = RoundedCornerShape(12.dp),
         container = if (selected) accent.copy(alpha = 0.22f) else Color.Transparent,
@@ -333,7 +336,8 @@ private fun RailItem(
                         contentDescription = null,
                         modifier = Modifier.size(20.dp).clip(RoundedCornerShape(5.dp)),
                     )
-                    glyph != null -> Text(glyph, style = MaterialTheme.typography.labelLarge, color = itemInk)
+                    // It stands for an icon, and keeps an icon's size.
+                    glyph != null -> OwnTextSize { Text(glyph, style = MaterialTheme.typography.labelLarge, color = itemInk) }
                     icon != null -> Image(icon, null, colorFilter = ColorFilter.tint(itemInk), modifier = Modifier.size(22.dp))
                 }
                 if (dot != null) Box(Modifier.align(Alignment.TopEnd).size(7.dp).background(dot, CircleShape))

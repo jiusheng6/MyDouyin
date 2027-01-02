@@ -4,13 +4,15 @@ enum AppTab: Int, CaseIterable, Sendable {
     case discover = 0
     case search = 1
     case library = 2
-    case settings = 3
+    case mine = 3
+    case settings = 4
 
     var title: String {
         switch self {
         case .discover: return "发现"
         case .search: return "搜索"
         case .library: return "片库"
+        case .mine: return "我的"
         case .settings: return "设置"
         }
     }
@@ -20,6 +22,7 @@ enum AppTab: Int, CaseIterable, Sendable {
         case .discover: return "sparkles.rectangle.stack"
         case .search: return "magnifyingglass"
         case .library: return compatSymbol("play.square.stack", fallback: "rectangle.stack.badge.play")
+        case .mine: return "person"
         case .settings: return "gearshape"
         }
     }
@@ -29,6 +32,7 @@ enum AppTab: Int, CaseIterable, Sendable {
         case .discover: return "sparkles.rectangle.stack.fill"
         case .search: return "magnifyingglass"
         case .library: return compatSymbol("play.square.stack.fill", fallback: "rectangle.stack.badge.play.fill")
+        case .mine: return "person.fill"
         case .settings: return "gearshape.fill"
         }
     }
@@ -78,10 +82,15 @@ final class MainShellController: UIViewController {
         navControllers[AppTab.search.rawValue].viewControllers.first as? SearchViewController
     }
 
+    private var mineController: MineViewController? {
+        navControllers[AppTab.mine.rawValue].viewControllers.first as? MineViewController
+    }
+
     private lazy var navControllers: [UINavigationController] = [
         makeNav(root: BrowseViewController(store: store, router: router), tab: .discover),
         makeNav(root: SearchViewController(store: store, router: router), tab: .search),
         makeNav(root: LibraryViewController(store: store, router: router), tab: .library),
+        makeNav(root: MineViewController(store: store, router: router), tab: .mine),
         makeNav(root: SettingsViewController(store: store, router: router), tab: .settings),
     ]
     private var navPopDelegates: [ObjectIdentifier: NavInteractivePopDelegate] = [:]
@@ -255,6 +264,8 @@ final class MainShellController: UIViewController {
             return
         }
         cleanScreenChromeHidden = false
+        if tab == .search { searchController?.startClean() }
+        if tab == .mine { mineController?.followActiveMode() }
         selectedTab = tab
         if isRegularLayout == true {
             mountRegularNav(navControllers[tab.rawValue])
@@ -601,7 +612,7 @@ final class MainShellController: UIViewController {
         sidebarStack.addArrangedSubview(brandHeader)
         sidebarStack.setCustomSpacing(16, after: brandHeader)
 
-        // Primary 4 navigation rows
+        // Primary navigation rows
         for tab in AppTab.allCases {
             let row = SidebarRowButton(title: tab.title, symbolName: tab.symbolName)
             row.onTap = { [weak self] in
@@ -1263,6 +1274,8 @@ extension MainShellController: UITabBarControllerDelegate, UINavigationControlle
             pendingSameDiscoverTabAtRoot = false
             if selectedTab != tab {
                 cleanScreenChromeHidden = false
+                if tab == .search { searchController?.startClean() }
+                if tab == .mine { mineController?.followActiveMode() }
             }
             selectedTab = tab
             unifiedBottomDock.updateSelection(tab: tab, accent: Theme.accent(for: store.activeMode))

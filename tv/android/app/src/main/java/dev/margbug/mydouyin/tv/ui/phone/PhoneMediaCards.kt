@@ -480,7 +480,17 @@ internal fun LandscapeVideoCard(vm: AppViewModel, card: MediaCard, cover: String
 private fun MediaCard.progressFraction(): Float =
     if (progressSec > 0 && durationSec > 0) (progressSec.toFloat() / durationSec).coerceIn(0.02f, 1f) else 0f
 
-/** Live room: green LIVE pill, category, viewer count, one-line title, streamer avatar and name. */
+/** A MyLive room the core says is not on the air; one it could not ask about is not known to be. */
+internal val MediaCard.liveRoomOffAir: Boolean get() = source == Mode.LIVE && !isLive && extraText("state") in setOf("offline", "replay")
+
+/** A MyLive room followed here, rather than only by the account signed in to its platform. */
+internal val MediaCard.liveRoomFollowed: Boolean get() = source == Mode.LIVE && extraText("followed") == "true"
+
+/** A MyLive badge's platform, "抖音" of "[抖音] 直播中": the pill beside it says the rest, and two across leaves no room for both. */
+private val MediaCard.livePlatformBadge: String
+    get() = if (source == Mode.LIVE && badge.startsWith("[")) badge.substring(1).substringBefore(']') else badge
+
+/** Live room: LIVE or 未开播 pill, platform, viewer count, two-line title, streamer avatar and name, category. */
 @Composable
 internal fun LiveRoomCard(card: MediaCard, cover: String, avatar: String, modifier: Modifier = Modifier) {
     val tokens = MyDouyinColors.current
@@ -497,19 +507,28 @@ internal fun LiveRoomCard(card: MediaCard, cover: String, avatar: String, modifi
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    Box(Modifier.size(6.dp).background(LiveGreen, CircleShape))
-                    PhoneText("LIVE", style = PhoneTypography.badge, color = Color.White, maxLines = 1)
+                    val onAir = card.isLive || card.source != Mode.LIVE
+                    val state = when {
+                        onAir -> "LIVE"
+                        card.extraText("state") == "replay" -> "轮播中"
+                        card.liveRoomOffAir -> "未开播"
+                        else -> "状态未知"
+                    }
+                    Box(Modifier.size(6.dp).background(if (onAir) LiveGreen else Color(0xFF9CA3AF), CircleShape))
+                    PhoneText(state, style = PhoneTypography.badge, color = Color.White, maxLines = 1)
                 }
             },
-            topEnd = card.badge.takeIf { it.isNotEmpty() }?.let { { ArtworkBadge(it) } },
+            topEnd = card.livePlatformBadge.takeIf { it.isNotEmpty() }?.let { { ArtworkBadge(it) } },
             bottomEnd = viewers.takeIf { it.isNotEmpty() }?.let { { ArtworkBadge("$it 人在看") } },
         )
-        TitleText(card.title, lines = 1)
+        TitleText(card.title, lines = 2)
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-            AvatarBadgeView(card.author.ifBlank { card.title }, url = avatar, size = 16.dp, live = true, ringColor = LiveGreen)
+            val onAir = card.isLive || card.source != Mode.LIVE
+            AvatarBadgeView(card.author.ifBlank { card.title }, url = avatar, size = if (onAir) 20.dp else 16.dp, live = onAir, ringColor = LiveGreen)
             MetaText(card.author.ifEmpty { card.subtitle }, Modifier.weight(1f))
             card.extraText("quality").takeIf { it.isNotEmpty() }?.let { MetaText(it, color = tokens.textTertiary) }
         }
+        if (card.source == Mode.LIVE && card.author.isNotEmpty() && card.subtitle.isNotBlank()) MetaText(card.subtitle, color = tokens.textTertiary)
     }
 }
 

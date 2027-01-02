@@ -189,8 +189,7 @@ class HongguoHandoff1278Test {
         assertEquals("hvc1.1.6.L153", format.codecs?.split('.')?.take(4)?.joinToString("."))
         val info = MediaCodecUtil.getDecoderInfos(MimeTypes.VIDEO_H265, false, false).single()
         // The level alone puts it past the decoder: at this size it is a tenth of what the decoder takes.
-        val context = RuntimeEnvironment.getApplication()
-        assertEquals(false, info.isFormatSupported(context, format))
+        assertEquals(false, info.supportsTestFormat(format))
         return ExoPlaybackException.createForRenderer(
             IllegalStateException("configure"), "MediaCodecVideoRenderer", 0, format,
             C.FORMAT_EXCEEDS_CAPABILITIES, false, PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,

@@ -546,6 +546,10 @@ func TestVideoDetailTags(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{
 				"aid": 1, "bvid": "BV1aa411c7m1", "cid": 10, "title": "视频",
 				"pages": []map[string]any{{"cid": 10, "page": 1, "part": "P1", "duration": 60}},
+				"ugc_season": map[string]any{"id": 7, "title": "合集", "sections": []map[string]any{{"episodes": []map[string]any{
+					{"aid": 1, "bvid": "BV1aa411c7m1", "cid": 10, "title": "视频", "arc": map[string]any{"duration": 60, "pubdate": 1798000000, "ctime": 1797000000}},
+					{"aid": 2, "bvid": "BV1aa411c7m2", "cid": 20, "title": "没有时间", "arc": map[string]any{"duration": 60}},
+				}}}},
 			}})
 		case "/x/web-interface/view/detail/tag":
 			if tagsFail {
@@ -568,6 +572,9 @@ func TestVideoDetailTags(t *testing.T) {
 	}
 	if strings.Join(d.Tags, ",") != "原神,游戏攻略" {
 		t.Fatalf("tags = %q", d.Tags)
+	}
+	if eps := d.Season.Episodes; len(eps) != 2 || eps[0].PubDate.Unix() != 1798000000 || !eps[1].PubDate.IsZero() { // #1965
+		t.Fatalf("合集 publish times: %+v", eps)
 	}
 
 	movie, err := c.VideoDetail(context.Background(), "BV1gnCizmEBU")

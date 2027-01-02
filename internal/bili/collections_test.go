@@ -112,3 +112,29 @@ func TestVideoSearchFilter1470(t *testing.T) {
 		t.Errorf("plain search asked %v", q)
 	}
 }
+
+// #1972: 订阅合集, as bilibili.com's player page does it.
+func TestSeasonSubscription1972(t *testing.T) {
+	const relation, fav, unfav = "/x/web-interface/archive/relation", "/x/v3/fav/season/fav", "/x/v3/fav/season/unfav"
+	c, req := pgcTestServer(t, map[string]string{
+		relation: `{"code":0,"data":{"attention":false,"favorite":true,"season_fav":true,"like":false,"coin":0}}`,
+		fav:      `{"code":0,"data":0}`,
+		unfav:    `{"code":-400,"message":"请求错误"}`,
+	})
+	if on, err := c.SeasonSubscribed(t.Context(), "BV1in"); err != nil || !on || req(relation).Get("bvid") != "BV1in" {
+		t.Errorf("subscribed = %v, %v, asked %v", on, err, req(relation))
+	}
+	if err := c.SubscribeSeason(t.Context(), 2046621, true); err != nil {
+		t.Error(err)
+	}
+	if q := req(fav); q.Get("season_id") != "2046621" || q.Get("csrf") != "CSRF1" || q.Get("platform") != "web" {
+		t.Errorf("subscribing sent %v", q)
+	}
+	if err := c.SubscribeSeason(t.Context(), 2046621, false); err == nil || req(unfav).Get("season_id") != "2046621" {
+		t.Errorf("unsubscribing = %v, sent %v", err, req(unfav))
+	}
+	c.SetSession(Session{})
+	if c.SubscribeSeason(t.Context(), 1, true) == nil {
+		t.Error("subscribed signed out")
+	}
+}

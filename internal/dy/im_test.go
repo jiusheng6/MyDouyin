@@ -67,7 +67,7 @@ func TestChatDecode(t *testing.T) {
 		t.Fatalf("got %+v", ch)
 	}
 	for i, m := range ch.Msgs {
-		if m != want[i] {
+		if !reflect.DeepEqual(m, want[i]) {
 			t.Errorf("message %d: %+v, want %+v", i, m, want[i])
 		}
 	}
@@ -933,7 +933,7 @@ func TestChatExtraCardDecoding(t *testing.T) {
 		{15, `{"hello_text":"打个招呼吧"}`, Message{Text: "打个招呼吧"}},
 	} {
 		ch, err := chat(pb(nil).bytes(2, pb(nil).uint(6, tc.kind).str(8, tc.content)), "me")
-		if err != nil || len(ch.Msgs) != 1 || ch.Msgs[0] != tc.want {
+		if err != nil || len(ch.Msgs) != 1 || !reflect.DeepEqual(ch.Msgs[0], tc.want) {
 			t.Errorf("kind %d %s: got %+v, %v, want %+v", tc.kind, tc.content, ch.Msgs, err, tc.want)
 		}
 	}

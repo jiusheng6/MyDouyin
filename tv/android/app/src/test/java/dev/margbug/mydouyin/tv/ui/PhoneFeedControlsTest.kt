@@ -7,7 +7,10 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.doubleClick
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.pinch
 import androidx.compose.ui.test.swipeUp
+import dev.margbug.mydouyin.tv.core.TapToPause
+import dev.margbug.mydouyin.tv.player.pinTapToPause
 import dev.margbug.mydouyin.tv.player.TouchLock
 import dev.margbug.mydouyin.tv.remote.RemoteState
 import androidx.compose.ui.test.getBoundsInRoot
@@ -61,6 +64,7 @@ class PhoneFeedControlsTest {
     private val drama = MediaCard(Mode.HONGGUO, "1001", "短剧甲", isVertical = true, totalEpisodes = 2)
     private val clip = MediaCard(Mode.DOUYIN, "d0", "抖音短片", author = "作者0", isVertical = true, durationSec = 60)
     private var signedIn = false
+    private var douyinFeed = listOf(clip)
 
     @Before fun start() {
         core.start()
@@ -69,13 +73,14 @@ class PhoneFeedControlsTest {
                 "/api/v1/modes/hongguo/channels" -> PhoneTestCore.json("""{"channels":[{"id":"recommend","title":"刷剧","kind":"short_feed"}]}""")
                 "/api/v1/modes/hongguo/feed" -> PhoneTestCore.json(CoreJson.encodeToString(FeedPage(items = listOf(drama))))
                 "/api/v1/modes/douyin/channels" -> PhoneTestCore.json("""{"channels":[{"id":"recommend","title":"推荐","kind":"short_feed"}]}""")
-                "/api/v1/modes/douyin/feed" -> PhoneTestCore.json(CoreJson.encodeToString(FeedPage(items = listOf(clip))))
+                "/api/v1/modes/douyin/feed" -> PhoneTestCore.json(CoreJson.encodeToString(FeedPage(items = douyinFeed)))
                 "/api/v1/play" -> {
                     val r = CoreJson.decodeFromString<PlayRequest>(body)
                     if (r.source == Mode.DOUYIN) {
+                        val played = douyinFeed.first { it.id == r.id }
                         // As core's douyinActions: only a signed-in account can like.
                         return@route PhoneTestCore.json(CoreJson.encodeToString(PlaySession(
-                            "s-${r.id}", Mode.DOUYIN, r.id, title = clip.title, streamUrl = core.server.url("/video.mp4").toString(),
+                            "s-${r.id}", Mode.DOUYIN, r.id, title = played.title, author = played.author, isLive = played.isLive, streamUrl = core.server.url("/video.mp4").toString(),
                             isVertical = true, durationSec = 60, actions = PlayActions(canLike = signedIn, canCollect = signedIn),
                         )))
                     }
@@ -224,6 +229,84 @@ class PhoneFeedControlsTest {
         assertTrue("paused, they stay", authorShown())
     }
 
+    private fun tapStage() {
+        compose.onRoot().performTouchInput { click(center) }
+        advance(400)
+    }
+
+    private fun swipeTo(vm: AppViewModel, card: MediaCard) {
+        compose.onRoot().performTouchInput { swipeUp() }
+        core.await { vm.playback.session?.id == card.id }
+        compose.runMain { vm.playback.onFirstFrameRendered() }
+        playing(vm, true)
+        advance(600)
+    }
+
+    // ------------------------------------------------------------------ 暂停图标 (#1933)
+
+    private fun pauseGlyphShown() = compose.onAllNodesWithContentDescription("已暂停").fetchSemanticsNodes().isNotEmpty()
+
+    @Test fun everyVideoOfTheFeedShowsThePauseGlyphNotOnlyTheFirst() {
+        signedIn = true
+        val second = clip.copy(id = "d1", title = "第二条", author = "作者1")
+        douyinFeed = listOf(clip, second)
+        val vm = bingeFeed(clip)
+        tapStage()
+        playing(vm, false)
+        advance(100)
+        assertTrue("paused, the first video shows it", pauseGlyphShown())
+
+        swipeTo(vm, second)
+        assertTrue("the next video plays, without it", !pauseGlyphShown())
+        tapStage()
+        playing(vm, false)
+        advance(100)
+        compose.saveUiCapture("1933-second-video-paused")
+        assertTrue("paused, the second video shows it too", pauseGlyphShown())
+    }
+
+    // ------------------------------------------------------------------ 刷经直播后控件消失 (#1930)
+
+    @Test fun controlsHiddenOnALiveRoomAreBackOnTheNextVideoAndAfterTheBackground() {
+        val room = clip.copy(id = "l1", title = "直播间", author = "主播", isLive = true, durationSec = 0)
+        val after = clip.copy(id = "d2", title = "直播后的视频", author = "作者2")
+        douyinFeed = listOf(clip, room, after)
+        val vm = bingeFeed(clip) { it.pinTapToPause(TapToPause.SINGLE) }
+        swipeTo(vm, room)
+        tapStage()
+        assertTrue("a tap on a live room hides its controls", !shareShown())
+
+        swipeTo(vm, after)
+        compose.saveUiCapture("1930-video-after-live")
+        assertTrue("the next video has its controls", shareShown())
+        compose.onNodeWithText("@作者2").assertIsDisplayed()
+        compose.onNodeWithText("设置").assertIsDisplayed()
+
+        compose.runMain {
+            vm.onStop()
+            vm.onStart()
+        }
+        advance(600)
+        assertTrue("and after a while in the background", shareShown())
+        compose.onNodeWithText("设置").assertIsDisplayed()
+    }
+
+    /** 单击暂停 leaves only a double tap to show hidden controls: 退出清屏 must not end on a bare picture. */
+    @Test fun leavingCleanScreenShowsControlsHiddenBeforeIt() {
+        bingeFeed(clip) { it.pinTapToPause(TapToPause.SINGLE) }
+        compose.onRoot().performTouchInput { doubleClick(center) }
+        advance(400)
+        assertTrue("a double tap hides them", !shareShown())
+        compose.onRoot().performTouchInput { pinch(center - Offset(40f, 0f), center - Offset(200f, 0f), center + Offset(40f, 0f), center + Offset(200f, 0f)) }
+        advance(400)
+        compose.onNodeWithText("退出清屏").performClick()
+        advance(400)
+        assertTrue("退出清屏 shows them", shareShown())
+        compose.onNodeWithText("设置").assertIsDisplayed()
+    }
+
+    private fun shareShown() = compose.onAllNodesWithContentDescription("分享和更多").fetchSemanticsNodes().isNotEmpty()
+
     // ------------------------------------------------------------------ 进度条抬高 (#1124)
 
     @Test fun withControlsTheBarSitsBesideTheTimeAndHiddenAHairlineHugsTheBottom() {
@@ -236,8 +319,8 @@ class PhoneFeedControlsTest {
         assertTrue("the time follows the bar", time.left >= bar.right)
         compose.onNodeWithTag(SHORT_PEEK_PROGRESS_TAG).assertDoesNotExist()
 
-        // 双击暂停 (the default): a tap hides the controls, leaving the hairline at the very bottom.
-        compose.onRoot().performTouchInput { click(center) }
+        // 双击暂停 (the default): a tap off the middle, which pauses (#2030), hides the controls, leaving the hairline at the very bottom.
+        compose.onRoot().performTouchInput { click(Offset(width * 0.25f, height * 0.3f)) }
         advance(400)
         compose.onNodeWithContentDescription("播放进度").assertDoesNotExist()
         val peek = compose.onNodeWithTag(SHORT_PEEK_PROGRESS_TAG).assertExists().getBoundsInRoot()

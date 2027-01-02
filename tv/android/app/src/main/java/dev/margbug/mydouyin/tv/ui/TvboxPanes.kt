@@ -75,7 +75,7 @@ internal fun LocalT3Setting(vm: AppViewModel) {
         valueColor = if (enabled) LocalAccent.current else TvColors.textDim,
     ) { vm.updateSettings { it.copy(tvboxLocalT3 = !it.tvboxLocalT3) } }
     Text(
-        "电脑关机、未配对或桌面引擎不可用时，由这台设备下载并运行订阅代码，只支持含 classes.dex 的 JAR，不支持 Python 或 JS 脚本。请仅使用可信订阅。",
+        "伴侣在线时优先由伴侣解析；电脑关机、未配对或伴侣运行不了某个片源时，才由这台设备下载并运行订阅代码。播放页副标题会写明是「伴侣解析」还是「本机解析」。本机只支持含 classes.dex 的 JAR，不支持 Python 或 JS 脚本，这些仅桌面伴侣可用。网盘源要登录时会弹出二维码。请仅使用可信订阅。",
         style = MaterialTheme.typography.bodySmall,
         color = TvColors.textDim,
     )
@@ -371,7 +371,7 @@ private fun SourceRow(title: String, kind: String, list: List<SourceEntry>, acti
                 TvSurface(
                     onClick = { onOpen(src) },
                     onLongClick = if (kind == DEPOT_KIND) null else ({ vm.deleteSource(src.id, src.kind.ifEmpty { kind }) }),
-                    modifier = Modifier.size(width = 236.dp, height = 84.dp),
+                    modifier = Modifier.size(width = LocalUiSize.current.forText(236.dp), height = LocalUiSize.current.forText(84.dp)),
                     shape = RoundedCornerShape(14.dp),
                 ) {
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -523,7 +523,7 @@ fun LivePane(vm: AppViewModel) {
                 return
             }
             Row(Modifier.fillMaxSize().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-                LazyColumn(Modifier.width(170.dp).fillMaxHeight().focusRestorer(), verticalArrangement = Arrangement.spacedBy(6.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
+                LazyColumn(Modifier.width(LocalUiSize.current.forText(170.dp)).fillMaxHeight().focusRestorer(), verticalArrangement = Arrangement.spacedBy(6.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
                     itemsIndexed(groups, key = { i, it -> "${it.name}#$i" }) { i, grp ->
                         PillButton("${grp.name} ${grp.channels.size}", { selected = i }, Modifier.fillMaxWidth(), selected = i == selected, onFocus = { if (it) selected = i })
                     }
@@ -539,7 +539,7 @@ fun LivePane(vm: AppViewModel) {
 private fun LiveChannelGrid(vm: AppViewModel, groups: List<LiveGroup>, group: Int, modifier: Modifier) {
     val isTv = LocalIsTv.current
     BoxWithConstraints(modifier) {
-        val columns = if (isTv) 3 else tabletColumns(maxWidth - 8.dp, 164.dp, 12.dp)
+        val columns = if (isTv) (if (LocalUiSize.current.far) 2 else 3) else tabletColumns(maxWidth - 8.dp, 164.dp, 12.dp)
         CompositionLocalProvider(LocalBringIntoViewSpec provides PivotSpec(0.4f)) {
             LazyVerticalGrid(
                 GridCells.Fixed(columns),

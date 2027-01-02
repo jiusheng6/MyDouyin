@@ -71,6 +71,19 @@ type hgCommentFeed struct {
 	threads    map[string]*hgReplyThread
 	list       ui.ListState
 	auto       autoPager
+
+	// What is being written under the list.
+	draft     string
+	box       ui.Handle
+	wantFocus bool
+	sending   bool
+	myScore   int           // of 10, which a review must give
+	reply     hgReplyTarget // the comment draft answers, if any
+}
+
+// hgReplyTarget is the comment a reply answers: root, or replyID under it.
+type hgReplyTarget struct {
+	root, replyID, name string
 }
 
 func newHGCommentFeed(seriesID, episodeID string) *hgCommentFeed {
@@ -80,6 +93,16 @@ func newHGCommentFeed(seriesID, episodeID string) *hgCommentFeed {
 		seen:      map[string]bool{},
 		threads:   map[string]*hgReplyThread{},
 	}
+}
+
+// showEpisodeComments starts episodeID's comments. What was being written goes
+// along, as 连播 turns to the next episode under it.
+func (hp *hgPlayer) showEpisodeComments(episodeID string) {
+	f := newHGCommentFeed(hp.series.ID, episodeID)
+	if old := hp.epComments; old != nil && old.seriesID == f.seriesID && !old.sending {
+		f.draft = old.draft
+	}
+	hp.epComments = f
 }
 
 func (f *hgCommentFeed) reset(seriesID, episodeID string) {
@@ -272,6 +295,95 @@ func (a *app) hgLoadCommentReplies(f *hgCommentFeed, commentID string, reset boo
 	})
 }
 
+// hgPostComment posts what is written under f: a comment on the episode, a
+// reply to one, or a review with its score. It needs the 红果 account; refused,
+// the text stays in the box.
+func (a *app) hgPostComment(f *hgCommentFeed) {
+	h := a.hg
+	text := strings.TrimSpace(f.draft)
+	if h == nil || text == "" || f.sending || f.isSeries() && f.myScore == 0 {
+		return
+	}
+	api := a.hgAccount()
+	if api == nil || !h.auth.signedIn {
+		a.toast = "登录红果账号后才能发表评论"
+		a.hgOpenLogin()
+		return
+	}
+	f.sending = true
+	me, to, score := h.auth.account, f.reply, f.myScore
+	seriesID, episodeID := f.seriesID, f.episodeID
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), hgRequestTimeout)
+		defer cancel()
+		var cm hg.Comment
+		var err error
+		switch {
+		case episodeID == "":
+			cm, err = api.PostSeriesReview(ctx, seriesID, score, text)
+		case to.root != "":
+			cm, err = api.ReplyEpisodeComment(ctx, seriesID, episodeID, to.root, to.replyID, text)
+		default:
+			cm, err = api.PostEpisodeComment(ctx, seriesID, episodeID, text)
+		}
+		a.postTab(h, func() {
+			f.sending = false
+			if err != nil {
+				a.toast = "评论没发出去：" + onOff(errors.Is(err, context.DeadlineExceeded), "请求超时", err.Error())
+				return
+			}
+			// The answer may hold little more than the new id.
+			if cm.Author == "" || cm.Author == "红果用户" {
+				cm.Author = hgFirstNonEmpty(me.Name, "红果用户")
+			}
+			cm.AvatarURL = hgFirstNonEmpty(cm.AvatarURL, me.AvatarURL)
+			if strings.TrimSpace(f.draft) == text {
+				f.draft = ""
+			}
+			f.myScore = 0
+			if to.root == "" {
+				f.addOwn(cm)
+			} else {
+				cm.ReplyTo = onOff(to.replyID != "", to.name, "")
+				if f.reply == to {
+					f.reply = hgReplyTarget{}
+				}
+				if th := f.addOwnReply(to.root, cm); !th.loaded {
+					a.hgLoadCommentReplies(f, to.root, false)
+				}
+			}
+			a.toast = "评论已发布"
+		})
+	}()
+}
+
+// addOwn puts the comment just posted first and shows it.
+func (f *hgCommentFeed) addOwn(cm hg.Comment) {
+	rest := f.items
+	f.items = nil
+	f.appendUnique([]hg.Comment{cm})
+	f.items = append(f.items, rest...)
+	f.total++
+	f.list.ScrollTo(0, ui.Start)
+}
+
+// addOwnReply opens root's replies with the one just posted.
+func (f *hgCommentFeed) addOwnReply(root string, cm hg.Comment) *hgReplyThread {
+	th := f.threads[root]
+	if th == nil {
+		th = &hgReplyThread{}
+		f.threads[root] = th
+	}
+	th.open = true
+	th.appendUnique([]hg.Comment{cm})
+	for i := range f.items {
+		if f.items[i].ID == root {
+			f.items[i].ReplyCount++
+		}
+	}
+	return th
+}
+
 // hgEnsureActiveComments ensures the active sub-tab feed in the player drawer has started loading.
 func (a *app) hgEnsureActiveComments(hp *hgPlayer) {
 	if hp == nil {
@@ -291,7 +403,7 @@ func (a *app) hgEnsureActiveComments(hp *hgPlayer) {
 		return
 	}
 	if hp.epComments == nil || hp.epComments.seriesID != hp.series.ID || hp.epComments.episodeID != ep.ID {
-		hp.epComments = newHGCommentFeed(hp.series.ID, ep.ID)
+		hp.showEpisodeComments(ep.ID)
 	}
 	if !hp.epComments.loaded && !hp.epComments.loading && hp.epComments.err == "" {
 		a.hgLoadCommentFeed(hp.epComments, false)
@@ -417,6 +529,7 @@ func (a *app) hgCommentsDrawerBody(c *ui.Context, h *hgApp, hp *hgPlayer) {
 				a.hgAvatar(c, h, cm.AvatarURL, cm.Author, cmAvatar)
 				ui.Column(c).Gap(6).Grow(1).Shrink(1).MinWidth(0).Children(func() {
 					a.hgCommentContent(c, cm, cmText, false)
+					a.hgReplyLink(c, feed, hgReplyTarget{root: cm.ID, name: cm.Author})
 				})
 			})
 		case hgRowReply:
@@ -430,6 +543,7 @@ func (a *app) hgCommentsDrawerBody(c *ui.Context, h *hgApp, hp *hgPlayer) {
 				a.hgAvatar(c, h, rep.AvatarURL, rep.Author, cmReplyAvatar)
 				ui.Column(c).Gap(4).Grow(1).Shrink(1).MinWidth(0).Children(func() {
 					a.hgCommentContent(c, rep, cmReplyText, true)
+					a.hgReplyLink(c, feed, hgReplyTarget{root: cm.ID, replyID: rep.ID, name: rep.Author})
 				})
 			})
 		case hgRowReplyActions:
@@ -462,6 +576,103 @@ func (a *app) hgCommentsDrawerBody(c *ui.Context, h *hgApp, hp *hgPlayer) {
 			feed.auto.load(c, foot, len(feed.items), feed.canLoadMore(), func() { a.hgLoadCommentFeed(feed, false) })
 		}
 	}).Grow(1)
+	if a.hgAccount() != nil {
+		ui.Box(c).FillWidth().Height(1).Background(pal.hairline)
+		ui.Column(c.Key("hg-cm-composer")).Padding(10, 14, 12, 14).Children(func() {
+			a.hgCommentComposer(c, feed)
+		})
+	}
+}
+
+// hgReplyLink is 回复 under an episode's comment. Reviews take none: 红果's
+// reply endpoint here answers episode comments only.
+func (a *app) hgReplyLink(c *ui.Context, f *hgCommentFeed, to hgReplyTarget) {
+	if f.isSeries() || to.root == "" || a.hgAccount() == nil {
+		return
+	}
+	ui.Row(c).Children(func() {
+		if hgCommentLink(c, "reply:"+to.root+":"+to.replyID, "回复") {
+			to.name = hgFirstNonEmpty(to.name, "红果用户")
+			f.reply, f.wantFocus = to, true
+		}
+	})
+}
+
+// hgCommentComposer is the box a comment, a reply or a review is written in.
+// A review's stars share its line, and go above it where that is too narrow.
+func (a *app) hgCommentComposer(c *ui.Context, f *hgCommentFeed) {
+	ui.Column(c).FillWidth().Gap(6).Children(func() {
+		if f.reply.root != "" {
+			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, tl("回复 @"+f.reply.name)).FontSize(11).FontWeight(boldWeight(600)).TextColor(pal.accent).SingleLine().Grow(1)
+				if iconButton(c.Key("hg-cm-reply-cancel"), iconClose, 11, pal.muted, "取消回复").Clicked() {
+					f.reply = hgReplyTarget{}
+				}
+			})
+		}
+		ui.Row(c).FillWidth().Wrap().Gap(8).AlignItems(ui.Center).Children(func() {
+			if f.isSeries() {
+				f.scoreStars(c)
+			}
+			ui.Row(c.Key("hg-cm-line")).Grow(1).Shrink(1).MinWidth(240).Gap(8).AlignItems(ui.Center).Children(func() {
+				a.hgCommentLine(c, f)
+			})
+		})
+	})
+}
+
+// scoreStars are the five stars a review is scored with, two points each.
+func (f *hgCommentFeed) scoreStars(c *ui.Context) {
+	ui.Row(c.Key("hg-cm-stars")).Height(34).Shrink(0).AlignItems(ui.Center).Children(func() {
+		ui.Text(c, tl("评分")).FontSize(12.5).FontWeight(boldWeight(600)).TextColor(pal.text).SingleLine().Margin(0, 6, 0, 0)
+		for s := 2; s <= 10; s += 2 {
+			b := ui.ButtonBase(c.Key(fmt.Sprint("hg-cm-star", s))).Size(24, 28).Center().FocusRing(false).Cursor(ui.CursorPointer).Label(tl(fmt.Sprintf("%d 分", s)))
+			b.Children(func() {
+				ui.Icon(c, iconStar).Size(17, 17).TextColor(onOff(s <= f.myScore, pal.accent, pal.faint.Alpha(onOff[float32](b.Hovered(), 0.8, 0.4))))
+			})
+			if b.Clicked() {
+				f.myScore = s
+			}
+		}
+		// As wide without a score as with one, for the box beside it to stay.
+		ui.Row(c).Width(42).PaddingStart(6).Children(func() {
+			ui.Text(c, tl(onOff(f.myScore > 0, fmt.Sprintf("%d 分", f.myScore), "未评"))).FontSize(12).FontWeight(boldWeight(600)).TextColor(onOff(f.myScore > 0, pal.accent, pal.faint)).SingleLine()
+		})
+	})
+}
+
+func (a *app) hgCommentLine(c *ui.Context, f *hgCommentFeed) {
+	ph := "发一条友善的评论…"
+	switch {
+	case f.isSeries():
+		ph = "写下你对这部剧的评价…"
+	case f.reply.root != "":
+		ph = "写下回复内容…"
+	}
+	in := ui.TextInputBase(c.Key("hg-cm-input"), &f.draft).Bind(&f.box).Grow(1).Shrink(1).MinWidth(0).Height(34).PaddingX(12).Radius(10).
+		Background(pal.pillBg).Border(1, onOff(c.Focused(f.box), pal.accent.Alpha(0.6), pal.hairline)).
+		Placeholder(tl(ph)).PlaceholderColor(pal.faint).TextColor(pal.text).FontSize(13).Label(tl("评论输入框"))
+	if f.wantFocus {
+		in.Focus()
+		f.wantFocus = false
+	}
+	ready := !f.sending && strings.TrimSpace(f.draft) != "" && (!f.isSeries() || f.myScore > 0)
+	send := ui.ButtonBase(c.Key("hg-cm-send")).Height(34).PaddingX(16).Radius(10).Center().FocusRing(false).Disabled(!ready).Label(tl("发布"))
+	send.Background(onOff(ready, onOff(send.Hovered(), pal.accent.Alpha(0.9), pal.accent), pal.pillBg)).Children(func() {
+		ui.Text(c, tl(onOff(f.sending, "…", "发布"))).FontSize(13).FontWeight(boldWeight(600)).TextColor(onOff(ready, white, pal.faint)).SingleLine()
+	})
+	if in.Submitted() || send.Clicked() {
+		a.hgPostComment(f)
+	}
+}
+
+// hgCommentLink is a quiet text button among the comments.
+func hgCommentLink(c *ui.Context, key, label string) bool {
+	b := ui.ButtonBase(c.Key(key)).Padding(2, 4).Radius(4).FocusRing(false).Cursor(ui.CursorPointer).Label(tl(label))
+	b.Children(func() {
+		ui.Text(c, tl(label)).FontSize(cmLink).FontWeight(boldWeight(600)).TextColor(onOff(b.Hovered(), pal.accent, pal.muted)).SingleLine()
+	})
+	return b.Clicked()
 }
 
 func (a *app) hgCommentContent(c *ui.Context, cm hg.Comment, size float32, isReply bool) {
@@ -510,13 +721,7 @@ func (a *app) hgReplyActions(c *ui.Context, f *hgCommentFeed, cm hg.Comment) {
 	if open && th.err != "" {
 		ui.Text(c, tl(th.err)).FontSize(cmLink).TextColor(pal.faint)
 	}
-	link := func(key, label string) bool {
-		b := ui.ButtonBase(c.Key(key)).Padding(2, 4).Radius(4).FocusRing(false).Cursor(ui.CursorPointer).Label(tl(label))
-		b.Children(func() {
-			ui.Text(c, tl(label)).FontSize(cmLink).FontWeight(boldWeight(600)).TextColor(onOff(b.Hovered(), pal.accent, pal.muted)).SingleLine()
-		})
-		return b.Clicked()
-	}
+	link := func(key, label string) bool { return hgCommentLink(c, key, label) }
 	row := ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
 		switch {
 		case !open:
@@ -581,6 +786,11 @@ func (a *app) hgDetailReviewsSection(c *ui.Context, h *hgApp, p *hgPage) {
 				ui.Text(c, tl(strings.Join(meta, " · "))).FontSize(12).TextColor(pal.muted).SingleLine()
 			}
 		})
+		if a.hgAccount() != nil {
+			ui.Column(c.Key("hg-rev-composer")).FillWidth().Padding(12, 14).Radius(12).Background(pal.raised).Border(1, pal.hairline).Children(func() {
+				a.hgCommentComposer(c, f)
+			})
+		}
 
 		if f.err != "" && len(f.items) == 0 {
 			ui.Row(c).Gap(10).AlignItems(ui.Center).Padding(12).Radius(12).Background(pal.raised).Border(1, pal.hairline).Children(func() {

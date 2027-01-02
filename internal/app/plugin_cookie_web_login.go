@@ -22,7 +22,10 @@ import (
 const (
 	pluginCookieWebPollInterval       = 1200 * time.Millisecond
 	pluginCookieWebMaxAutoAuthRetries = 3
-	pluginMaxCookieFileBytes          = 2 << 20 // 2 MiB
+	// pluginCookieWebVisitorRecheck is how often cookies that did not change are
+	// checked again where visitors have a session too (AuthSpec.VisitorSession).
+	pluginCookieWebVisitorRecheck = 5 * time.Second
+	pluginMaxCookieFileBytes      = 2 << 20 // 2 MiB
 )
 
 // Injectable test seams for built-in cookie WebView login, file import, and
@@ -453,11 +456,21 @@ func pluginCollectSessionCookies(listFn func(domain string) ([]mygo.Cookie, erro
 }
 
 type pluginCookieWebPollState struct {
+	// visitorSession: the site gives visitors the session cookie, which signing
+	// in may leave as it is (#1951), so the cookies alone do not tell.
+	visitorSession bool
+	checkedAt      time.Time
+
 	initialSet           bool
 	initialFP            string
 	lastRejectedCookieFP string
 	lastAuthFailFP       string
 	authFailCount        int
+}
+
+func newPluginCookieWebPollState(m plugin.Manifest) pluginCookieWebPollState {
+	auth := m.EffectiveAuth()
+	return pluginCookieWebPollState{visitorSession: auth != nil && auth.VisitorSession}
 }
 
 // snapshot records whatever cookies already exist before a login attempt starts
@@ -476,7 +489,8 @@ func (s *pluginCookieWebPollState) snapshot(listFn func(domain string) ([]mygo.C
 // the initial snapshot and any unchanged rejected cookie fingerprint (e.g.
 // guest ct0 without auth_token). Once ImportCookie succeeds, transient
 // AuthStatus errors are retried up to pluginCookieWebMaxAutoAuthRetries times
-// per fingerprint before pausing automatic retries.
+// per fingerprint before pausing automatic retries. With visitorSession,
+// cookies that did not change are still checked every now and then.
 func (s *pluginCookieWebPollState) step(
 	ctx context.Context,
 	inst plugin.Instance,
@@ -502,13 +516,17 @@ func (s *pluginCookieWebPollState) step(
 		}
 	}
 	if !manual {
-		if fp == s.initialFP || fp == s.lastRejectedCookieFP {
+		if fp == s.lastRejectedCookieFP {
 			return plugin.AuthInfo{}, false, false, nil
 		}
-		if fp == s.lastAuthFailFP && s.authFailCount >= pluginCookieWebMaxAutoAuthRetries {
-			return plugin.AuthInfo{}, false, false, nil
+		if fp == s.initialFP || fp == s.lastAuthFailFP && s.authFailCount >= pluginCookieWebMaxAutoAuthRetries {
+			if !s.visitorSession || now.Sub(s.checkedAt) < pluginCookieWebVisitorRecheck {
+				return plugin.AuthInfo{}, false, false, nil
+			}
+			onVerifying = nil // most likely still the visitor: keep the status line still
 		}
 	}
+	s.checkedAt = now
 	if onVerifying != nil {
 		onVerifying()
 	}
@@ -766,7 +784,7 @@ func (a *app) pluginCreateCookieWebLogin(p *pluginApp, gen int) {
 
 		// Snapshot baseline cookies before navigating so fast sign-ins are
 		// never swallowed as initialFP.
-		var poll pluginCookieWebPollState
+		poll := newPluginCookieWebPollState(manifest)
 		poll.snapshot(listFn, domains, time.Now())
 
 		ready := make(chan struct{})

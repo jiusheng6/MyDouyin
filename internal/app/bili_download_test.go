@@ -51,14 +51,22 @@ func TestBiliSinglePartQualityPickerAndTopDownloadsEntry(t *testing.T) {
 	tt.SetSize(1440, 900)
 	a.switchMode(modeBili)
 
-	// Top-right 下载列表 button is always reachable and opens a.dl.open.
+	// Top-right 下载列表 button is always reachable: it opens the download
+	// panel, whose 打开下载列表 opens the dialog.
 	tt.Frame()
 	if err := tt.Click("下载列表"); err != nil {
 		t.Fatalf("click top-right 下载列表: %v", err)
 	}
 	tt.Frame()
-	if !a.dl.open {
-		t.Fatal("expected top-right 下载列表 to open downloadsDialog")
+	if !a.dl.floatOpen {
+		t.Fatalf("expected top-right 下载列表 to open the download panel: %q", tt.Texts())
+	}
+	if err := tt.Click("打开下载列表"); err != nil {
+		t.Fatalf("open downloads dialog: %v (texts %q)", err, tt.Texts())
+	}
+	tt.Frame()
+	if !a.dl.open || a.dl.floatOpen {
+		t.Fatal("expected 打开下载列表 to open downloadsDialog")
 	}
 	a.dl.open = false
 	tt.Frame()

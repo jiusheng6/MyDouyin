@@ -114,6 +114,9 @@ struct MediaCard: Hashable, Sendable {
     /// What a followed 红果 drama or 出品方 has new since the user last opened it: "有新季", "更新至45集" (#1578), "上新2部" (#1707).
     var updateText: String { extra["update"]?.stringValue ?? "" }
 
+    /// The music of a 抖音 post, "" where it is not known (#1886).
+    var musicId: String { source == .douyin ? extra["musicId"]?.stringValue ?? "" : "" }
+
     /// A work of the same IP, as 红果 lists them (#1626).
     var isSameIP: Bool { extra["adaptationKind"]?.stringValue == "same_ip" }
 
@@ -279,9 +282,11 @@ extension MediaCard {
         (extra["relatedSearches"]?.arrayValue ?? []).compactMap(\.stringValue)
     }
 
-    /// When and where a short video was posted, "2026-12-13 · 广东"; what is unknown is left out (#1467).
+    /// When and where a short video was posted, "昨天 22:15 · 广东"; what is unknown is left out (#1467, #1966).
     var postedText: String {
-        [publishedText, extra["ipLabel"]?.stringValue ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")
+        let at = extra["publishedAt"]?.intValue ?? 0
+        let day = at > 0 ? MediaFormat.postedAgo(Date(timeIntervalSince1970: TimeInterval(at))) : publishedText
+        return [day, extra["ipLabel"]?.stringValue ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")
     }
 
     /// 抖音's words that AI made a video or may have, as "作者声明：内容由 AI 生成"; "" for none (#1685).
@@ -481,6 +486,16 @@ struct CreatorProfile: Hashable, Sendable {
     let artworkMood: ArtworkMood
     var works: [MediaCard]
     var followingText: String = ""
+    /// `signature` in runs, those that name an account with whom they open; empty when it names nobody (#1977).
+    var signatureRuns: [SignatureRun] = []
+    /// What the account shows of itself: 女·20岁, its region, school and verification (#1979).
+    var tags: [String] = []
+}
+
+struct SignatureRun: Hashable, Sendable {
+    let text: String
+    /// The account an @某人 names, "" for plain text.
+    let authorId: String
 }
 
 struct CommentReplyItem: Hashable, Sendable {
@@ -666,6 +681,8 @@ struct PagedCommentResult: Hashable, Sendable {
     let nextCursor: String
     let hasMore: Bool
     var canPost: Bool = false
+    /// Whether the site takes a like for these comments and their replies; without it the hearts only count.
+    var canLike: Bool = false
     var totalCount: Int = 0
     var searchWord: String = ""
 }
@@ -817,6 +834,12 @@ struct PlaySessionData: Hashable, Sendable {
     var photoURLs: [URL] = []
     /// What 空降助手 may skip or color (#1716).
     var skipSegments: [CoreSkipSegment] = []
+    /// A live room's page on its site, to share; where its stream comes from, and "flv" or "hls" as sent (#1944).
+    var webURL = ""
+    var streamHost = ""
+    var streamProtocol = ""
+    /// Where who is on mic in the live room comes from (#1973), "" where the platform does not tell.
+    var liveGuestsEndpoint = ""
 }
 
 struct CompanionStatusSnapshot: Hashable, Sendable {
@@ -947,6 +970,14 @@ enum DouyinOrient: String, CaseIterable, Sendable {
     }
 }
 
+/// 搜索默认范围 (#2026): where a search starts when 搜索 is come to from another tab.
+enum SearchScope: String, CaseIterable, Sendable {
+    case all
+    case currentMode
+
+    var title: String { self == .all ? "全局搜索" : "当前所在平台" }
+}
+
 /// 默认清晰度 (#1577): the quality videos and live rooms start in. The raw value is the label the core matches, "" for
 /// each platform's own pick.
 enum DefaultQuality: String, CaseIterable, Sendable {
@@ -976,12 +1007,31 @@ struct AppSettings: Hashable, Sendable {
     var hidesShortCaption: Bool = false
     /// 红果隐藏进度条: no progress bar over a drama but while it is paused (#1711). Kept by the app, not the core.
     var hidesHongguoProgress: Bool = false
+    /// 暂停时显示居中播放图标: off, a paused short video or drama is the picture alone (#1960). Kept by the app, not the core.
+    var showsPauseIcon: Bool = true
+    /// B 站's home leaves out the banner, whose videos join the grid, and 继续观看; no platform's 热搜 shows in search
+    /// (#1956). Kept by the app, not the core.
+    var hidesBiliBanner: Bool = false
+    var hidesBiliResume: Bool = false
+    var hidesHotSearch: Bool = false
+    /// Kept by the app, not the core.
+    var searchScope: SearchScope = .currentMode
     /// 左滑进入作者主页 over 抖音's videos; off, sideways drags there scrub (#1689). Kept by the app, not the core.
     var leftSwipeOpensAuthor: Bool = true
     var defaultMode: ModeID = .douyin
     var autoplayNext: Bool = true
+    /// `autoplayNext` for 红果's dramas, a switch of its own (#2027). Kept by the app, not the core.
+    var dramaAutoplayNext: Bool = true
     /// 随机连播: `autoplayNext` picks the next B 站 or YouTube video of a list at random, not in order (#1742).
     var autoNextShuffle: Bool = false
+    /// 单视频循环: each 抖音 video plays over until swiped past, whatever `autoplayNext` is (#1974).
+    var douyinLoopSingle: Bool = false
+    /// Whether what ends in `mode` goes on to the next.
+    func autoplaysNext(in mode: ModeID) -> Bool { mode.content == .drama ? dramaAutoplayNext : autoplayNext }
+
+    mutating func setAutoplaysNext(_ on: Bool, in mode: ModeID) {
+        if mode.content == .drama { dramaAutoplayNext = on } else { autoplayNext = on }
+    }
     var skipIntroOutro: Bool = true
     var loudnessNorm: Bool = true
     var defaultSpeed: Float = 1.0
@@ -1081,6 +1131,25 @@ enum MediaFormat {
             return String(format: "%d:%02d:%02d", h, m, s)
         }
         return String(format: "%02d:%02d", m, s)
+    }
+
+    /// `date` as 小红书 and the Android app put it: 刚刚, 5 分钟前, 3 小时前, 昨天 22:15, 2 to 5 天前, then the day,
+    /// 12-20 within the year. Days go by the calendar, so last night is 昨天 at any hour (#1966).
+    static func postedAgo(_ date: Date, now: Date = Date(), timeZone: TimeZone = .current) -> String {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        let at = calendar.dateComponents([.year, .month, .day, .hour, .minute], from: date)
+        let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: date), to: calendar.startOfDay(for: now)).day ?? 0
+        let minutes = Int(now.timeIntervalSince(date)) / 60
+        let day = String(format: "%02d-%02d", at.month ?? 0, at.day ?? 0)
+        switch days {
+        case 0... where minutes < 1: return "刚刚"
+        case 0... where minutes < 60: return "\(minutes) 分钟前"
+        case 0: return "\(minutes / 60) 小时前"
+        case 1: return String(format: "昨天 %02d:%02d", at.hour ?? 0, at.minute ?? 0)
+        case 2...5: return "\(days) 天前"
+        default: return at.year == calendar.component(.year, from: now) ? day : "\(at.year ?? 0)-\(day)"
+        }
     }
 
     static func compactCount(_ value: Int) -> String {

@@ -162,6 +162,7 @@ func (a *app) rrRunDownload(j *dyDownloadJob) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	j.cancel, j.queued, j.status, j.Completed, j.Error = cancel, false, "正在解析播放地址…", false, ""
+	j.resetProgress()
 	epSID, dramaID, dst, quality, toasts := j.ID, j.Series, j.Dst, j.quality, j.toasts
 	coverURL, coverDst := j.CoverURL, j.CoverDst
 	sidecarOpts := a.downloadSidecarOpts()
@@ -170,10 +171,13 @@ func (a *app) rrRunDownload(j *dyDownloadJob) {
 		a.saveToasts = append(a.saveToasts, ui.Toast{ID: toastID, Title: tl("下载中…"), Timeout: -1})
 	}
 	a.persistDownloads()
-	show := func(status string) {
+	show := func(status string, reading *dlReading) {
 		a.post(func() {
 			if j.cancel != nil {
 				j.status = status
+				if reading != nil {
+					j.reportProgress(*reading)
+				}
 			}
 			if toasts && j.cancel != nil {
 				a.saveToasts = append(a.saveToasts, ui.Toast{ID: toastID, Title: tl(status), Timeout: -1})
@@ -217,7 +221,7 @@ func (a *app) rrRunDownload(j *dyDownloadJob) {
 // rrSaveEpisode saves episode epSID of drama dramaID to dst as the player
 // gets it, and says where it went: dst, or beside it as .ts for an HLS
 // stream of TS segments.
-func rrSaveEpisode(ctx context.Context, svc rr.Service, expose func(context.Context, string, media.StreamOptions, bool) (string, func(), error), dramaID, epSID, quality, dst string, show func(string)) (string, error) {
+func rrSaveEpisode(ctx context.Context, svc rr.Service, expose func(context.Context, string, media.StreamOptions, bool) (string, func(), error), dramaID, epSID, quality, dst string, show showDownload) (string, error) {
 	if svc == nil {
 		return "", errors.New("人人视频还没准备好，切到人人视频后再重试")
 	}
@@ -246,14 +250,14 @@ func rrSaveEpisode(ctx context.Context, svc rr.Service, expose func(context.Cont
 			return "", ctx.Err()
 		}
 		if !backup {
-			show("主线路失败，正在切换备用 CDN 重试…")
+			show("主线路失败，正在切换备用 CDN 重试…", nil)
 		}
 	}
 	return "", err
 }
 
 // rrSaveStream saves pb's stream, with the headers 人人's CDN asks for.
-func rrSaveStream(ctx context.Context, svc rr.Service, expose func(context.Context, string, media.StreamOptions, bool) (string, func(), error), pb rr.Playback, dst string, show func(string)) (string, error) {
+func rrSaveStream(ctx context.Context, svc rr.Service, expose func(context.Context, string, media.StreamOptions, bool) (string, func(), error), pb rr.Playback, dst string, show showDownload) (string, error) {
 	return saveMediaURL(ctx, expose, svc.MediaClient(), rrPlayerMergeHeaders(svc.MediaHeaders(), pb.Headers), pb.URL, false, dst, show)
 }
 
@@ -261,7 +265,7 @@ func rrSaveStream(ctx context.Context, svc rr.Service, expose func(context.Conte
 // default) with headers, and says where it went: an HLS playlist (hls, or
 // an address of .m3u8) joined into dst or a .ts beside it, any other through
 // the loopback proxy into dst.
-func saveMediaURL(ctx context.Context, expose func(context.Context, string, media.StreamOptions, bool) (string, func(), error), client *http.Client, headers map[string]string, src string, hls bool, dst string, show func(string)) (string, error) {
+func saveMediaURL(ctx context.Context, expose func(context.Context, string, media.StreamOptions, bool) (string, func(), error), client *http.Client, headers map[string]string, src string, hls bool, dst string, show showDownload) (string, error) {
 	hlsClient := client
 	if hlsClient == nil {
 		hlsClient = http.DefaultClient
@@ -277,7 +281,7 @@ func saveMediaURL(ctx context.Context, expose func(context.Context, string, medi
 	err = saveStream(ctx, u, dst, func(done, total int64) {
 		if title := downloadProgress(done, total); title != shown {
 			shown = title
-			show(title)
+			show(title, &dlReading{done: done, total: total})
 		}
 	})
 	release()
@@ -359,7 +363,7 @@ type hlsSegment struct {
 // AES-128, joined in order through a .part file. TS segments go to dst as
 // .ts; fragmented MP4 ones, after their init section, to dst. It says the
 // file it wrote.
-func saveHLS(ctx context.Context, client *http.Client, headers map[string]string, u, dst string, show func(string)) (string, error) {
+func saveHLS(ctx context.Context, client *http.Client, headers map[string]string, u, dst string, show showDownload) (string, error) {
 	text, base, err := hlsPlaylist(ctx, client, headers, u)
 	if err != nil {
 		return "", err
@@ -422,7 +426,8 @@ func saveHLS(ctx context.Context, client *http.Client, headers map[string]string
 		if _, err := f.Write(body); err != nil {
 			return fail(err)
 		}
-		show(fmt.Sprintf("下载中 %d%%（%d/%d 段）", (i+1)*100/len(segs), i+1, len(segs)))
+		show(fmt.Sprintf("下载中 %d%%（%d/%d 段）", (i+1)*100/len(segs), i+1, len(segs)),
+			&dlReading{done: int64(i + 1), total: int64(len(segs)), unit: dlUnitSegments})
 	}
 	if err := f.Sync(); err != nil {
 		return fail(err)

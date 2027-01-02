@@ -111,7 +111,7 @@ func TestFocusSearchShortcutSettings(t *testing.T) {
 		t.Fatal("missing conflict with cycle mode")
 	}
 	a.keyRec = &keyRecording{id: actFocusSearch, other: actNone}
-	a.recordKey(ui.InputEvent{Kind: ui.InputKeyDown, Key: ui.KeyU})
+	a.recordKey(ui.InputEvent{Kind: ui.InputKeyDown, Key: ui.KeyO})
 	if err := a.flushSettings(); err != nil {
 		t.Fatal(err)
 	}
@@ -126,14 +126,14 @@ func TestFocusSearchShortcutSettings(t *testing.T) {
 	if a.query != "" {
 		t.Fatal("old shortcut still active")
 	}
-	tt.Key(0, ui.KeyU)
+	tt.Key(0, ui.KeyO)
 	tt.Frame()
 	tt.Type("abc")
 	tt.Frame()
-	tt.Key(0, ui.KeyU)
-	tt.Type("u")
+	tt.Key(0, ui.KeyO)
+	tt.Type("o")
 	tt.Frame()
-	if a.query != "abcu" {
+	if a.query != "abco" {
 		t.Fatalf("rebound shortcut or typing failed: %q", a.query)
 	}
 	a.resetKeys()

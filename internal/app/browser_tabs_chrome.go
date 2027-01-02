@@ -39,7 +39,7 @@ func (a *app) browserChromeAutoHidden() bool {
 	}
 	// Not 清屏 (#1374): it takes the captions and bullet comments off the video
 	// alone, and stays on across pages and launches.
-	return full || a.theater
+	return full || a.theater && !a.biliKeepsTopBar()
 }
 
 func (a *app) toggleBrowserSideCollapsed() {

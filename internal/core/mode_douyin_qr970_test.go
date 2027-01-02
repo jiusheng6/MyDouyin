@@ -74,7 +74,7 @@ func TestDouyinQRFailureSaysWhichPageGaveNoCode(t *testing.T) {
 	}
 	var last QRPoll
 	for range 6 {
-		now = now.Add(2 * time.Second)
+		now = now.Add(dyQRWebTimeout / 3)
 		if last, err = m.QRPoll(t.Context(), start.SessionID); err != nil || last.Status == QRFailed {
 			break
 		}
@@ -108,12 +108,61 @@ func TestDouyinQRFailureNamesATimedOutPage(t *testing.T) {
 		t.Fatal(err)
 	}
 	var last QRPoll
-	for range 4 {
+	for range 10 {
 		if last, err = m.QRPoll(t.Context(), start.SessionID); err != nil || last.Status == QRFailed {
 			break
 		}
 	}
 	if err != nil || last.Status != QRFailed || !strings.Contains(last.Message, "网页登录页加载超时") {
 		t.Fatalf("last poll = %+v, %v; want the web page's timeout named", last, err)
+	}
+}
+
+// #1994: on a slow TV the web login page shows its code 34s in. Polls that find none while it loads
+// do not end the login, and one that never comes still ends it.
+func TestDouyinQRWaitsForASlowWebPage(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name  string
+		shown time.Duration // when the web page has its code; 0 is never
+		want  string
+	}{
+		{"code after 34s", 34 * time.Second, QRWaiting},
+		{"no code", 0, QRFailed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			now := start
+			m := newQR970Mode(t, &now, func(_ context.Context, pageURL, _ string) (WebResult, error) {
+				if strings.HasPrefix(pageURL, "https://sso.douyin.com/") {
+					return WebResult{Value: []byte(`{"ok":false,"errorCode":-1}`)}, nil
+				}
+				if pageURL == dy.LoginURL && tc.shown > 0 && now.Sub(start) >= tc.shown {
+					return WebResult{Value: []byte(`{"src":"data:image/png;base64,V0VC"}`)}, nil
+				}
+				return WebResult{Value: []byte(`{"src":""}`)}, nil
+			})
+			s, err := m.QRStart(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			var p QRPoll
+			for p.QRURL == "" && p.Status != QRFailed && now.Sub(start) < 2*time.Minute {
+				now = now.Add(2 * time.Second)
+				if p, err = m.QRPoll(t.Context(), s.SessionID); err != nil {
+					t.Fatal(err)
+				}
+				if p.Status == QRWaiting && p.QRURL == "" && now.Sub(start) > 10*time.Second && !strings.Contains(p.Message, "网页登录") {
+					t.Fatalf("message while waiting = %q, want it to offer the web login", p.Message)
+				}
+			}
+			took := now.Sub(start)
+			if p.Status != tc.want || (tc.shown > 0 && p.QRURL == "") {
+				t.Fatalf("after %v: %+v, want %s", took, p, tc.want)
+			}
+			if tc.want == QRFailed && (took < 60*time.Second || took > 90*time.Second) {
+				t.Fatalf("gave up after %v, want 60-90s", took)
+			}
+		})
 	}
 }

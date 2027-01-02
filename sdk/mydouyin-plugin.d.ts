@@ -433,6 +433,18 @@ export interface PlayProgressEvent {
   media_source_id?: string;
 }
 
+export interface WatchRecord {
+  card: CatalogCard;
+  episode_id?: string;
+  episode_token?: string;
+  episode_number?: number;
+  episode_title?: string;
+  position_sec?: number;
+  duration_sec?: number;
+  /** Unix 毫秒。 */
+  watched_at: number;
+}
+
 /** 阅读位置。saveChapterProgress() 收到的是逐个传入的参数，不是这个对象。 */
 export interface ChapterProgress {
   book_id: string;
@@ -579,6 +591,7 @@ export interface CatalogCard {
   id: string;
   work_id?: string;
   title: string;
+  tooltip?: string;
   /** gallery 按图集打开，list 打开一个列表，episode 是单独一集；其余按作品打开。 */
   content_kind?: string;
   kind_label?: string;
@@ -1055,6 +1068,11 @@ export interface PluginHooks {
    * 需要在 capabilities 声明 play_progress。
    */
   reportPlayProgress?(event: PlayProgressEvent): Awaitable<void>;
+  /**
+   * 登录账号在站点上的观看记录，最近的在前。登录后和回到插件时并入本机的「继续观看」。
+   * 需要在 capabilities 声明 play_progress。
+   */
+  watchHistory?(): Awaitable<WatchRecord[]>;
 }
 
 export interface HostConfig {

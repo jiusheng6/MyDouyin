@@ -16,7 +16,6 @@ import (
 // liveHot is 热门, the sidebar's list of the most watched rooms on air of
 // the platform chosen in the filter, or of all of them (#1494).
 type liveHot struct {
-	open     bool
 	platform livepkg.Platform
 	next     dy.Pager[livepkg.SearchRoom]
 	rooms    []livepkg.SearchRoom
@@ -40,7 +39,7 @@ func (a *app) liveOpenHot() {
 	}
 	l.leaveDiscover()
 	h := &l.hot
-	h.open = true
+	l.shelf, l.confirmKey = liveDockHot, ""
 	if h.platform != l.platformFilter || h.next == nil || !h.busy && a.clockNow().Sub(h.at) > liveHotFresh {
 		a.liveReloadHot(l)
 	}
@@ -52,12 +51,12 @@ func (a *app) liveReloadHot(l *liveApp) {
 	if svc == nil {
 		return
 	}
-	a.liveListRooms(h, l.platformFilter, svc.Hot(l.session, l.platformFilter))
+	a.liveListRooms(h, l.platformFilter, svc.Hot(l.session, l.platformFilter, a.livePlatformsOff()...))
 }
 
 // liveListRooms starts h over with the rooms next pages through.
 func (a *app) liveListRooms(h *liveHot, p livepkg.Platform, next dy.Pager[livepkg.SearchRoom]) {
-	*h = liveHot{open: h.open, platform: p, gen: h.gen + 1, next: next}
+	*h = liveHot{platform: p, gen: h.gen + 1, next: next}
 	a.liveMoreHot(h)
 }
 
@@ -90,13 +89,13 @@ func (a *app) liveDockState(l *liveApp) func(dockSpec) dockState {
 			return dockState{on: l.platformFilter == plat, click: func() { a.liveFilterPlatform(plat) }}
 		}
 		if sp.root == liveDockHot {
-			return dockState{on: l.hot.open, click: a.liveOpenHot}
+			return dockState{on: l.shelf == liveDockHot, click: a.liveOpenHot}
 		}
-		return dockState{on: !l.hot.open, click: func() { l.hot.open = false }}
+		return dockState{on: l.shelf == sp.root, click: func() { l.shelf, l.confirmKey = sp.root, "" }}
 	}
 }
 
-// liveListTabs switch the sidebar between the subscriptions and 热门.
+// liveListTabs switch the sidebar between the subscriptions, 热门 and 历史.
 func (a *app) liveListTabs(c *ui.Context, l *liveApp) {
 	tabs := slices.DeleteFunc(a.shownDock(modeLive, modeDockCatalogs[modeLive], a.liveDockState(l)), func(it dockItem) bool { return !it.isPage })
 	if len(tabs) == 1 && tabs[0].on {
@@ -128,6 +127,8 @@ func (a *app) liveListTabs(c *ui.Context, l *liveApp) {
 
 func liveHotError(p livepkg.Platform, err error) string {
 	switch {
+	case errors.Is(err, livepkg.ErrAdultLogin):
+		return "平台只向已登录并完成成人认证的账号列出 19+ 直播，请在「账号」里登录后刷新"
 	case errors.Is(err, dy.ErrNeedLogin):
 		return "登录抖音账号后可查看抖音热门直播"
 	case errors.Is(err, dy.ErrVerify):

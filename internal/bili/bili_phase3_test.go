@@ -147,6 +147,11 @@ func TestPGCAndLiveAPIs(t *testing.T) {
 			_, _ = w.Write([]byte(`{"code":0,"data":{"by_room_ids":{"1002":{"cover":"//i0.hdslb.com/l2.jpg","area_name":"音乐","online":1},"1003":{"cover":"//i0.hdslb.com/l3.jpg"}}}}`))
 		case "/room/v1/Room/get_info":
 			_, _ = w.Write([]byte(`{"code":0,"data":{"room_id":1001,"uid":10,"title":"直播间1详情","online":5555,"live_status":1,"area_name":"网游"}}`))
+		case "/live_user/v1/UserInfo/get_anchor_in_room":
+			if r.URL.Query().Get("roomid") != "1001" {
+				t.Errorf("host asked of room %q", r.URL.Query().Get("roomid"))
+			}
+			_, _ = w.Write([]byte(`{"code":0,"data":{"info":{"uid":10,"uname":"主播1","face":"//i0.hdslb.com/face1.jpg"}}}`))
 		case "/xlive/web-room/v2/index/getRoomPlayInfo":
 			_, _ = w.Write([]byte(`{"code":0,"data":{"room_id":1001,"live_status":1,"playurl_info":{"playurl":{"g_qn_desc":[{"qn":10000,"desc":"原画"},{"qn":250,"desc":"超清"}],"stream":[{"protocol_name":"http_stream","format":[{"format_name":"flv","codec":[{"codec_name":"avc","current_qn":250,"accept_qn":[10000,250],"base_url":"/live.flv","url_info":[{"host":"https://flv.example","extra":"?a=1"}]}]}]},{"protocol_name":"http_hls","format":[{"format_name":"ts","codec":[{"codec_name":"avc","current_qn":250,"accept_qn":[10000,250],"base_url":"/live.m3u8","url_info":[{"host":"https://hls.example","extra":"?b=2"}]}]}]}]}}}}`))
 		case "/xlive/web-room/v1/index/getDanmuInfo":
@@ -200,7 +205,8 @@ func TestPGCAndLiveAPIs(t *testing.T) {
 		t.Fatalf("SearchLive: %+v err=%v", sRooms, err)
 	}
 	ri, err := c.LiveRoomInfo(ctx, 1001)
-	if err != nil || ri.Online != 5555 {
+	// get_info has no name or avatar of the host (#1944).
+	if err != nil || ri.Online != 5555 || ri.UName != "主播1" || ri.Face != "https://i0.hdslb.com/face1.jpg" {
 		t.Fatalf("LiveRoomInfo: %+v err=%v", ri, err)
 	}
 	lpb, err := c.LivePlayURL(ctx, 1001, 250)

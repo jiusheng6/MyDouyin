@@ -459,6 +459,31 @@ final class QRLoginViewController: UIViewController {
     }
 }
 
+/// Meta's pages open a captcha in a frame that starts at a blank page of the site's own, and go on once they read its
+/// path. Instagram may send that page to its login page, which no frame may show: the path cannot be read, and no login
+/// got past it (#1983). WebKit lets nobody answer an https request, so the blank page is written into the frame instead.
+enum MetaCaptchaFrame {
+    static func isTurnedAway(to url: URL, on site: CoreWebLogin) -> Bool {
+        url.path.hasPrefix("/accounts/login") && site.owns(host: url.host ?? "")
+    }
+
+    /// `open` gives the still empty frame the page's origin and address, which `replaceState` may then change.
+    static let blankInPlace = """
+    for (const frame of document.querySelectorAll('iframe')) {
+        const path = '/common/referer_frame.php';
+        if (new URL(frame.src, location.href).pathname !== path) continue;
+        setTimeout(() => {
+            const page = frame.contentDocument;
+            page.open();
+            page.write('<!DOCTYPE html><html><head></head><body style="margin: 0"></body></html>');
+            frame.contentWindow.history.replaceState(null, '', path);
+            page.close();
+        }, 0);
+    }
+    null
+    """
+}
+
 // MARK: - In-app web login
 
 /// The site's own login page in a visible WKWebView. Once a session
@@ -653,7 +678,11 @@ final class WebLoginViewController: UIViewController, WKNavigationDelegate, WKUI
         if scheme == "about" { return .allow }
         guard scheme == "https" else { return .cancel }
         let mainFrame = navigationAction.targetFrame?.isMainFrame ?? true
-        if !mainFrame { return .allow }
+        if !mainFrame {
+            guard MetaCaptchaFrame.isTurnedAway(to: url, on: site) else { return .allow }
+            _ = try? await webView.evaluateJavaScript(MetaCaptchaFrame.blankInPlace)
+            return .cancel
+        }
         let safeOrigin = (url.port == nil || url.port == 443) && url.user == nil && url.password == nil
         return safeOrigin && site.allowsNavigation(host: url.host ?? "") ? .allow : .cancel
     }

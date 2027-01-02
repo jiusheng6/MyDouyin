@@ -834,6 +834,9 @@ func (l *Live) Play() {
 		l.split.audioEnded = false
 		l.split.tailSince = time.Time{}
 	}
+	if l.split != nil && l.split.whole {
+		l.split.mp4.proxy.fetchWhole()
+	}
 	waiting := l.split != nil && l.split.waitingAudio
 	muted, speed := l.muted, l.speed
 	engineMuted, vol := l.engineAudioLocked()

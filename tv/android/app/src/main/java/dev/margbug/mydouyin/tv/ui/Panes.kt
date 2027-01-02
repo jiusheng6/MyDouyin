@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -230,7 +231,7 @@ internal fun TvImeField(
             .padding(14.dp),
         decorator = { field ->
             // One height typed or not, so the keypad below never jumps.
-            Box(Modifier.height(26.dp), contentAlignment = Alignment.CenterStart) {
+            Box(Modifier.height(LocalUiSize.current.forText(26.dp)), contentAlignment = Alignment.CenterStart) {
                 if (state.text.isEmpty()) {
                     Text(placeholder, style = MaterialTheme.typography.titleMedium, color = TvColors.textFaint, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
@@ -263,6 +264,8 @@ private fun SearchImeField(vm: AppViewModel, text: String, placeholder: String) 
             if (focused) SEARCH_IME_FOCUSED_HINT else SEARCH_IME_HINT,
             style = MaterialTheme.typography.labelSmall,
             color = if (focused) LocalAccent.current else TvColors.textDim,
+            // Large, one hint wraps and the other does not: the keypad below must not jump.
+            minLines = if (LocalUiSize.current.far) 2 else 1,
         )
     }
 }
@@ -316,7 +319,8 @@ fun SearchPane(vm: AppViewModel) {
             }
         }
         Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
-            Column(Modifier.width(264.dp).focusRestorer(firstKeyFocus), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            val keys = if (LocalUiSize.current.far) Modifier.verticalScroll(rememberScrollState()) else Modifier
+            Column(Modifier.width(264.dp).focusRestorer(firstKeyFocus).then(keys), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 SearchImeField(
                     vm,
                     s.text,
@@ -324,12 +328,12 @@ fun SearchPane(vm: AppViewModel) {
                     else if (s.layout == KeyboardLayout.T9) "按数字键选首字母" else "输入拼音首字母或英文",
                 )
                 if (s.layout == KeyboardLayout.T9) T9Keypad(vm, s.picking, firstKeyFocus) else LetterKeypad(vm, firstKeyFocus)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     PillButton("删除", vm::backspace, leading = Glyph.Backspace, onFocus = { if (it) vm.onNonCardContentFocused() })
                     PillButton("清空", vm::clearInput, onFocus = { if (it) vm.onNonCardContentFocused() })
                     PillButton(if (s.layout == KeyboardLayout.T9) "A–Z" else "T9", vm::toggleKeyboard, onFocus = { if (it) vm.onNonCardContentFocused() })
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     PillButton("搜索", { vm.submitSearch(s.text) }, selected = true, onFocus = { if (it) vm.onNonCardContentFocused() })
                     PillButton("手机输入", vm::openPhoneRemote, leading = Glyph.Phone, onFocus = { if (it) vm.onNonCardContentFocused() })
                 }
@@ -393,10 +397,11 @@ fun SearchPane(vm: AppViewModel) {
                         }
                         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
                             val listWidth = maxWidth
+                            val size = LocalUiSize.current
                             CompositionLocalProvider(LocalBringIntoViewSpec provides PivotSpec(0.4f)) {
                                 LazyColumn(Modifier.fillMaxSize().focusRestorer(), verticalArrangement = Arrangement.spacedBy(16.dp), contentPadding = PaddingValues(bottom = 120.dp)) {
                                     searchResultItems(
-                                        vm, submission, r.value, listWidth, isTv = true,
+                                        vm, submission, r.value, listWidth, isTv = true, size = size,
                                         novelTagFilter = submission.bookFilter[FANQIE_SEARCH_TAG_KEY].orEmpty(),
                                         novelScoreFilter = submission.bookFilter[FANQIE_SEARCH_SCORE_KEY].orEmpty(),
                                         onResetNovelFilters = vm::clearBookFilter,
@@ -435,12 +440,12 @@ internal fun sectionGridAspect(section: SearchSection): Aspect {
     return counts.filterKeys { it != Aspect.LANDSCAPE }.maxBy { it.value }.key
 }
 
-internal fun searchGridColumns(availableWidth: Dp, isTv: Boolean, aspect: Aspect): Int {
+internal fun searchGridColumns(availableWidth: Dp, isTv: Boolean, aspect: Aspect, size: UiSize = UiSize()): Int {
     val spacing = 12.dp
     if (!isTv) return touchGridColumns(availableWidth, aspect, spacing)
-    val targetWidth = if (aspect == Aspect.LANDSCAPE) 160.dp else 104.dp
+    val targetWidth = size.forCard(if (aspect == Aspect.LANDSCAPE) 160.dp else 104.dp)
     val cols = tabletColumns((availableWidth - 12.dp).coerceAtLeast(targetWidth), targetWidth, spacing)
-    return cols.coerceIn(2, if (aspect == Aspect.LANDSCAPE) 4 else 5)
+    return cols.coerceIn(if (size.far && aspect == Aspect.LANDSCAPE) 1 else 2, if (aspect == Aspect.LANDSCAPE) 4 else 5)
 }
 
 internal fun nearRowEnd(lastVisible: Int?, total: Int): Boolean =
@@ -514,6 +519,7 @@ private fun LazyListScope.searchResultItems(
     availableWidth: Dp,
     isTv: Boolean,
     gridInset: Dp = 4.dp,
+    size: UiSize = UiSize(),
     novelTagFilter: String = "",
     novelScoreFilter: String = "",
     onResetNovelFilters: (() -> Unit)? = null,
@@ -582,8 +588,8 @@ private fun LazyListScope.searchResultItems(
         } else if (section.renderAsGrid(singleMode)) {
             val sectionAspect = if (hongguo) Aspect.PORTRAIT else sectionGridAspect(section)
             val columns = if (hongguo) {
-                hongguoColumns(availableWidth - gridInset * 2, isTv, list)
-            } else searchGridColumns(availableWidth, isTv, sectionAspect)
+                hongguoColumns(availableWidth - gridInset * 2, isTv, list, size)
+            } else searchGridColumns(availableWidth, isTv, sectionAspect, size)
             val rows = section.items.chunked(columns)
             val qKey = searchQueueFeedKey(submission.query, secKey)
             itemsIndexed(rows, key = { rowIndex, row -> "sec-grid:$secKey:$rowIndex:${row.first().id}" }) { rowIndex, row ->
@@ -707,7 +713,7 @@ private fun SearchHorizontalRow(
                     aspect = aspect,
                     onClick = { vm.openCard(card, section.items, qKey) },
                     onLongClick = { vm.openCardMenu(card, focusKey, section.items, qKey) },
-                    width = if (aspect == Aspect.LANDSCAPE) 160.dp else 104.dp,
+                    width = LocalUiSize.current.forCard(if (aspect == Aspect.LANDSCAPE) 160.dp else 104.dp),
                     onFocused = {
                         vm.onCardFocused(card, focusKey, section.items, qKey)
                         if (isTv && section.nextCursor.isNotEmpty() && nearRowEnd(index, section.items.size)) {
@@ -739,7 +745,7 @@ private fun UserCardView(card: MediaCard, onClick: () -> Unit, onFocused: (() ->
     TvSurface(
         onClick = onClick,
         onFocus = onFocused?.let { cb -> { if (it) cb() } },
-        modifier = Modifier.width(176.dp),
+        modifier = Modifier.width(LocalUiSize.current.forText(176.dp)),
         shape = RoundedCornerShape(14.dp),
     ) {
         Row(
@@ -1012,7 +1018,11 @@ fun HistoryPane(vm: AppViewModel) {
     val sources = if (local) records.valueOrNull.orEmpty().map { it.source }.distinct() else emptyList()
     val selected = sources.firstOrNull { it.id == filter }
     Column(Modifier.fillMaxSize().padding(top = 8.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        FlowRow(
+            itemVerticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             Text(if (local) "本地收藏" else "继续观看 · 七端同步", style = MaterialTheme.typography.headlineSmall, color = TvColors.text)
             if (picks == null) PillButton(if (local) "返回继续观看" else "本地收藏", { vm.showBookmarks(!local) })
             val shown = if (local) emptyList() else vm.history.valueOrNull.orEmpty()
@@ -1047,7 +1057,7 @@ fun HistoryPane(vm: AppViewModel) {
             } else {
                 val cards = if (selected == null) h.value else h.value.filter { it.source == selected }
                 BoxWithConstraints(Modifier.fillMaxSize()) {
-                    val columns = if (isTv) 4 else tabletColumns(maxWidth - 12.dp, cardWidth(Aspect.LANDSCAPE), 16.dp)
+                    val columns = if (isTv) tvGridColumns(Aspect.LANDSCAPE, LocalUiSize.current) else tabletColumns(maxWidth - 12.dp, cardWidth(Aspect.LANDSCAPE), 16.dp)
                     val grid = rememberLazyGridState()
                     val cardKeys = remember(cards) { cardKeys(cards) }
                     val focusKeys = remember(cardKeys, local) { if (local) cards.map { "bookmarks/${collectKey(it)}" } else cardKeys.map { "history/$it" } }
@@ -1333,6 +1343,12 @@ private fun LazyListScope.generalSettingsItems(
         }
     }
     item { SettingRow("界面模式", vm.interfaceMode.label) { vm.cycleInterfaceMode() } }
+    if (isTv) item(key = "far-view") {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            SettingRow("观看距离", if (vm.tvFarView) "远距离 · 再按恢复标准" else "标准") { vm.toggleTvFarView() }
+            if (vm.tvFarView) SettingRow("界面字号", uiScaleLabel(vm.tvTextScale)) { vm.cycleTvTextScale() }
+        }
+    }
     item(key = "app-icon") { TvAppIconSetting(vm) }
     item {
         if (isTv) {
@@ -1847,12 +1863,12 @@ internal fun SettingRow(
     val labelStyle = MaterialTheme.typography.bodyLarge
     TvSurface(
         onClick = onClick,
-        modifier = Modifier.fillMaxWidth().height(52.dp),
+        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
         shape = RoundedCornerShape(12.dp),
         onFocus = { focused = it },
         focusScale = 1.0f,
     ) {
-        Row(Modifier.fillMaxSize().padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 18.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(
                 label,
                 style = if (focused) labelStyle.copy(fontWeight = FontWeight.SemiBold) else labelStyle,
@@ -2015,7 +2031,7 @@ fun CompanionPane(vm: AppViewModel) {
                                     vm.beginPairing(peer)
                                 }
                             },
-                            modifier = Modifier.size(width = 236.dp, height = 96.dp),
+                            modifier = Modifier.size(width = LocalUiSize.current.forText(236.dp), height = LocalUiSize.current.forText(96.dp)),
                             shape = RoundedCornerShape(14.dp),
                         ) {
                             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {

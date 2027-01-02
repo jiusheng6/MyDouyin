@@ -597,6 +597,7 @@ func TestBiliWindowsImmersiveDrawerClearsCaptionButtons(t *testing.T) {
 			t.Run(fmt.Sprintf("%s_%dx%d", b.name, int(sz.w), int(sz.h)), func(t *testing.T) {
 				t.Parallel()
 				a, tt := newSeasonPlayingApp(t)
+				a.biliBarLayout().hide(biliBarIDEpisodes, true, nil) // the 选集 looked for is the panel's tab, not the bar's (#1961)
 				bp := a.bili.player
 				tt.SetSize(int(sz.w), int(sz.h))
 				tt.SetTitleBar(b.bar)

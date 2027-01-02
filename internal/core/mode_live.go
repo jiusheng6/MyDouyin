@@ -101,6 +101,7 @@ type liveMode struct {
 	dyPages        *cursorPages[dy.Video]
 	overseasProxy  atomic.Bool
 	hotPages       *cursorPages[live.SearchRoom]
+	areas          *adaptCache[[]live.Area]
 	hotCtx         context.Context // the hot lists', which outlive the request that starts one
 	stopHot        context.CancelFunc
 
@@ -114,6 +115,7 @@ func newLiveMode(e *env) (adapter, error) {
 		e:        e,
 		dyPages:  newCursorPages[dy.Video](),
 		hotPages: newCursorPages[live.SearchRoom](),
+		areas:    newAdaptCache[[]live.Area](8),
 	}
 	m.hotCtx, m.stopHot = context.WithCancel(context.Background())
 	if e.settings != nil {
@@ -195,6 +197,7 @@ func (m *liveMode) SetProxy(raw string) error {
 func (m *liveMode) Trim() {
 	m.dyPages.clear()
 	m.hotPages.clear()
+	m.areas.clear()
 }
 
 func (m *liveMode) Close() {
@@ -406,32 +409,31 @@ func normalizeLiveCoverURL(raw string) string {
 	return raw
 }
 
+var liveDirectories = []struct {
+	channel  string
+	platform live.Platform
+}{
+	{liveChRecHuya, live.PlatformHuya}, {liveChRecDyu, live.PlatformDouyu},
+	{liveChRecBili, live.PlatformBili}, {liveChRecDY, live.PlatformDouyin},
+	{liveChRecTw, live.PlatformTwitch}, {liveChRecKick, live.PlatformKick},
+	{liveChRecSOOP, live.PlatformSOOP}, {liveChRecPandaLive, live.PlatformPandaLive},
+}
+
 func (m *liveMode) Channels(context.Context) ([]ChannelTab, error) {
-	tabs := []ChannelTab{
-		{ID: liveChLive, Title: "开播中", Kind: "live"},
-		{ID: liveChAll, Title: "全部关注", Kind: "live"},
-		{ID: liveChHuya, Title: "虎牙", Kind: "live"},
-		{ID: liveChDouyu, Title: "斗鱼", Kind: "live"},
-		{ID: liveChBili, Title: "B站", Kind: "live"},
-		{ID: liveChDouyin, Title: "抖音", Kind: "live"},
-		{ID: liveChPandaLive, Title: "PandaLive", Kind: "live"},
-		{ID: liveChTwitch, Title: "Twitch", Kind: "live"},
-		{ID: liveChKick, Title: "Kick", Kind: "live"},
-		{ID: liveChSOOP, Title: "SOOP", Kind: "live"},
-		{ID: liveChRecHuya, Title: "虎牙热门", Kind: "live"},
-		{ID: liveChRecDyu, Title: "斗鱼热门", Kind: "live"},
-		{ID: liveChRecBili, Title: "B站热门", Kind: "live"},
-		{ID: liveChRecDY, Title: "抖音热门", Kind: "live"},
-		{ID: liveChRecTw, Title: "Twitch热门", Kind: "live"},
-		{ID: liveChRecKick, Title: "Kick热门", Kind: "live"},
-		{ID: liveChRecSOOP, Title: "SOOP热门", Kind: "live"},
-		{ID: liveChRecPandaLive, Title: "PandaLive 热门", Kind: "live"},
+	tabs := []ChannelTab{{ID: liveChLive, Title: "关注", Kind: "live"}}
+	for _, d := range liveDirectories {
+		tabs = append(tabs, ChannelTab{ID: d.channel, Title: livePlatformLabel(d.platform), Kind: "live"})
 	}
 	if m.pandaLogin.file != "" {
 		tabs = append(tabs,
 			ChannelTab{ID: liveChPandaAdult, Title: "PandaLive 19+", Kind: "live"},
 			ChannelTab{ID: liveChPandaFollowing, Title: "PandaLive 官网关注", Kind: "live"})
 	}
+	return tabs, nil
+}
+
+func (m *liveMode) followFilter() FilterGroup {
+	filter := FilterGroup{Key: "follow", Label: "关注", Options: []FilterOption{{Value: liveChLive, Label: "开播中"}, {Value: liveChAll, Label: "全部关注"}}}
 	if fs := m.hub.Follows(); fs != nil {
 		channels := fs.List()
 		populated := make(map[string]bool)
@@ -442,48 +444,70 @@ func (m *liveMode) Channels(context.Context) ([]ChannelTab, error) {
 		}
 		for _, g := range fs.Groups() {
 			if g != "" && g != "全部" && populated[g] {
-				tabs = append(tabs, ChannelTab{
-					ID:    liveGroupPref + g,
-					Title: g,
-					Kind:  "live",
-				})
+				filter.Options = append(filter.Options, FilterOption{Value: liveGroupPref + g, Label: g})
 			}
 		}
 	}
-	return tabs, nil
+	return filter
 }
 
+// Feed marks the rooms followed here, for a card's menu to unfollow one that
+// is off the air, which never opens a player to do it in (#1958).
 func (m *liveMode) Feed(ctx context.Context, q FeedQuery) (FeedPage, error) {
+	page, err := m.feed(ctx, q)
+	m.markFollowed(page.Items)
+	return page, err
+}
+
+// markFollowed leaves out the rooms only a platform's account follows:
+// unfollowing here does not reach the account.
+func (m *liveMode) markFollowed(items []MediaCard) {
+	fs := m.hub.Follows()
+	if fs == nil || len(items) == 0 {
+		return
+	}
+	followed := map[string]bool{}
+	for _, ch := range fs.List() {
+		followed[live.ChannelDedupKey(ch)] = true
+	}
+	for _, c := range items {
+		p, rid, err := parseLiveRoomID(c.ID)
+		if err == nil && followed[live.ChannelDedupKey(live.Channel{Platform: p, RoomID: rid})] {
+			c.Extra["followed"] = true
+		}
+	}
+}
+
+func (m *liveMode) feed(ctx context.Context, q FeedQuery) (FeedPage, error) {
 	ch := strings.TrimSpace(q.Channel)
 	if ch == "" {
 		ch = liveChLive
 	}
 	switch ch {
-	case liveChRecBili:
-		return m.feedRecBili(ctx, q.Cursor)
-	case liveChRecDY:
-		return m.feedRecDouyin(ctx, q.Cursor)
 	case liveChRecPandaLive, liveChPandaAdult, liveChPandaFollowing:
 		return m.feedPandaLive(ctx, ch, q)
-	case liveChRecHuya:
-		return m.feedHot(ctx, live.PlatformHuya, q.Cursor)
-	case liveChRecDyu:
-		return m.feedHot(ctx, live.PlatformDouyu, q.Cursor)
-	case liveChRecTw, liveChRecKick, liveChRecSOOP:
-		p := live.PlatformTwitch
-		switch ch {
-		case liveChRecKick:
-			p = live.PlatformKick
-		case liveChRecSOOP:
-			p = live.PlatformSOOP
+	}
+	for _, d := range liveDirectories {
+		if ch == d.channel {
+			return m.directory(ctx, d.platform, q)
 		}
-		page, err := m.feedHot(ctx, p, q.Cursor)
-		var said *Error
-		if err != nil && !errors.As(err, &said) && ctx.Err() == nil {
-			return page, ErrNeedProxy("连不上 " + livePlatformLabel(p) + "，请检查设置里的海外代理")
+	}
+	if ch == liveChLive {
+		selected := q.Filter.Get("follow")
+		group, grouped := strings.CutPrefix(selected, liveGroupPref)
+		if !grouped {
+			group = ""
 		}
+		if selected != liveChAll && group == "" {
+			selected = liveChLive
+		}
+		page, err := m.feedFollowed(ctx, selected, group)
+		page.Filters = []FilterGroup{m.followFilter()}
 		return page, err
-	case liveChLive, liveChAll, liveChHuya, liveChDouyu, liveChBili, liveChDouyin, liveChPandaLive, liveChTwitch, liveChKick, liveChSOOP:
+	}
+	// Older clients can still request a saved follow tab directly.
+	switch ch {
+	case liveChAll, liveChHuya, liveChDouyu, liveChBili, liveChDouyin, liveChPandaLive, liveChTwitch, liveChKick, liveChSOOP:
 		return m.feedFollowed(ctx, ch, "")
 	default:
 		if g, ok := strings.CutPrefix(ch, liveGroupPref); ok && g != "" {
@@ -496,8 +520,82 @@ func (m *liveMode) Feed(ctx context.Context, q FeedQuery) (FeedPage, error) {
 	}
 }
 
-func (m *liveMode) feedHot(ctx context.Context, p live.Platform, cursor string) (FeedPage, error) {
-	rooms, next, err := m.hotPages.page(ctx, "hot_"+string(p), cursor, func() dy.Pager[live.SearchRoom] {
+// liveAreaFilters walks only the selected branch. A heading without rooms
+// (Huya) opens its first child, as in the desktop hall.
+func liveAreaFilters(nodes []live.Area, values url.Values) ([]FilterGroup, string) {
+	var filters []FilterGroup
+	var id string
+	for len(nodes) > 0 {
+		key := "area" + strconv.Itoa(len(filters))
+		row := FilterGroup{Key: key, Label: "分类"}
+		if len(filters) == 0 {
+			row.Options = []FilterOption{{Label: "推荐"}}
+		} else if id != "" {
+			row.Options = []FilterOption{{Label: "全部"}}
+		}
+		var chosen *live.Area
+		for i, node := range nodes {
+			value := node.ID
+			if value == "" {
+				value = "group:" + node.Name
+			}
+			row.Options = append(row.Options, FilterOption{Value: value, Label: node.Name})
+			if values.Get(key) == value {
+				chosen = &nodes[i]
+			}
+		}
+		if chosen == nil && len(filters) > 0 && id == "" {
+			chosen = &nodes[0]
+		}
+		filters = append(filters, row)
+		if chosen == nil {
+			break
+		}
+		id, nodes = chosen.ID, chosen.Children
+	}
+	return filters, id
+}
+
+func (m *liveMode) directory(ctx context.Context, p live.Platform, q FeedQuery) (FeedPage, error) {
+	areas, ok := m.areas.get(string(p))
+	if !ok {
+		areaCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
+		defer cancel()
+		var err error
+		areas, err = m.hub.Areas(areaCtx, p)
+		if err == nil {
+			m.areas.put(string(p), areas)
+		} else if q.Filter.Get("area0") != "" {
+			return FeedPage{}, err
+		}
+	}
+	filters, id := liveAreaFilters(areas, q.Filter)
+	var page FeedPage
+	var err error
+	switch {
+	case id == "" && p == live.PlatformBili:
+		page, err = m.feedRecBili(ctx, q.Cursor)
+	case id == "" && p == live.PlatformDouyin:
+		page, err = m.feedRecDouyin(ctx, q.Cursor)
+	default:
+		page, err = m.feedHot(ctx, p, id, q.Cursor)
+	}
+	if errors.Is(err, live.ErrAdultLogin) { // the tabs stay, to go back by
+		return FeedPage{Items: []MediaCard{}, Filters: filters, ItemsError: ErrNeedLogin(err.Error())}, nil
+	}
+	var said *Error
+	if live.Overseas(p) && err != nil && !errors.As(err, &said) && ctx.Err() == nil {
+		return page, ErrNeedProxy("连不上 " + livePlatformLabel(p) + "，请检查设置里的海外代理")
+	}
+	page.Filters = filters
+	return page, err
+}
+
+func (m *liveMode) feedHot(ctx context.Context, p live.Platform, area, cursor string) (FeedPage, error) {
+	rooms, next, err := m.hotPages.page(ctx, "hot_"+string(p)+":"+area, cursor, func() dy.Pager[live.SearchRoom] {
+		if area != "" {
+			return m.hub.AreaRooms(m.hotCtx, p, area)
+		}
 		return m.hub.Hot(m.hotCtx, p)
 	})
 	if err != nil {
@@ -506,7 +604,11 @@ func (m *liveMode) feedHot(ctx context.Context, p live.Platform, cursor string) 
 	items := make([]MediaCard, 0, len(rooms))
 	for _, r := range rooms {
 		c := m.searchRoomCard(r)
-		c.Extra["group"] = livePlatformLabel(p) + "热门"
+		group := livePlatformLabel(p) + "热门"
+		if area != "" {
+			group = firstNonEmptyString(r.Category, livePlatformLabel(p))
+		}
+		c.Extra["group"] = group
 		items = append(items, c)
 	}
 	return FeedPage{Items: items, NextCursor: next, HasMore: next != ""}, nil
@@ -783,6 +885,7 @@ func (m *liveMode) statusCard(p live.Platform, roomID string, st live.RoomStatus
 	if rawCover != "" {
 		extra["rawCover"] = rawCover
 	}
+	m.addAvatar(extra, st.Avatar)
 	badge := liveBadge(p, state)
 	if p == live.PlatformPandaLive {
 		extra["pandaLocal"] = ch != nil
@@ -792,6 +895,9 @@ func (m *liveMode) statusCard(p live.Platform, roomID string, st live.RoomStatus
 			extra["pandaReplay"] = true
 		} else if state == live.StateLive && pandalive.ReplayHint(st.Title) != "" {
 			extra["pandaReplayHint"] = true
+		}
+		if !st.StartedAt.IsZero() {
+			extra["startedAt"] = st.StartedAt
 		}
 		if st.PandaRoomType != "" {
 			extra["pandaRoomType"] = string(st.PandaRoomType)
@@ -823,7 +929,7 @@ func (m *liveMode) pandaSearchCard(r live.SearchRoom) MediaCard {
 		PandaRoomType: r.PandaRoomType,
 		PandaReplay:   r.PandaReplay,
 		Title:         r.Title, Anchor: r.Anchor, Category: r.Category,
-		Cover: r.Cover, Avatar: r.Avatar, State: r.State, IsAdult: r.IsAdult, PasswordRequired: r.PasswordRequired,
+		Cover: r.Cover, Avatar: r.Avatar, State: r.State, IsAdult: r.IsAdult, PasswordRequired: r.PasswordRequired, StartedAt: r.StartedAt,
 	}, nil)
 	if r.Platform == live.PlatformPandaLive {
 		card.Extra["pandaLocal"], _ = m.findFollowed(r.Platform, r.RoomID)
@@ -834,6 +940,13 @@ func (m *liveMode) pandaSearchCard(r live.SearchRoom) MediaCard {
 		}
 	}
 	return card
+}
+
+// addAvatar puts the host's avatar on a room's card, where the platform gave one.
+func (m *liveMode) addAvatar(extra map[string]any, raw string) {
+	if u := normalizeLiveCoverURL(raw); u != "" {
+		extra["authorAvatar"] = m.e.ImageURL(ModeLive, u)
+	}
 }
 
 func (m *liveMode) biliRoomCard(r bili.LiveRoom) MediaCard {
@@ -850,6 +963,14 @@ func (m *liveMode) biliRoomCard(r bili.LiveRoom) MediaCard {
 	case 2:
 		state = live.StateReplay
 	}
+	extra := map[string]any{
+		"platform":   "bilibili",
+		"roomId":     rid,
+		"state":      string(state),
+		"liveStatus": string(state),
+		"group":      "B站热门",
+	}
+	m.addAvatar(extra, r.Face)
 	return MediaCard{
 		Source:      ModeLive,
 		ID:          encodeLiveRoomID(live.PlatformBili, rid),
@@ -862,13 +983,7 @@ func (m *liveMode) biliRoomCard(r bili.LiveRoom) MediaCard {
 		Aspect:      Aspect16x9,
 		Badge:       liveBadge(live.PlatformBili, state),
 		IsLive:      state == live.StateLive,
-		Extra: map[string]any{
-			"platform":   "bilibili",
-			"roomId":     rid,
-			"state":      string(state),
-			"liveStatus": string(state),
-			"group":      "B站热门",
-		},
+		Extra:       extra,
 	}
 }
 
@@ -885,6 +1000,14 @@ func (m *liveMode) douyinVideoLiveCard(v dy.Video) (MediaCard, bool) {
 	if v.Live.Ended {
 		state = live.StateOffline
 	}
+	extra := map[string]any{
+		"platform":   "douyin",
+		"roomId":     webRID,
+		"state":      string(state),
+		"liveStatus": string(state),
+		"group":      "抖音热门",
+	}
+	m.addAvatar(extra, v.Avatar)
 	return MediaCard{
 		Source:      ModeLive,
 		ID:          encodeLiveRoomID(live.PlatformDouyin, webRID),
@@ -897,13 +1020,7 @@ func (m *liveMode) douyinVideoLiveCard(v dy.Video) (MediaCard, bool) {
 		Aspect:      Aspect16x9,
 		Badge:       liveBadge(live.PlatformDouyin, state),
 		IsLive:      state == live.StateLive,
-		Extra: map[string]any{
-			"platform":   "douyin",
-			"roomId":     webRID,
-			"state":      string(state),
-			"liveStatus": string(state),
-			"group":      "抖音热门",
-		},
+		Extra:       extra,
 	}, true
 }
 
@@ -915,6 +1032,9 @@ func (m *liveMode) searchRoomCard(r live.SearchRoom) MediaCard {
 	author := firstNonEmptyString(r.Anchor, livePlatformLabel(r.Platform)+" "+rid)
 	title := firstNonEmptyString(r.Title, author)
 	sub := strings.TrimSpace(r.Category)
+	if r.IsAdult {
+		sub = strings.TrimSuffix("19+ · "+sub, " · ")
+	}
 	if hot := strings.TrimSpace(r.OnlineText); hot != "" {
 		if !strings.HasSuffix(hot, "人气") {
 			hot += "人气"
@@ -937,6 +1057,7 @@ func (m *liveMode) searchRoomCard(r live.SearchRoom) MediaCard {
 	if rawCover != "" {
 		extra["rawCover"] = rawCover
 	}
+	m.addAvatar(extra, r.Avatar)
 	return MediaCard{
 		Source:      ModeLive,
 		ID:          encodeLiveRoomID(r.Platform, rid),
@@ -953,6 +1074,12 @@ func (m *liveMode) searchRoomCard(r live.SearchRoom) MediaCard {
 }
 
 func (m *liveMode) Search(ctx context.Context, q, cursor string) (SearchSection, error) {
+	sec, err := m.search(ctx, q, cursor)
+	m.markFollowed(sec.Items)
+	return sec, err
+}
+
+func (m *liveMode) search(ctx context.Context, q, cursor string) (SearchSection, error) {
 	q = strings.TrimSpace(q)
 	if q == "" || isDesktopLiveInput(q) {
 		return SearchSection{Source: ModeLive, Label: modeMeta[ModeLive].Label, Items: []MediaCard{}}, nil
@@ -1545,6 +1672,9 @@ func (m *liveMode) Play(ctx context.Context, scope *PlayScope, req PlayRequest) 
 			plan.Lines[0].Active = false
 			plan.Lines[picked].Active = true
 		}
+		if err == nil {
+			streamURL = urls[picked]
+		}
 	} else {
 		proxiedURL, err = scope.Stream(ctx, streamURL, opts, false)
 	}
@@ -1640,22 +1770,27 @@ func (m *liveMode) Play(ctx context.Context, scope *PlayScope, req PlayRequest) 
 		}
 	}
 	return PlaySession{
-		ID:           canonicalID,
-		Title:        title,
-		Subtitle:     sub,
-		Author:       author,
-		AuthorAvatar: m.e.ImageURL(ModeLive, plan.Avatar),
-		PandaReplay:  plan.PandaReplay,
-		Cover:        m.e.ImageURL(ModeLive, rawCoverURL),
-		IsLive:       true,
-		AspectRatio:  16.0 / 9.0,
-		StreamURL:    proxiedURL,
-		StreamType:   streamType,
-		Qualities:    qualities,
-		Routes:       routes,
-		Episodes:     []Episode{},
-		Subtitles:    []Subtitle{},
-		Danmaku:      danmaku,
+		ID:          canonicalID,
+		Title:       title,
+		Subtitle:    sub,
+		Author:      author,
+		AuthorID:    plan.AnchorID,
+		PandaReplay: plan.PandaReplay,
+		Cover:       m.e.ImageURL(ModeLive, rawCoverURL),
+		IsLive:      true,
+		AspectRatio: 16.0 / 9.0,
+		StreamURL:   proxiedURL,
+		StreamType:  streamType,
+		WebURL:      live.CanonicalURL(p, rid),
+
+		AuthorAvatar:   m.e.ImageURL(ModeLive, normalizeLiveCoverURL(plan.Avatar)),
+		StreamHost:     streamHost(streamURL),
+		StreamProtocol: liveProtocol(streamURL),
+		Qualities:      qualities,
+		Routes:         routes,
+		Episodes:       []Episode{},
+		Subtitles:      []Subtitle{},
+		Danmaku:        danmaku,
 		Actions: PlayActions{
 			CanFollow: true,
 			Followed:  followed,
@@ -1678,6 +1813,30 @@ func (it *DanmakuItem) setChatAuthor(author *live.ChatAuthor) {
 			break
 		}
 	}
+}
+
+// streamHost is the CDN node a stream comes from.
+func streamHost(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	return u.Hostname()
+}
+
+// liveProtocol is flv or hls, as a live stream's address tells, "" for neither.
+func liveProtocol(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	switch path := strings.ToLower(u.Path); {
+	case strings.HasSuffix(path, ".flv"):
+		return "flv"
+	case strings.HasSuffix(path, ".m3u8"):
+		return "hls"
+	}
+	return ""
 }
 
 func (m *liveMode) LiveDanmaku(ctx context.Context, roomID string, connected func(), send func(DanmakuItem)) error {
@@ -1903,7 +2062,7 @@ func parseLiveAuthImport(raw []byte) (live.Platform, string, []byte, error) {
 			explicit = live.PlatformTwitch
 		case "soop":
 			explicit = live.PlatformSOOP
-		case string(live.PlatformPandaLive):
+		case string(live.PlatformPandaLive), "pandatv":
 			return "", "", nil, errBadRequest("请使用 PandaLive 独立授权入口")
 		}
 		switch {

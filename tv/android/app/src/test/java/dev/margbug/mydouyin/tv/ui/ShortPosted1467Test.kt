@@ -108,6 +108,26 @@ class ShortPosted1467Test {
         assertTrue("the author $name leaves the date room at $posted", name.right <= posted.left + 1 && posted.width > 0)
     }
 
+    /** #1966: last night's video says so, and the time, as 小红书 does; its day is still over 互动's keys. */
+    @Test @Config(qualifiers = "zh-rCN-w390dp-h844dp-port-xhdpi") fun aRecentVideoSaysHowLongAgo() {
+        val at = LocalDateTime.now().minusDays(1).withHour(22).withMinute(15)
+        publishedAt = at.atZone(ZoneId.systemDefault()).toEpochSecond()
+        pubTime = at.toLocalDate().toString()
+        ipLabel = "浙江"
+        open()
+        compose.saveUiCapture("1966-yesterday")
+        val minutes = (System.currentTimeMillis() / 1000 - publishedAt) / 60
+        assertEquals(1, inCaption(if (minutes < 60) " · $minutes 分钟前 · 浙江" else " · 昨天 22:15 · 浙江").size)
+    }
+
+    @Test @Config(qualifiers = "zh-rCN-w390dp-h844dp-port-xhdpi") fun aVideoOfThreeDaysAgoSaysSo() {
+        publishedAt = LocalDateTime.now().minusDays(3).atZone(ZoneId.systemDefault()).toEpochSecond()
+        ipLabel = "云南"
+        open()
+        compose.saveUiCapture("1966-three-days")
+        assertEquals(1, inCaption(" · 3 天前 · 云南").size)
+    }
+
     @Test fun theDayStandsAloneWhereNoRegionIsNamed() {
         pubTime = "2024-05-03"
         open()

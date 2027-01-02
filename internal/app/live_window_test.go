@@ -504,3 +504,34 @@ func TestWindowKeepsItsOwnTab(t *testing.T) {
 		t.Fatal("the closed video window is still listed")
 	}
 }
+
+// #1916: a minimized main window builds no frame, so the rooms of MyLive's
+// grid are followed as the other modes' players are: a stream that breaks
+// meanwhile plays again before the window is back.
+func TestLiveGridFollowedWhileMinimized(t *testing.T) {
+	t.Parallel()
+	env := newMyLiveTestEnv(t)
+	a := env.a
+	a.switchMode(modeLive)
+	a.liveOpenRoomInSlot(0, livepkg.PlatformHuya, "6", "", "", "", "")
+	env.settle()
+	cell := a.ml.cells[0]
+	a.awayMainMin = true
+	a.syncFollowAway()
+	t.Cleanup(func() { a.followAway(false) })
+	if a.awayStop == nil {
+		t.Fatal("a playing room is not followed while minimized")
+	}
+	broken := cell.pl.vp.(*fakeLiveVideoPlayer)
+	broken.setErr(errors.New("decoder failed"))
+	a.followVideo()
+	drainPostedUntil(t, a, 5*time.Second, func() bool { return cell.pl.vp != nil && cell.pl.vp != videoPlayer(broken) })
+	if !broken.isClosed() || !cell.pl.vp.Playing() {
+		t.Fatal("the broken stream was not opened again")
+	}
+	a.liveToggleCellPlay(0)
+	a.followVideo()
+	if a.awayStop != nil {
+		t.Fatal("still followed with its only room paused")
+	}
+}

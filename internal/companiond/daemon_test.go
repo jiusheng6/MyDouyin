@@ -692,8 +692,8 @@ func TestAccountsCookieImportsLogoutAndQRFlows(t *testing.T) {
 		"Content-Type":  "application/json",
 	}
 
-	// Verify GET /admin/api/accounts lists all 10 built-in platforms + all 7 official CapCookieAuth plugins
-	// (dongpian, weread, xhs, zhihu, twitter, ins, reddit) initially logged out.
+	// Built-in platforms and official cookie-auth plugins start signed out.
+	plugins := []string{"dongpian", "weread", "xhs", "zhihu", "twitter", "ins", "reddit", "kanju"}
 	resp, raw := doAdminReq(t, nil, http.MethodGet, srv.AdminURL()+"/admin/api/accounts", authHdr, nil)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("GET accounts status=%d body=%s", resp.StatusCode, raw)
@@ -701,14 +701,14 @@ func TestAccountsCookieImportsLogoutAndQRFlows(t *testing.T) {
 	var listResp struct {
 		Accounts []AccountView `json:"accounts"`
 	}
-	if err := json.Unmarshal(raw, &listResp); err != nil || len(listResp.Accounts) != 17 {
+	if err := json.Unmarshal(raw, &listResp); err != nil || len(listResp.Accounts) != 10+len(plugins) {
 		t.Fatalf("accounts count = %d, err=%v", len(listResp.Accounts), err)
 	}
 	havePlatforms := map[string]AccountView{}
 	for _, a := range listResp.Accounts {
 		havePlatforms[a.Platform] = a
 	}
-	for _, wantID := range []string{"dongpian", "weread", "xhs", "zhihu", "twitter", "ins", "reddit"} {
+	for _, wantID := range plugins {
 		a, ok := havePlatforms[wantID]
 		if !ok || !a.SupportsCookie || a.LoggedIn {
 			t.Fatalf("expected logged-out cookie-auth plugin account %q, got %+v (ok=%v)", wantID, a, ok)

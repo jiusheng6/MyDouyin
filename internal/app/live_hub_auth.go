@@ -812,6 +812,7 @@ func (a *app) liveFinishWebLogin(p livepkg.Platform, parsed []dy.Cookie) {
 	}
 	a.liveDestroyAuthWebView()
 	l.auth.errMsg = ""
+	l.auth.pasteOpen, l.auth.cookieDraft = false, ""
 	a.toast = "已保存 " + livePlatformLabel(p) + " 登录状态"
 	a.liveReloadPlatformCells(p)
 	a.liveSignedIn(p)
@@ -1166,7 +1167,7 @@ func (a *app) liveDialogs(c *ui.Context) {
 
 	w, h := c.Size()
 	panelW := min(float32(onOff(fullWeb || dyVerify, 780, 620)), w-40)
-	panelH := min(float32(onOff(fullWeb || dyVerify, 600, 470)), h-40)
+	panelH := min(float32(onOff(fullWeb || dyVerify, 600, 520)), h-40)
 	if fullWeb && plat == livepkg.PlatformPandaLive {
 		panelW, panelH = min(w-40, 1220), min(h-40, 820)
 	}
@@ -1299,7 +1300,7 @@ func (a *app) liveAuthRightPane(c *ui.Context, l *liveApp, plat livepkg.Platform
 				})
 				desc = onOff(l.pandaLogin.saved, "已在本机保存登录，退出登录后清除", "退出登录或关闭应用后，PandaLive 登录状态会清除")
 			} else if overseas {
-				desc = "使用此账号获取直播流，弹幕只读，关注请在本地添加"
+				desc = "使用此账号播放，自动显示已关注的开播主播，弹幕只读"
 			}
 			ui.Text(c, tl(desc)).FontSize(12.5).TextColor(pal.muted).TextAlign(ui.Center)
 

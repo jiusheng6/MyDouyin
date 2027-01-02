@@ -666,7 +666,8 @@ final class CreatorProfileViewController: UIViewController, SystemNavigationBarH
             likesText: hero?.likes ?? profile.likesText, worksCountText: hero?.worksCount ?? countText,
             followed: isFollowed, liveRoomCard: liveRoomFromShelves ?? works.first(where: \.isLive),
             artworkMood: profile.artworkMood, works: works,
-            followingText: hero?.following ?? profile.followingText
+            followingText: hero?.following ?? profile.followingText,
+            signatureRuns: hero?.signatureRuns ?? profile.signatureRuns, tags: hero?.tags ?? profile.tags
         )
         navigationItem.title = profile.name
         floatingTitleLabel.text = profile.name
@@ -740,6 +741,13 @@ final class CreatorProfileViewController: UIViewController, SystemNavigationBarH
             onShare: { [weak self] in self?.didTapShareCreator() },
             onCopyHandle: { [weak self] in self?.copyHandle() },
             onTapLive: { [weak self] in self?.openLiveRoom() },
+            onOpenMention: { [weak self] run in
+                guard let self else { return }
+                let name = run.text.hasPrefix("@") ? String(run.text.dropFirst()) : run.text
+                self.router.openCreator(
+                    authorId: run.authorId, name: name.trimmingCharacters(in: .whitespaces), source: self.source, from: self
+                )
+            },
             onToggleBioExpand: { [weak self] in
                 self?.collectionView.collectionViewLayout.invalidateLayout()
             }
@@ -903,6 +911,8 @@ private struct CreatorHero {
     let worksCount: String?
     let followed: Bool?
     let avatarURL: URL?
+    let signatureRuns: [SignatureRun]
+    let tags: [String]
 
     init(_ card: MediaCard) {
         func text(_ value: String?) -> String? { value.flatMap { $0.isEmpty ? nil : $0 } }
@@ -925,6 +935,11 @@ private struct CreatorHero {
         worksCount = count("worksCount")
         followed = card.extra["followed"]?.boolValue
         avatarURL = card.authorAvatarURL ?? card.coverURL
+        signatureRuns = (card.extra["signatureSegments"]?.arrayValue ?? []).map { run in
+            let names = run["kind"]?.stringValue == "mention"
+            return SignatureRun(text: run["text"]?.stringValue ?? "", authorId: names ? run["authorId"]?.stringValue ?? "" : "")
+        }
+        tags = (card.extra["profileTags"]?.arrayValue ?? []).compactMap { text($0.stringValue) }
     }
 }
 
@@ -1000,10 +1015,9 @@ private final class DouyinCreatorHeaderCell: UICollectionViewCell {
 
     private let sheetView = UIView()
     private let statsStack = UIStackView()
-    private let signatureLabel = UILabel()
+    private let signatureLabel = CommentBodyLabel()
     private let bioExpandButton = UIButton(type: .custom)
-    private let chipsWrap = UIView()
-    private let chipsStack = UIStackView()
+    private let chips = ChipFlowView()
 
     private let actionRow = UIStackView()
     private let followButton = UIButton(type: .custom)
@@ -1012,11 +1026,13 @@ private final class DouyinCreatorHeaderCell: UICollectionViewCell {
     private var bannerHeightConstraint: NSLayoutConstraint!
     private var isBioExpanded = false
     private var currentSignature = ""
+    private var signatureRuns: [SignatureRun] = []
 
     private var onToggleFollow: (() -> Void)?
     private var onShare: (() -> Void)?
     private var onCopyHandle: (() -> Void)?
     private var onTapLive: (() -> Void)?
+    private var onOpenMention: ((SignatureRun) -> Void)?
     private var onToggleBioExpand: (() -> Void)?
 
     override init(frame: CGRect) {
@@ -1109,7 +1125,7 @@ private final class DouyinCreatorHeaderCell: UICollectionViewCell {
         signatureLabel.numberOfLines = 3
         signatureLabel.setContentCompressionResistancePriority(.required, for: .vertical)
         signatureLabel.isUserInteractionEnabled = true
-        signatureLabel.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(handleToggleBio)))
+        signatureLabel.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(handleTapBio)))
 
         bioExpandButton.setTitle("展开更多", for: .normal)
         bioExpandButton.titleLabel?.font = .systemFont(ofSize: 12.5, weight: .medium)
@@ -1117,18 +1133,6 @@ private final class DouyinCreatorHeaderCell: UICollectionViewCell {
         bioExpandButton.contentHorizontalAlignment = .leading
         bioExpandButton.isHidden = true
         bioExpandButton.addTarget(self, action: #selector(handleToggleBio), for: .touchUpInside)
-
-        chipsStack.axis = .horizontal
-        chipsStack.alignment = .center
-        chipsStack.spacing = 6
-        chipsStack.translatesAutoresizingMaskIntoConstraints = false
-        chipsWrap.addSubview(chipsStack)
-        NSLayoutConstraint.activate([
-            chipsStack.topAnchor.constraint(equalTo: chipsWrap.topAnchor),
-            chipsStack.leadingAnchor.constraint(equalTo: chipsWrap.leadingAnchor),
-            chipsStack.bottomAnchor.constraint(equalTo: chipsWrap.bottomAnchor),
-            chipsStack.trailingAnchor.constraint(lessThanOrEqualTo: chipsWrap.trailingAnchor),
-        ])
 
         // Action row: full-width Douyin red CTA + square share button
         actionRow.axis = .horizontal
@@ -1158,14 +1162,14 @@ private final class DouyinCreatorHeaderCell: UICollectionViewCell {
             statsWrap,
             signatureLabel,
             bioExpandButton,
-            chipsWrap,
+            chips,
             actionRow,
         ])
         bodyStack.axis = .vertical
         bodyStack.alignment = .fill
         bodyStack.spacing = 10
         bodyStack.setCustomSpacing(4, after: signatureLabel)
-        bodyStack.setCustomSpacing(14, after: chipsWrap)
+        bodyStack.setCustomSpacing(14, after: chips)
         bodyStack.translatesAutoresizingMaskIntoConstraints = false
         sheetView.addSubview(bodyStack)
 
@@ -1222,12 +1226,14 @@ private final class DouyinCreatorHeaderCell: UICollectionViewCell {
         onShare: @escaping () -> Void,
         onCopyHandle: @escaping () -> Void,
         onTapLive: @escaping () -> Void,
+        onOpenMention: @escaping (SignatureRun) -> Void,
         onToggleBioExpand: @escaping () -> Void
     ) {
         self.onToggleFollow = onToggleFollow
         self.onShare = onShare
         self.onCopyHandle = onCopyHandle
         self.onTapLive = onTapLive
+        self.onOpenMention = onOpenMention
         self.onToggleBioExpand = onToggleBioExpand
 
         let safeTop = max(topSafeInset, 54)
@@ -1285,14 +1291,32 @@ private final class DouyinCreatorHeaderCell: UICollectionViewCell {
         if !trimmedSig.isEmpty {
             let para = NSMutableParagraphStyle()
             para.lineSpacing = 3.5
-            signatureLabel.attributedText = NSAttributedString(
-                string: trimmedSig,
-                attributes: [
-                    .font: UIFont.systemFont(ofSize: 14, weight: .regular),
-                    .foregroundColor: Theme.textPrimary,
-                    .paragraphStyle: para,
-                ]
-            )
+            let plain: [NSAttributedString.Key: Any] = [
+                .font: UIFont.systemFont(ofSize: 14, weight: .regular),
+                .foregroundColor: Theme.textPrimary,
+                .paragraphStyle: para,
+            ]
+            signatureRuns = profile.signatureRuns
+            if signatureRuns.isEmpty {
+                signatureLabel.attributedText = NSAttributedString(string: trimmedSig, attributes: plain)
+            } else {
+                let bio = NSMutableAttributedString()
+                for (index, run) in signatureRuns.enumerated() {
+                    var attributes = plain
+                    if !run.authorId.isEmpty {
+                        attributes[.foregroundColor] = CommentRowView.commentLinkBlue
+                        attributes[.commentLink] = URL(string: "mention:\(index)")
+                    }
+                    bio.append(NSAttributedString(string: run.text, attributes: attributes))
+                }
+                signatureLabel.attributedText = bio.attributedSubstring(from: (bio.string as NSString).range(of: trimmedSig))
+            }
+            signatureLabel.accessibilityCustomActions = signatureRuns.filter { !$0.authorId.isEmpty }.map { run in
+                UIAccessibilityCustomAction(name: "打开 \(run.text)") { [weak self] _ in
+                    self?.onOpenMention?(run)
+                    return true
+                }
+            }
             signatureLabel.numberOfLines = isBioExpanded ? 0 : 3
             let isLong = trimmedSig.count > 66 || trimmedSig.components(separatedBy: "\n").count > 3
             bioExpandButton.isHidden = !isLong
@@ -1301,13 +1325,12 @@ private final class DouyinCreatorHeaderCell: UICollectionViewCell {
             bioExpandButton.isHidden = true
         }
 
-        // Compact rectangular micro-chips (IP / region)
-        chipsStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        if !profile.location.isEmpty {
-            let cleanLoc = profile.location.replacingOccurrences(of: "IP：", with: "").replacingOccurrences(of: "IP属地：", with: "")
-            chipsStack.addArrangedSubview(makeMicroChip("IP：\(cleanLoc)"))
-        }
-        chipsWrap.isHidden = chipsStack.arrangedSubviews.isEmpty
+        // IP：河南, 女·20岁 and the rest the account shows
+        let place = profile.location.replacingOccurrences(of: "IP：", with: "").replacingOccurrences(of: "IP属地：", with: "")
+        let labels = (place.isEmpty ? [] : ["IP：\(place)"]) + profile.tags
+        chips.bounds.size.width = contentView.bounds.width - 32 // how many rows it takes, before its first layout
+        chips.configure(chips: labels, font: .systemFont(ofSize: 11.5), radius: 4)
+        chips.isHidden = labels.isEmpty
 
         // Action row
         followButton.isHidden = !canFollow
@@ -1344,37 +1367,22 @@ private final class DouyinCreatorHeaderCell: UICollectionViewCell {
         return label
     }
 
-    private func makeMicroChip(_ text: String) -> UIView {
-        let pill = UIView()
-        pill.translatesAutoresizingMaskIntoConstraints = false
-        pill.backgroundColor = Theme.surfaceElevated
-        pill.layer.cornerRadius = 4
-        pill.layer.cornerCurve = .continuous
-
-        let label = UILabel()
-        label.text = text
-        label.font = .systemFont(ofSize: 11.5, weight: .regular)
-        label.textColor = Theme.textSecondary
-        label.setContentCompressionResistancePriority(.required, for: .vertical)
-        label.setContentHuggingPriority(.required, for: .horizontal)
-        label.translatesAutoresizingMaskIntoConstraints = false
-        pill.addSubview(label)
-        NSLayoutConstraint.activate([
-            pill.heightAnchor.constraint(greaterThanOrEqualToConstant: 22),
-            label.topAnchor.constraint(equalTo: pill.topAnchor, constant: 3.5),
-            label.bottomAnchor.constraint(equalTo: pill.bottomAnchor, constant: -3.5),
-            label.leadingAnchor.constraint(equalTo: pill.leadingAnchor, constant: 7),
-            label.trailingAnchor.constraint(equalTo: pill.trailingAnchor, constant: -7),
-        ])
-        return pill
-    }
-
     @objc private func handleFollow() { onToggleFollow?() }
     @objc private func handleShare() { onShare?() }
     @objc private func handleCopyHandle() { onCopyHandle?() }
     @objc private func handleTapAvatar() {
         if !avatarLiveTag.isHidden { onTapLive?() }
     }
+    /// An @某人 opens that account; anywhere else unfolds the rest.
+    @objc private func handleTapBio(_ tap: UITapGestureRecognizer) {
+        if let link = signatureLabel.link(at: tap.location(in: signatureLabel)),
+           let index = Int(link.absoluteString.dropFirst("mention:".count)), signatureRuns.indices.contains(index) {
+            onOpenMention?(signatureRuns[index])
+        } else {
+            handleToggleBio()
+        }
+    }
+
     @objc private func handleToggleBio() {
         isBioExpanded.toggle()
         signatureLabel.numberOfLines = isBioExpanded ? 0 : 3
@@ -1488,7 +1496,7 @@ private final class DouyinWorksTabHeaderView: UICollectionReusableView {
 // MARK: - Douyin Edge-to-Edge Full-Bleed Work Tile
 
 @MainActor
-private final class DouyinCreatorWorkCell: UICollectionViewCell {
+final class DouyinCreatorWorkCell: UICollectionViewCell {
     static let reuseId = "DouyinCreatorWorkCell"
 
     private let artworkView = MediaArtworkView()

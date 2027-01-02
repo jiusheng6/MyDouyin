@@ -610,6 +610,7 @@ func (a *app) hgRunDownload(j *dyDownloadJob) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	j.cancel, j.queued, j.status, j.Completed, j.Error = cancel, false, "正在解析播放地址…", false, ""
+	j.resetProgress()
 	id, dst, quality, toasts, series := j.ID, j.Dst, j.quality, j.toasts, j.Author
 	seriesID, group := j.Series, j.Group
 	coverURL, coverDst := j.CoverURL, j.CoverDst
@@ -620,10 +621,13 @@ func (a *app) hgRunDownload(j *dyDownloadJob) {
 		a.saveToasts = append(a.saveToasts, ui.Toast{ID: toastID, Title: tl("下载中…"), Timeout: -1})
 	}
 	a.persistDownloads()
-	show := func(status string) {
+	show := func(status string, reading *dlReading) {
 		a.post(func() {
 			if j.cancel != nil {
 				j.status = status
+				if reading != nil {
+					j.reportProgress(*reading)
+				}
 			}
 			if toasts && j.cancel != nil {
 				a.saveToasts = append(a.saveToasts, ui.Toast{ID: toastID, Title: tl(status), Timeout: -1})
@@ -790,7 +794,7 @@ func hgFetchEpisodeDanmaku(ctx context.Context, svc hg.Service, seriesID, epID s
 
 // hgSaveEpisode saves episode id to dst as the player gets it: the first
 // address of the definition chosen that saves whole, show told how far.
-func hgSaveEpisode(ctx context.Context, svc hg.Service, expose func(context.Context, string, media.StreamOptions, bool) (string, func(), error), id, quality, dst string, show func(string)) error {
+func hgSaveEpisode(ctx context.Context, svc hg.Service, expose func(context.Context, string, media.StreamOptions, bool) (string, func(), error), id, quality, dst string, show showDownload) error {
 	if svc == nil {
 		return errors.New("红果还没准备好，切到红果短剧后再重试")
 	}
@@ -822,7 +826,7 @@ func hgSaveEpisode(ctx context.Context, svc hg.Service, expose func(context.Cont
 			err = saveStream(ctx, u, dst, func(done, total int64) {
 				if title := downloadProgress(done, total); title != shown {
 					shown = title
-					show(title)
+					show(title, &dlReading{done: done, total: total})
 				}
 			})
 			release()

@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -50,6 +51,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
@@ -61,6 +63,11 @@ import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.isPrimaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.relocation.BringIntoViewModifierNode
+import androidx.compose.ui.relocation.bringIntoView
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
@@ -143,13 +150,26 @@ val LocalCoverUrl = staticCompositionLocalOf<(MediaCard) -> String> { { it.cover
  * instead of hugging the edge, so the next items stay visible.
  */
 @OptIn(ExperimentalFoundationApi::class)
-class PivotSpec(private val fraction: Float) : BringIntoViewSpec {
+class PivotSpec(private val fraction: Float, /** Of a child larger than the viewport, its end shows. */ private val showEnd: Boolean = false) : BringIntoViewSpec {
     override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float {
+        if (showEnd && size > containerSize) return offset + size - containerSize
         val target = containerSize * fraction - size / 2f
         val wanted = offset - target.coerceAtLeast(0f)
         // Small items near the start stay put rather than jittering.
         return if (offset >= 0 && offset + size <= containerSize && kotlin.math.abs(wanted) < size / 4) 0f else wanted
     }
+}
+
+/** Focus inside brings all of this into view, a card's title with its cover (#1941). */
+private object WholeIntoView : ModifierNodeElement<WholeIntoViewNode>() {
+    override fun create() = WholeIntoViewNode()
+    override fun update(node: WholeIntoViewNode) = Unit
+    override fun equals(other: Any?) = other === this
+    override fun hashCode() = 1941
+}
+
+private class WholeIntoViewNode : Modifier.Node(), BringIntoViewModifierNode {
+    override suspend fun bringIntoView(childCoordinates: LayoutCoordinates, boundsProvider: () -> Rect?) = bringIntoView()
 }
 
 /** The standard focusable TV surface: focused, it scales, lightens and wears an unclipped white focus ring. */
@@ -318,15 +338,7 @@ fun ModeIcon(
     }
     val accent = accentOf(mode, info)
     val monogram = info.label.trim().take(1).ifEmpty { mode.id.take(1).uppercase() }
-    val resolvedUrl = remember(info.iconUrl, apiBaseUrl) {
-        val raw = info.iconUrl.trim()
-        when {
-            raw.isEmpty() -> ""
-            raw.startsWith("http://") || raw.startsWith("https://") -> raw
-            !apiBaseUrl.isNullOrBlank() -> "${apiBaseUrl.trimEnd('/')}/${raw.trimStart('/')}"
-            else -> ""
-        }
-    }
+    val resolvedUrl = remember(info.iconUrl, apiBaseUrl) { modeIconUrl(info, apiBaseUrl) }
     val loader = LocalImageLoader.current
     Box(
         modifier = modifier
@@ -351,6 +363,17 @@ fun ModeIcon(
                 modifier = Modifier.fillMaxSize(),
             )
         }
+    }
+}
+
+/** Where a plugin's icon is, its path in the core resolved; "" for none. */
+internal fun modeIconUrl(info: ModeInfo, apiBaseUrl: String?): String {
+    val raw = info.iconUrl.trim()
+    return when {
+        raw.isEmpty() -> ""
+        raw.startsWith("http://") || raw.startsWith("https://") -> raw
+        !apiBaseUrl.isNullOrBlank() -> "${apiBaseUrl.trimEnd('/')}/${raw.trimStart('/')}"
+        else -> ""
     }
 }
 
@@ -401,7 +424,7 @@ fun MediaCardView(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     /** Null fills the parent (grid cells). */
-    width: Dp? = cardWidth(aspect),
+    width: Dp? = LocalUiSize.current.forCard(cardWidth(aspect)),
     compactRow: Boolean = false,
     /** YouTube's list view (#758): a full-width row with a large cover and the whole title. */
     listRow: Boolean = false,
@@ -416,6 +439,7 @@ fun MediaCardView(
     val requester = remember { FocusRequester() }
     val coverUrl = LocalCoverUrl.current(card)
     val isTv = LocalIsTv.current
+    val far = LocalUiSize.current.far
     LaunchedEffect(isTv, restoreFocus) {
         if (isTv && restoreFocus) {
             if (!runCatching { requester.requestFocus() }.getOrDefault(false)) {
@@ -442,7 +466,7 @@ fun MediaCardView(
                 Column(Modifier.weight(1f).padding(horizontal = 12.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     val color = if (focused) TvColors.focusText else TvColors.text
                     Text(card.title, style = MaterialTheme.typography.titleSmall, color = color,
-                        maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        maxLines = if (far) 3 else 2, overflow = TextOverflow.Ellipsis)
                     val details = listOf(card.hongguoUpdateBadge.ifEmpty { card.badge }, cardMeta(card), card.score)
                         .filter { it.isNotBlank() }.joinToString(" · ")
                     if (details.isNotEmpty()) {
@@ -496,7 +520,7 @@ fun MediaCardView(
         }
         return
     }
-    Column(if (width != null) modifier.width(width) else modifier.fillMaxWidth()) {
+    Column((if (width != null) modifier.width(width) else modifier.fillMaxWidth()).then(if (far) WholeIntoView else Modifier)) {
         TvSurface(
             onClick = onClick,
             onLongClick = onLongClick,
@@ -521,31 +545,45 @@ fun MediaCardView(
         }
         val hongguo = card.source == Mode.HONGGUO
         val titleStyle = MaterialTheme.typography.titleSmall.let { if (focused) it.copy(fontWeight = FontWeight.Bold) else it }
-            .let { if (hongguo) it.evenLines() else it }
+            .let { if (hongguo || far) it.evenLines() else it }
         // 红果 has two lines on TV too: a series' works differ only by the season at the title's end (#1753).
-        val titleLines = if (isTv && !hongguo) 1 else 2
+        val titleLines = if (isTv && !hongguo && !far) 1 else 2
         var titleCut by remember(card.title) { mutableStateOf(false) }
-        val marquee = isTv && focused && (titleLines == 1 || titleCut)
+        // Under 远距离 the card the remote is on gives its title a third line, in the place of what follows it.
+        val opened = far && focused && titleCut
+        var openedCut by remember(card.title, titleStyle.fontSize, LocalUiSize.current) { mutableStateOf(false) }
+        val marquee = isTv && focused && (titleLines == 1 || if (far) openedCut else titleCut)
         val measurer = rememberTextMeasurer()
         val title = if (marquee) remember(card.title, titleStyle, measurer) { marqueeText(card.title, titleStyle, measurer) } else card.title
-        Text(
-            title,
-            modifier = Modifier.padding(top = 8.dp, start = 2.dp, end = 2.dp)
-                .then(if (marquee) Modifier.basicMarquee(iterations = Int.MAX_VALUE, initialDelayMillis = TvDims.MARQUEE_DELAY_MS) else Modifier),
-            style = titleStyle,
-            color = if (focused) TvColors.focusText else TvColors.text,
-            minLines = titleLines,
-            maxLines = titleLines,
-            overflow = if (marquee) TextOverflow.Clip else TextOverflow.Ellipsis,
-            // While it scrolls the title is one line that is never cut.
-            onTextLayout = { if (hongguo && !marquee) titleCut = it.hasVisualOverflow },
-        )
-        val meta = listOf(if (titleCut) card.titleSeason else "", cardMeta(card)).filter { it.isNotEmpty() }.joinToString(" · ")
-        if (meta.isNotEmpty()) {
-            Text(meta, style = MaterialTheme.typography.bodySmall, color = TvColors.textDim, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 2.dp))
+        val textHeight = if (far) with(LocalDensity.current) { titleStyle.lineHeight.toDp() * FAR_TITLE_LINES } + 8.dp else 0.dp
+        Column(Modifier.heightIn(min = textHeight)) {
+            Text(
+                title,
+                modifier = Modifier.padding(top = 8.dp, start = 2.dp, end = 2.dp)
+                    .then(if (marquee) Modifier.basicMarquee(iterations = Int.MAX_VALUE, initialDelayMillis = TvDims.MARQUEE_DELAY_MS) else Modifier),
+                style = titleStyle,
+                color = if (focused) TvColors.focusText else TvColors.text,
+                minLines = titleLines,
+                maxLines = if (opened) FAR_TITLE_LINES else titleLines,
+                overflow = if (marquee) TextOverflow.Clip else TextOverflow.Ellipsis,
+                // While it scrolls the title is one line that is never cut.
+                onTextLayout = {
+                    if (!marquee) {
+                        if (opened) openedCut = it.hasVisualOverflow
+                        else if (hongguo || far) titleCut = it.hasVisualOverflow
+                    }
+                },
+            )
+            val meta = listOf(if (titleCut) card.titleSeason else "", cardMeta(card)).filter { it.isNotEmpty() }.joinToString(" · ")
+            if (meta.isNotEmpty() && (!opened || marquee)) {
+                Text(meta, style = MaterialTheme.typography.bodySmall, color = TvColors.textDim, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 2.dp))
+            }
         }
     }
 }
+
+/** The lines a title may take under 远距离 while the remote is on its card. */
+private const val FAR_TITLE_LINES = 3
 
 /**
  * Widest line [Modifier.basicMarquee] may scroll. It draws the whole line into one offscreen layer,
@@ -656,7 +694,8 @@ fun PillButton(
                 text,
                 style = if (focused) labelStyle.copy(fontWeight = FontWeight.Bold) else labelStyle,
                 color = ink,
-                maxLines = 1,
+                // Large text in a narrow place wraps rather than losing its end.
+                maxLines = if (LocalUiSize.current.far) 2 else 1,
             )
         }
     }

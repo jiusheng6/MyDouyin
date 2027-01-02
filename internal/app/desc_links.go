@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"douyin/internal/dy"
 	"github.com/egoist/mygo/ui"
@@ -68,14 +69,41 @@ func descLinkInk(kind byte, color ui.Color, hovered bool) ui.Color {
 }
 
 // descText keeps captions and signatures in a single wrapping paragraph.
-func (a *app) descText(c *ui.Context, p *page, s *slot, text string, size float32, color, hover ui.Color, hovered *bool) {
-	a.descTextAt(c, "", p, s, text, size, 2, color, hover, hovered)
+// mentions are text's where no slot holds them.
+func (a *app) descText(c *ui.Context, p *page, s *slot, text string, size float32, color, hover ui.Color, hovered *bool, mentions ...dy.Mention) {
+	a.descTextAt(c, "", p, s, text, size, 2, color, hover, hovered, mentions...)
+}
+
+// signatureLine is u's signature on one line, for its blank lines would leave
+// the second empty but for its ellipsis, with its mentions moved to match.
+func signatureLine(u dy.User) (string, []dy.Mention) {
+	var b strings.Builder
+	at := make([]int, len(u.Signature)+1) // where each byte of the signature went
+	space := false
+	for i, r := range u.Signature {
+		if unicode.IsSpace(r) {
+			space = b.Len() > 0
+			at[i] = b.Len()
+			continue
+		}
+		if space {
+			b.WriteByte(' ')
+			space = false
+		}
+		at[i] = b.Len()
+		b.WriteRune(r)
+	}
+	at[len(u.Signature)] = b.Len()
+	var mentions []dy.Mention
+	for _, m := range u.SignatureMentions {
+		mentions = append(mentions, dy.Mention{Start: at[m.Start], End: at[m.End], SecUID: m.SecUID})
+	}
+	return b.String(), mentions
 }
 
 // descTextAt renders text with #话题, @某人 and web links clamped to lines (0 for
 // unrestricted) and returns the paragraph element so callers can check Truncated().
-func (a *app) descTextAt(c *ui.Context, key string, p *page, s *slot, text string, size float32, lines int, color, hover ui.Color, hovered *bool) ui.Element {
-	var mentions []dy.Mention
+func (a *app) descTextAt(c *ui.Context, key string, p *page, s *slot, text string, size float32, lines int, color, hover ui.Color, hovered *bool, mentions ...dy.Mention) ui.Element {
 	if s != nil {
 		mentions = s.v.Mentions
 	}
@@ -115,6 +143,8 @@ func (a *app) descTextAt(c *ui.Context, key string, p *page, s *slot, text strin
 			over := b.Hovered()
 			if s != nil {
 				b.TextColor(descLinkInk(label[0], color, over)).TextShadow(0, 1, 2, ui.RGBA(0, 0, 0, 0.4))
+			} else if label[0] == '@' {
+				b.TextColor(hoverLinkInk(commentLinkInk(), over))
 			} else {
 				b.TextColor(onOff(over, hover, color))
 			}

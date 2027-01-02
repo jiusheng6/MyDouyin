@@ -572,7 +572,7 @@ async function categoryFeedPage(categoryKey: string, page: number): Promise<Brow
 }
 
 // 频道（左侧栏）：发现（顶部按 category 分频道）、关注（顶部是关注的博主）、视频，
-// 登录后多一个「我」（笔记/收藏/点赞）。频道的列表都走 browseCatalog，kind 是频道 id。
+// 登录后多一个「我」（笔记/收藏/点赞，再加自己建的收藏专辑）。频道的列表都走 browseCatalog，kind 是频道 id。
 const EXPLORE_CHANNEL = {
   id: "explore", title: "发现", kind: "grid",
   filters: [{
@@ -585,13 +585,33 @@ const EXPLORE_CHANNEL = {
   }],
 };
 const VIDEO_CHANNEL = { id: "video", title: "视频", kind: "short_feed" };
-const ME_CHANNEL = {
-  id: "me", title: "我", kind: "grid",
-  filters: [{
-    key: "tab", label: "我的",
-    options: [["notes", "笔记"], ["collect", "收藏"], ["like", "点赞"]].map(([value, label]) => ({ value, label })),
-  }],
-};
+function meChannel(boards: CollectionBoard[]): any {
+  return {
+    id: "me", title: "我", kind: "grid",
+    filters: [{
+      key: "tab", label: "我的",
+      options: [
+        ...[["notes", "笔记"], ["collect", "收藏"], ["like", "点赞"]].map(([value, label]) => ({ value, label })),
+        ...boards.slice(0, FOLLOW_MAX).map((b) => ({ value: BOARD_TAB + b.id, label: "专辑 · " + b.name })),
+      ],
+    }],
+  };
+}
+
+// 收藏专辑（#1932）：每个专辑在「我」里一个分栏。手机端每翻一页都会读 channels，所以记
+// 10 分钟，失败也记，下次再试。桌面端读频道只等 10 秒，关注的博主已经用掉大半就先不读。
+const BOARD_TAB = "board:";
+const BOARDS_KEY = "xhs_boards";
+
+async function boardTabs(startedAt: number): Promise<CollectionBoard[]> {
+  const uid = kvGet("sess_user_id");
+  const kept = JSON.parse(kvGet(BOARDS_KEY) || "null");
+  if (kept?.uid === uid && Date.now() - kept.at < FOLLOW_TTL_MS) return kept.boards;
+  if (Date.now() - startedAt > 6000) return [];
+  const boards = await collectionBoards(3000).catch(() => (kept?.uid === uid ? kept.boards : []));
+  kvSet(BOARDS_KEY, JSON.stringify({ uid, at: Date.now(), boards }));
+  return boards;
+}
 
 // 「关注」：网页版没有关注的人的笔记流（2026-12-24 查过全部脚本），只有个人页里
 // 「我关注的人」列表。所以每位博主一个分栏，点开是 TA 的笔记（#1387）。
@@ -654,11 +674,12 @@ async function followPage(author: string, page: number): Promise<BrowsePage> {
 }
 
 export async function channels(): Promise<any[]> {
+  const startedAt = Date.now();
   if (!(await apiAuthStatus()).authenticated) return [EXPLORE_CHANNEL, followChannel([]), VIDEO_CHANNEL];
-  return [EXPLORE_CHANNEL, followChannel(await followTabs()), VIDEO_CHANNEL, ME_CHANNEL];
+  return [EXPLORE_CHANNEL, followChannel(await followTabs()), VIDEO_CHANNEL, meChannel(await boardTabs(startedAt))];
 }
 
-// 「我」的三栏：网页个人页的笔记/收藏/点赞，游标分页（cursor 同样按页码存 kv）。
+// 「我」的各栏：网页个人页的笔记/收藏/点赞和收藏专辑，游标分页（cursor 同样按页码存 kv）。
 const ME_APIS: Record<string, string> = {
   notes: "/api/sns/web/v1/user_posted",
   collect: "/api/sns/web/v2/note/collect/page",
@@ -666,15 +687,16 @@ const ME_APIS: Record<string, string> = {
 };
 
 async function myNotesPage(tab: string, page: number): Promise<BrowsePage> {
-  const api = ME_APIS[tab] || ME_APIS.notes;
+  const boardID = tab.startsWith(BOARD_TAB) ? tab.slice(BOARD_TAB.length) : "";
+  const api = boardID ? "/api/sns/web/v1/board/note" : ME_APIS[tab] || ME_APIS.notes;
   let uid = kvGet("sess_user_id");
   if (!uid) uid = (await apiAuthStatus()).userId || "";
   if (!uid) throw new Error("xhs: 请先登录小红书");
-  const cursorKey = (p: number) => `xhs_me_cursor:${api}:${p}`;
+  const cursorKey = (p: number) => `xhs_me_cursor:${api}${boardID && ":" + boardID}:${p}`;
   const cursor = page > 1 ? kvGet(cursorKey(page)) : "";
   if (page > 1 && !cursor) return { cards: [], page, has_more: false };
   const data = await signedJSON("GET", api, {
-    query: { num: 30, cursor, user_id: uid, image_formats: IMAGE_FORMATS.join(",") },
+    query: { ...(boardID ? { board_id: boardID } : { user_id: uid }), num: 30, cursor, image_formats: IMAGE_FORMATS.join(",") },
   }).catch((e) => { throw mapErr(e); });
   const cards = (Array.isArray(data?.notes) ? data.notes : [])
     .map((n: any) => noteToCard(n.note_id || n.id, n))
@@ -1386,33 +1408,38 @@ export interface CollectionBoard {
 }
 
 // collectionBoards：读取当前登录账号的自定义收藏夹（专辑 / board）。
-// 接口 GET /api/sns/web/v1/board/user?user_id=<uid>&page=1&num=30。
-export async function collectionBoards(): Promise<CollectionBoard[]> {
+// 接口 GET /api/sns/web/v1/board/user?user_id=<uid>&page=<n>&num=15，照网页翻到够 board_count 个。
+export async function collectionBoards(timeoutMs?: number): Promise<CollectionBoard[]> {
   const auth = await apiAuthStatus();
   if (!auth.authenticated) throw new Error("xhs: 请先登录小红书");
   const uid = trimStr(kvGet("sess_user_id")) || trimStr(auth.userId);
   if (!uid) throw new Error("xhs: 无法获取当前账号信息");
-  const data = await signedJSON("GET", "/api/sns/web/v1/board/user", {
-    query: { user_id: uid, page: 1, num: 30 },
-  }).catch((e) => { throw mapErr(e); });
-  const rawList = Array.isArray(data?.boards) ? data.boards
-    : Array.isArray(data?.board_list) ? data.board_list
-    : Array.isArray(data?.items) ? data.items : [];
   const out: CollectionBoard[] = [];
   const seen = new Set<string>();
-  for (const b of rawList) {
-    const id = trimStr(b?.id ?? b?.board_id);
-    const name = trimStr(b?.name ?? b?.title);
-    if (!id || !name || seen.has(id)) continue;
-    seen.add(id);
-    const count = parseCount(b?.total ?? b?.note_count ?? b?.count);
-    const priv = b?.privacy === 1 || b?.privacy === "private" || b?.is_private === true;
-    out.push({
-      id,
-      name,
-      count: count || undefined,
-      private: priv || undefined,
-    });
+  for (let page = 1, more = true; more && page <= 10; page++) {
+    const data = await signedJSON("GET", "/api/sns/web/v1/board/user", {
+      query: { user_id: uid, page, num: 15 },
+      timeoutMs,
+    }).catch((e) => { throw mapErr(e); });
+    const rawList = Array.isArray(data?.boards) ? data.boards
+      : Array.isArray(data?.board_list) ? data.board_list
+      : Array.isArray(data?.items) ? data.items : [];
+    const before = seen.size;
+    for (const b of rawList) {
+      const id = trimStr(b?.id ?? b?.board_id);
+      const name = trimStr(b?.name ?? b?.title);
+      if (!id || !name || seen.has(id)) continue;
+      seen.add(id);
+      const count = parseCount(b?.total ?? b?.note_count ?? b?.count);
+      const priv = b?.privacy === 1 || b?.privacy === "private" || b?.is_private === true;
+      out.push({
+        id,
+        name,
+        count: count || undefined,
+        private: priv || undefined,
+      });
+    }
+    more = seen.size > before && seen.size < parseCount(data?.board_count);
   }
   return out;
 }

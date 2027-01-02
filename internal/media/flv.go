@@ -609,6 +609,10 @@ type flvPlan struct {
 	// level is the gain the room's own loudness calls for (live_level.go):
 	// float64 bits, 0 before any is told.
 	level atomic.Uint64
+	// seats, under mu, is who the room's picture shows where until
+	// seatsUntil (live_seats.go); seatsAt, follow's alone, when it was told.
+	seats               []LiveSeat
+	seatsAt, seatsUntil time.Time
 
 	// delayMs holds back live playlist publication behind the live edge (live_delay.go).
 	delayMs          int64
@@ -885,6 +889,7 @@ func (p *flvPlan) follow(cut liveCutter, d frameReader, pending []flvFrame, body
 	feed := func(f flvFrame) bool {
 		if live {
 			p.hearLevel(f, d)
+			p.hearSeats(f, d)
 		}
 		ended, ferr := cut.add(f, d)
 		moved = moved || ended

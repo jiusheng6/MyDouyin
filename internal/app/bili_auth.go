@@ -969,6 +969,7 @@ func (a *app) biliResetAccountViews(b *biliApp) {
 	if b == nil {
 		return
 	}
+	b.seasonSubs = nil
 	if b.dynamic != nil {
 		b.dynamic.reset()
 	}
@@ -1044,6 +1045,7 @@ func (a *app) biliClearSignedOutViews(b *biliApp) {
 	if b == nil {
 		return
 	}
+	b.seasonSubs = nil
 	if b.dynamic != nil {
 		b.dynamic.reset()
 	}

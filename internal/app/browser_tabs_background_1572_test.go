@@ -50,6 +50,7 @@ func newYTBackgroundApp(gate chan struct{}) (*app, *[]*fakeHGVideoPlayer) {
 		return players{vp: fp}, nil
 	}
 	a.setBrowserMode(true)
+	a.browser.playBehind = true
 	return a, &opened
 }
 
@@ -171,6 +172,7 @@ func TestBrowserTabsBiliAdvancesBehindBiliTab(t *testing.T) {
 		return players{vp: &fakeHGVideoPlayer{url: url, dur: 60 * time.Second}}, nil
 	}
 	a.setBrowserMode(true)
+	a.browser.playBehind = true
 	tab := a.openModeBrowserTab(modeBili, false)
 	b := tab.bili
 	b.player = &biliPlayer{
@@ -212,6 +214,7 @@ func TestBrowserTabsRenrenAdvancesInBackground(t *testing.T) {
 	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
 	a.now = func() time.Time { return now }
 	a.setBrowserMode(true)
+	a.browser.playBehind = true
 	tab := a.openModeBrowserTab(modeRenren, false)
 	tab.rr.player = &rrPlayer{
 		drama:  rr.Drama{ID: "d"},
